@@ -1,0 +1,8 @@
+venv/
+.idea/
+/.env
+/app/.env
+__pycache__/
+*.sql
+*.csv
+*.sql.gz
