@@ -5,30 +5,6 @@ from sqlalchemy.sql import func
 from db.base import Base
 
 
-class User(Base):
-    __tablename__ = 'users'
-
-    user_id = Column(BigInteger, primary_key=True)
-    username = Column(String(32), nullable=True)
-    first_name = Column(String(256), nullable=False)
-    last_name = Column(String(256), nullable=True)
-
-    is_blocked_bot = Column(Boolean, default=False)
-    is_banned = Column(Boolean, default=False)
-
-    is_admin = Column(Boolean, default=False)
-    is_moderator = Column(Boolean, default=False)
-
-    ads = relationship("Ad", back_populates="owner")
-    feedbacks = relationship("Feedback", back_populates="user")
-
-    created_at = Column(DateTime, default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
-
-    def __repr__(self):
-        return f'@{self.username}' if self.username else f'{self.user_id}'
-
-
 class Advertisement(Base):
     __tablename__ = 'ads'
 
@@ -48,6 +24,31 @@ class Advertisement(Base):
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
 
 
+class User(Base):
+    __tablename__ = 'users'
+
+    user_id = Column(BigInteger, primary_key=True)
+    username = Column(String(32), nullable=True)
+    first_name = Column(String(256), nullable=False)
+    last_name = Column(String(256), nullable=True)
+
+    is_blocked_bot = Column(Boolean, default=False)
+    is_banned = Column(Boolean, default=False)
+
+    is_admin = Column(Boolean, default=False)
+    is_moderator = Column(Boolean, default=False)
+
+    ads = relationship("Advertisement", back_populates="owner")
+    feedbacks = relationship("Feedback", back_populates="user")
+    notifications = relationship("Notification", back_populates="user")
+
+    created_at = Column(DateTime, default=func.now())
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
+
+    def __repr__(self):
+        return f'@{self.username}' if self.username else f'{self.user_id}'
+
+
 class Feedback(Base):
     __tablename__ = 'feedbacks'
 
@@ -58,7 +59,7 @@ class Feedback(Base):
     user_id = Column(Integer, ForeignKey('users.user_id'), nullable=False)
 
     user = relationship("User", back_populates="feedbacks")
-    ad = relationship("Ad", back_populates="feedbacks")
+    ad = relationship("Advertisement", back_populates="feedbacks")
 
 
 class Notification(Base):
@@ -70,3 +71,4 @@ class Notification(Base):
     is_read = Column(Boolean, default=False)
 
     user = relationship("User", back_populates="notifications")
+

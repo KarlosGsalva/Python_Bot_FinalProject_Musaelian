@@ -6,6 +6,9 @@ RUN apt-get update && apt-get install -y curl \
     && curl -sSL https://install.python-poetry.org | python3 - \
     && apt-get remove -y curl && apt-get autoremove -y
 
+# Добавление Poetry в PATH
+ENV PATH="/root/.local/bin:$PATH"
+
 # Установка рабочей директории на корень проекта
 WORKDIR /
 
@@ -13,7 +16,7 @@ WORKDIR /
 COPY pyproject.toml poetry.lock ./
 
 # Установка зависимостей через Poetry
-RUN /root/.local/bin/poetry install --no-dev
+RUN poetry install --no-dev
 
 # Установка рабочей директории на директорию приложения
 WORKDIR /app
@@ -22,4 +25,4 @@ WORKDIR /app
 COPY app /app
 
 # Команда запуска
-CMD ["/root/.local/bin/poetry", "run", "python", "__main__.py"]
+CMD ["poetry", "run", "python", "__main__.py"]
