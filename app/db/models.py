@@ -20,8 +20,20 @@ class Advertisement(Base):
     owner = relationship("User", back_populates="ads")
 
     feedbacks = relationship("Feedback", back_populates="ad")
+    images = relationship("AdvertisementImage", back_populates="ad", cascade="all, delete-orphan")
+
     created_at = Column(DateTime, default=func.now())
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
+
+
+class AdvertisementImage(Base):
+    __tablename__ = 'ad_images'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    ad_id = Column(Integer, ForeignKey('ads.id'), nullable=False)
+    image_url = Column(String, nullable=False)
+
+    ad = relationship("Advertisement", back_populates="images")
 
 
 class User(Base):
