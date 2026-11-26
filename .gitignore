@@ -1,8 +1,44 @@
+# Python environments
+.venv/
 venv/
-.idea/
-/.env
-/app/.env
+
+# Python bytecode
 __pycache__/
-*.sql
-*.csv
-*.sql.gz
+*.py[cod]
+
+# Testing and quality tools
+.idea/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+
+.env
+.env.*
+!.env.example
+!.env.tunnel.example
+docker/.data/
+/.runtime-logs/
+
+*.dump
+*.backup
+*.docx
+*.pdf
+*.pem
+*.key
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Local repository/assistant instructions
+/tmp/
+/benchmark-*.json
+/ANALYSIS*
+.ai_context*
+AGENTS.md
+user_flow_schemes/
