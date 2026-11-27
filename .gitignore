@@ -42,3 +42,4 @@ dist/
 .ai_context*
 AGENTS.md
 user_flow_schemes/
+docs/private/
