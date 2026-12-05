@@ -80,7 +80,7 @@ A request for additional evidence is not a final confirmation or rejection. Whet
 
 Opening a dispute does not itself grant review eligibility. Administrative resolution concerns the rental claim and is independent of content moderation. An administrative confirmation does not automatically approve the text of a review.
 
-FR-REV owns the public presentation and aggregate-rating policy. Apply the accepted rules consistently: an already published review stays visible with an open-dispute indicator, but its rating does not contribute to the aggregate during the open dispute. A dispute alone must not be used to hide that review or mark its content rejected. Public output must not disclose private dispute evidence or administrative notes.
+FR-REV owns public presentation and listing rating policy. An already published listing review stays visible with an open-dispute indicator. Its score is excluded from the listing rating during the open dispute. A dispute alone must not be used to hide that review or mark its content rejected. Public output must not disclose private dispute evidence or administrative notes.
 
 OQ-021 governs a review awaiting first publication when a dispute opens. OQ-022 governs existing reviews after rejected confirmation or insufficient evidence. After resolution, re-evaluate eligibility according to the approved review rules; do not assume automatic restoration or removal of every disputed review. Ineligible reviews must not contribute to the aggregate. Equal weighting of qualifying reviews remains unchanged.
 

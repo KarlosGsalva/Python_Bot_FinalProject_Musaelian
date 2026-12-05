@@ -30,6 +30,7 @@ Definitions clarify meaning, not implementation. They do not establish new busin
 
 | Canonical term | Definition |
 |---|---|
+| Classified-listing marketplace | A peer-to-peer service for publishing and discovering rental offers and contacting other users. Booking, payment and transaction management are outside the product scope. |
 | Item | A physical object offered for rental. An item is not the same concept as the listing that describes the offer. |
 | Listing | An owner's offer to rent an item, including its description, price, rental terms, location and permitted contact information. |
 | Draft listing | A listing saved before submission for moderation; it is not publicly discoverable. |
@@ -41,8 +42,9 @@ Definitions clarify meaning, not implementation. They do not establish new busin
 | Active listing | A listing whose activation state permits availability, subject to approval and other applicable visibility rules. Active does not by itself mean approved. |
 | Publicly discoverable listing | An approved, active listing eligible to appear in public discovery and listing details. |
 | Material edit | A change to owner-controlled public listing content that requires renewed moderation. Detailed field and validation rules belong in the listing specification. |
-| Deactivation | An authorized change that removes a listing from public discovery and prevents new inquiries against it; not necessarily deletion of its records or Telegram messages. |
-| Reactivation | An authorized change restoring a listing's active state. An unchanged previously approved listing may return to public discovery only if approval remains valid. |
+| Unpublishing | A reversible owner or authorized administrator action that removes public eligibility and blocks new inquiries while preserving owner edit and republication access. |
+| Republication | Restoration of public eligibility after an owner request, valid approval of current content, active status, and clearance of applicable administrative restrictions. |
+| Permanent listing deletion | An authorized owner-requested physical removal without restoration. Historical links cannot expose the listing or start new inquiries. User reputation survives. |
 | Telegram publication | An external Telegram channel message representing a listing and linking to its authoritative current representation. It is not the listing record itself. |
 | Status comment | An official comment communicating a listing's current availability or moderation-related status in a linked Telegram discussion, where supported. |
 | Publication synchronization | Updating external Telegram representations to reflect current marketplace state; this may fail independently of the business change. |
@@ -54,10 +56,10 @@ Definitions clarify meaning, not implementation. They do not establish new busin
 | Discovery | The business capability for finding eligible rental listings, including search, filtering and saved-search matching; not infrastructure service discovery. |
 | Search criteria | The supported combination of filters used to find listings, including keyword, location, radius and rental price. |
 | Keyword | User-provided text used to match listing titles or descriptions under the defined search policy. |
-| Rental price | The monetary amount requested for rental, interpreted together with its currency and rental period. |
+| Rental price | An exact decimal amount in a specified currency for one selected rental-period unit. |
 | Currency | The monetary unit of a rental price; supported currencies are specified separately. |
-| Rental period | The time unit or duration to which a rental price applies. Supported periods and price comparisons remain subject to the applicable specification. |
-| Price range | Optional lower and upper rental-price bounds, interpreted under the applicable currency and rental-period comparison rules. |
+| Rental-period unit | The single pricing unit, such as an hour or a day. It does not specify the duration of a rental. |
+| Price range | Optional lower and upper rental-price bounds, interpreted under the applicable currency and rental-period unit comparison rules. |
 | City catalog | The curated set of supported city/location records used for location selection and search. |
 | Location | Geographic information associated with a listing or search; it may be represented by a city and, where available, coordinates. |
 | Coordinates | A geographic position voluntarily supplied through Telegram or represented in the approved location model; not a public street address by default. |
@@ -93,6 +95,7 @@ Definitions clarify meaning, not implementation. They do not establish new busin
 | Outstanding participant | The recorded participant whose response to a confirmation remains outstanding. |
 | Confirmation reminder | A notification requesting a response from the outstanding participant under the rental-confirmation policy. |
 | Dispute | A participant's formal challenge to a rental confirmation that may require administrative review. Opening one does not itself grant review eligibility. |
+| Content complaint | A report about listing or review content, handled through content moderation. |
 | Open dispute | A dispute that remains unresolved and subject to the open-dispute rules, including suspension of automatic confirmation. The complete lifecycle and terminal states belong in the dispute specification. |
 | Dispute submission window | The permitted period in which a participant may open a dispute. Its duration is approved; the precise deadline anchor and boundary remain unresolved. |
 | Dispute evidence | Relevant available information, statements or voluntarily supplied material considered by authorized administrators in a dispute. |
@@ -104,17 +107,19 @@ Definitions clarify meaning, not implementation. They do not establish new busin
 
 | Canonical term | Definition |
 |---|---|
-| Review | A user's rating and text concerning a listing rental experience or the bot, as applicable. |
+| Review | A user's integer rating and text in one of four categories: owner reputation, renter reputation, listing review, or private bot feedback. |
+| Owner reputation | Reviews and rating of a user in their contextual role as owner. Independent of renter reputation and listing ratings, and preserved after listing deletion. |
+| Renter reputation | Reviews and rating of a user in their contextual role as renter. Independent of owner reputation and listing ratings, and preserved after listing deletion. |
 | Listing review | A review by an eligible renter associated with a particular listing and its supporting rental confirmation. |
-| Bot feedback | A review of the bot itself, accessible only to authorized administrators and unrelated to listing aggregate ratings. |
+| Private bot feedback | A review of the bot. Access is limited to authorized administrators and its author, each within their permitted operations. It does not contribute to owner reputation, renter reputation, or listing ratings. |
 | Review author | The user who created the review and is authorized to edit or delete their own review under the applicable rules. |
-| Review eligibility | The business conditions governing whether a user may submit or retain a qualifying listing review. Eligibility does not equal content approval. |
+| Review eligibility | The business conditions governing whether a user may submit or retain a review in the applicable category. Eligibility does not equal content approval. |
 | Rating | The integer score in a review, from 1 through 5. It is not a confirmation method or trust score. |
-| Aggregate rating | The equal-weight arithmetic mean of eligible, approved, non-deleted listing reviews without an open dispute. Its empty-result presentation and display rounding remain unresolved. |
-| Review moderation | Authorized content review deciding whether a public listing review may be published, independent of rental-confirmation decisions. |
-| Published review | A listing review that has passed applicable publication requirements and is publicly visible. |
+| Listing rating | The equal-weight arithmetic mean of eligible, approved, non-deleted reviews of a specific listing without an open dispute. Its empty-result presentation and display rounding remain unresolved. Owner and renter reputation are separate. |
+| Review moderation | Authorized content review deciding whether a public review may be published, independent of rental-confirmation decisions. |
+| Published review | A public review that has passed applicable publication requirements and is publicly visible. |
 | Confirmation label | The public indication of the applicable rental confirmation method associated with a listing review. |
-| Dispute indicator | An additional public indication that the associated rental confirmation is disputed. An already published disputed review remains visible but is excluded from the aggregate rating. |
+| Dispute indicator | An additional public indication that the associated rental confirmation is disputed. An already published disputed listing review remains visible. Its score is excluded from the listing rating during the open dispute. |
 
 ## 8. Notifications (FR-NTF)
 
@@ -136,7 +141,7 @@ Definitions clarify meaning, not implementation. They do not establish new busin
 - Prefer **rental confirmation** and **rental reference** over order and order number for the MVP confirmation capability. A confirmation is not a booking, purchase or payment transaction.
 - Distinguish listing activation, moderation approval, public visibility and Telegram publication state. These are not interchangeable.
 - Distinguish confirmation method, dispute status, dispute resolution and review moderation. Do not collapse them into one combined business status.
-- Distinguish a review's eligibility, moderation approval, public visibility and inclusion in an aggregate rating. A visible review does not necessarily contribute to that rating.
+- For listing reviews, distinguish eligibility, moderation approval, public visibility, and contribution to the listing rating. A visible listing review may be excluded from that rating.
 - Do not use verified rental as a synonym for a unilateral, timeout-based or administrative claim. Mutual confirmation is also not independent proof of rental performance.
 - Distinguish business messages from delivery attempts, API acknowledgement from read status, and business audit records from operational logs.
 
@@ -157,10 +162,11 @@ These are proposed translations for consistent interface design, not approved sc
 | Mutual confirmation | Подтверждено обеими сторонами |
 | Timeout-based confirmation | Подтверждено автоматически по истечении срока |
 | Administrative confirmation | Подтверждено администратором |
+| Content complaint | Жалоба на содержимое |
 | Open dispute | Открыт спор |
 | Listing review | Отзыв об объявлении |
-| Bot feedback | Отзыв о боте |
-| Aggregate rating | Общий рейтинг |
+| Private bot feedback | Отзыв о боте |
+| Listing rating | Рейтинг объявления |
 | Notification | Уведомление |
 
 ## 11. Ownership and references

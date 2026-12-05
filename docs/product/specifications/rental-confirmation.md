@@ -30,7 +30,7 @@ This specification owns rental-reference identity, participant confirmation, con
 
 Associate each confirmation with one specific listing, its recorded owner and a distinct recorded renter. The system shall generate a reference identifying the confirmation. Resolve the referenced record and verify the authenticated actor's authorization before any protected read or mutation. Possession of the reference is not authorization.
 
-Reference issuance, initial binding of both participants, expiry, cancellation and repeated rentals remain unresolved under OQ-013 and OQ-014. In particular, external arrangements must not allow an arbitrary user to assign another user's identity as proof of participation. Do not implement an assumed invitation, shared-code or order-number workflow until approved.
+Confirmation is limited to eligible marketplace-linked interactions. Unrelated off-bot transactions cannot be registered retroactively. Reference issuance, participant binding, initiation authority, expiry, cancellation and repeated rentals remain open under OQ-013 and OQ-014. Contact tracking and initiation by either participant are proposals.
 
 ### RNT-002 — Independent participant confirmation
 
@@ -180,4 +180,4 @@ No full booking, payment, inventory reservation, settlement, automatic proof of 
 - [Identity and Access](identity-and-access.md), [Listings](listings.md), [Inquiries](inquiries.md).
 - [Documentation Policy](../../engineering/DOCUMENTATION_POLICY.md).
 
-Planned feature references: `disputes.md`, `reviews.md`, `notifications.md`. Planned architecture references: `SYSTEM_ARCHITECTURE.md`, `DOMAIN_MODEL.md`, `DATA_ARCHITECTURE.md`, `INTEGRATION_CONTRACTS.md` and `decisions/ADR-002-outbox-and-rabbitmq.md` under `docs/architecture/`. Planned references do not assert these files already exist. This draft elaborates the accepted rental-confirmation portion of the earlier consolidated policy; that policy is a historical input, not a second maintained source of requirements once the individual specifications are approved.
+Related features: [Disputes](disputes.md), [Reviews](reviews.md), [Notifications](notifications.md). Applicable architecture and engineering write-ups remain pending.

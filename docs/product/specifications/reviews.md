@@ -10,9 +10,9 @@
 
 ## 1. Purpose and scope
 
-Allow eligible renters to share their rental experiences and users to provide private feedback about the bot. Present understandable confirmation labels alongside public listing reviews, preserve author control over reviews, and calculate a listing rating without introducing an unapproved trust-scoring algorithm.
+Support four review categories: owner reputation, renter reputation, listing reviews, and private bot feedback. Owner and renter are contextual roles of one user account. Keep their reputation ratings independent of each other and of listing ratings. Listing deletion does not remove either reputation rating.
 
-This specification owns review eligibility, logical uniqueness, rating and text validation, author editing and deletion, public review presentation, aggregate-rating eligibility and private bot feedback. FR-RNT owns rental confirmation methods and participant statements; FR-DSP owns disputes and administrative decisions; FR-MOD owns content moderation; FR-NTF owns notification delivery. Use the terminology in [GLOSSARY.md](../GLOSSARY.md).
+This specification owns review eligibility, logical uniqueness, rating and text validation, author editing and deletion, public review presentation, listing rating eligibility and private bot feedback. FR-RNT owns rental confirmation methods and participant statements; FR-DSP owns disputes and administrative decisions; FR-MOD owns content moderation; FR-NTF owns notification delivery. Use the terminology in [GLOSSARY.md](../GLOSSARY.md).
 
 A confirmation label describes the basis of a rental claim, not independent proof of physical handover, payment or contract performance. The review capability does not require a full booking or payment subsystem.
 
@@ -21,10 +21,10 @@ A confirmation label describes the basis of a rental claim, not independent proo
 | Actor | Permitted responsibility |
 |---|---|
 | Eligible renter | Submit a listing review and edit or delete their own review, subject to applicable lifecycle rules. |
-| Listing owner | Read public reviews and exercise participant dispute rights under FR-DSP; cannot review their own listing or edit/delete another user's review. |
+| Listing owner | Read public reviews and exercise participant dispute rights under FR-DSP; cannot review their own listing or themselves, or edit another author’s review. |
 | Registered user | Submit and manage their own private bot feedback, subject to the approved eligibility policy. |
 | Authorized moderator | Moderate submitted public review content within granted permissions under FR-MOD. |
-| Authorized administrator | Access private bot feedback and resolve rental disputes within separately granted permissions. |
+| Authorized administrator | With the applicable permission, delete reviews, access private bot feedback, or resolve rental disputes. Only the author may edit a review. |
 | Public reader | Read published review content, its applicable confirmation/dispute labels and public rating information. |
 | System worker | Process authorized event and delivery work; cannot impersonate authors, approve content or resolve disputes. |
 
@@ -44,31 +44,31 @@ Opening a dispute does not itself grant review eligibility. Administrative confi
 
 Allow one logical listing review per author and listing, regardless of the number of rentals between the participants. Allow one logical bot review per author. Repeated submissions, concurrent requests or different rental references must not bypass either invariant.
 
-Enforce logical uniqueness in application logic and through authoritative database constraints. For separate listing-review and bot-feedback records, the accepted constraints are `UNIQUE(author_id, listing_id)` and `UNIQUE(author_id)` respectively, with required identifiers `NOT NULL`. Application prechecks alone do not prevent concurrent duplicates. Translate the applicable uniqueness violation into a meaningful business error without exposing database internals.
+The listing-review and private bot feedback limits apply only to their respective categories. Eligibility, uniqueness, and repeat interactions for reviews of owner and renter reputation remain open under OQ-023. Physical constraints and record structure belong to data architecture under OQ-037.
 
-OQ-023 governs deletion/recreation semantics and the choice or reassociation of a qualifying rental when several exist. Do not assume hard deletion, soft deletion, restoration or an unlimited sequence of replacement reviews. Define the physical schema and migration design under the data architecture; preserve logical uniqueness whichever approved lifecycle is chosen.
+OQ-023 governs deletion/recreation semantics and the choice or reassociation of a qualifying rental when several exist. Do not assume hard deletion, soft deletion, restoration or an unlimited sequence of replacement reviews. Preserve logical uniqueness whichever lifecycle is approved.
 
 ### REV-003 — Rating and text validation
 
-A review contains an integer rating from 1 through 5 and text. Validate the rating at the application boundary; reject values outside the range, fractional values and invalid or missing input. Do not silently round or truncate a submitted score. Enforce integer storage, `NOT NULL` and `CHECK(rating BETWEEN 1 AND 5)` in PostgreSQL for both review types.
+A review contains an integer rating from 1 through 5 and text. Validate the rating at the application boundary; reject values outside the range, fractional values and invalid or missing input. Do not silently round or truncate a submitted score.
 
 Validate review text and render user-supplied content safely in Telegram. Text length, blank-text treatment, normalization, permitted formatting and any bot-specific differences remain OQ-024 and OQ-026. Do not introduce unapproved limits or make unsupported assumptions about attachments.
 
 ### REV-004 — Submission and content moderation
 
-Public listing reviews require approval before their first publication. A submitted, pending or rejected review does not become public merely because the rental has been confirmed. Approval under FR-MOD must apply to the actual reviewed content and must not authorize a changed version.
+Public reviews, including owner and renter reputation reviews, require approval before their first publication. A submitted, pending or rejected review does not become public merely because the rental has been confirmed. Approval under FR-MOD must apply to the actual reviewed content and must not authorize a changed version.
 
 Keep review eligibility and content approval separate. A moderator's approval cannot resolve a rental dispute or establish that a rental occurred. A dispute decision cannot approve review content. Revalidate the applicable publication conditions before initial publication; OQ-021 governs publication when an open dispute exists.
 
 The moderator decision workflow and audit are defined in FR-MOD. Review-specific rejection reasons, correction and resubmission rules remain OQ-024. Do not duplicate or silently extend the listing moderation policy.
 
-### REV-005 — Author editing and deletion
+### REV-005 — Review editing and deletion
 
-Authors may edit or delete their own listing reviews and bot feedback. Enforce current actor ownership on each operation. A listing owner, another renter or a user with only a moderation permission cannot act as the author.
+Only authors may edit their own reviews. Authors and administrators with explicit review-deletion permission may delete reviews. Check the actor and applicable permission on every operation. A moderation permission alone does not grant deletion authority.
 
-Changed public listing review content must not be exposed before it has been approved. Whether the previous approved version remains visible or contributes to the aggregate while an edit awaits moderation, and what happens when the edit is rejected, remain open under OQ-024. Do not automatically apply the listing material-edit policy to reviews.
+Changed public review content must not be exposed before it has been approved. Whether the previous approved version remains visible or contributes to the aggregate while an edit awaits moderation, and what happens when the edit is rejected, remain open under OQ-024. Do not automatically apply the listing material-edit policy to reviews.
 
-Deleted listing reviews must not be public or contribute to the aggregate. Deletion must not bypass the one-logical-review rule, expose private history or erase audit records contrary to the approved retention policy. OQ-023 and OQ-031 govern recreation, physical deletion, retention and anonymization. Bot-feedback editing details remain OQ-026.
+Deleted public reviews must not remain visible or contribute to their applicable rating. Deletion must protect private history, preserve audit records as required by the approved retention policy, and respect the applicable uniqueness policy (the one-logical-review limits in REV-002 for listing reviews and private bot feedback, and OQ-023 for owner and renter reviews). OQ-023 and OQ-031 govern recreation, physical deletion, retention and anonymization. Bot-feedback editing details remain OQ-026.
 
 ### REV-006 — Confirmation labels
 
@@ -91,9 +91,9 @@ The open-dispute indicator is independent of the confirmation method. Do not dis
 
 OQ-021 governs a review awaiting first publication when a dispute opens. Suspending first publication is a proposal, not an accepted default. OQ-022 governs the visibility and future eligibility of an existing review after rejection of confirmation or insufficient evidence. Removing a newly ineligible review from public visibility is a proposal pending approval. Regardless of presentation, an ineligible review must not affect the aggregate. After resolution, re-evaluate eligibility and moderation state; restore contribution when all qualifying conditions are again satisfied, not merely because the dispute closed.
 
-### REV-008 — Aggregate rating
+### REV-008 — Listing rating
 
-For a given listing, use the arithmetic mean of the ratings of all qualifying reviews. A qualifying review is an eligible, approved, non-deleted listing review without an open dispute. Apply the approved publication and version policy where an edit or disputed first publication is involved. Do not include bot feedback or another listing's reviews.
+The listing rating is the equal-weight arithmetic mean of the scores from qualifying reviews of that listing. A qualifying review is an eligible, approved, non-deleted listing review without an open dispute. Apply the approved publication and version policy where an edit or disputed first publication is involved. Owner reputation, renter reputation, and private bot feedback are separate.
 
 Let `S` be the sum of the qualifying integer ratings and `N` the number of qualifying reviews. If `N > 0`, the aggregate is `S / N`. Each qualifying review contributes exactly one rating with weight 1, regardless of its confirmation method. Do not add trust weights, priors, age weighting or duplicate votes from multiple rentals.
 
@@ -105,9 +105,9 @@ Any stored aggregate or read projection must reflect the authoritative eligibili
 
 ### REV-009 — Private bot feedback
 
-Support a user's rating and text about the bot, subject to the one-logical-bot-review rule and applicable eligibility and author-management policies. Bot feedback remains private and accessible only to explicitly authorized administrators and its author for their permitted operations. It is not a public listing review and must not contribute to any listing rating.
+Support a user's rating and text about the bot, subject to the one-logical-bot-review rule and applicable eligibility and author-management policies. Access to private bot feedback is limited to authorized administrators and its author, each within their permitted operations. Bot feedback does not affect owner reputation, renter reputation, or listing ratings.
 
-Do not require rental confirmation for bot feedback merely because listing reviews require it. Any additional feedback eligibility, editing, text and administrative workflow restrictions remain OQ-026. Do not introduce public publication or listing-review moderation for private feedback without an approved change.
+Do not require rental confirmation for bot feedback merely because listing reviews require it. Additional feedback eligibility, text requirements, and administrative handling remain OQ-026. Editing and deletion permissions follow REV-005. Do not introduce public publication or listing-review moderation for private feedback without an approved change.
 
 ### REV-010 — Consistency, audit and notification intent
 
@@ -120,6 +120,12 @@ Persist a required outbound notification intent atomically with the associated b
 Protect unpublished reviews, private bot feedback, rental confirmation details and dispute evidence from unauthorized access. Public content must not expose private contact information without consent or private case evidence. Escape untrusted text for the chosen Telegram rendering mode and validate callbacks against current authorization.
 
 Apply abuse controls, safe error handling, least privilege and sanitized operational logs. Keep moderation and administrative audit records distinct from logs. Exact action limits, rate-limit backend failure behavior, retention, deletion and anonymization are governed by OQ-030–031 and the security standards.
+
+### REV-012 — Contextual user reputation
+
+Owner reputation concerns a user’s conduct in the owner role. Renter reputation concerns the same account’s conduct in the renter role. A review cannot target its own author. Keep the two reputation ratings distinct and independent of listing ratings and private bot feedback. Permanently deleting a listing does not remove, reset, or merge either reputation rating.
+
+OQ-021–025 and OQ-031 govern how qualifying participants and repeat interactions are established, uniqueness per user-review category, the effect of rental disputes, editing and recreation, display, and dependent record retention. OQ-025 also governs how each reputation rating is calculated. REV-008 applies only to listing ratings.
 
 ## 4. Representative workflows
 
@@ -168,7 +174,7 @@ These scenarios refine AC-07 and relevant AC-09 requirements. They describe expe
 | AC-REV-05 / REV-003 | Submit ratings 1 and 5, then invalid values such as 0, 6, 2.5 or null. | Accept valid boundaries subject to other conditions; reject invalid values without coercion into a valid score. |
 | AC-REV-06 / REV-004 | Review is pending, rejected or approved for actual submitted content. | No first publication before valid approval; enforce independent eligibility rules. |
 | AC-REV-07 / REV-004,005,010 | Author edits; a moderator concurrently approves obsolete content. | Changed content cannot become public on stale approval; previous-version policy follows OQ-024. |
-| AC-REV-08 / REV-005,011 | Author deletes their review; another user attempts to delete or edit it. | Authorized deletion excludes it from public output and aggregate; unauthorized mutation denied. Recreation follows OQ-023. |
+| AC-REV-08 / REV-005,011 | An author edits or deletes their review, an administrator with deletion permission deletes a review, and a nonauthor attempts an edit. | Only author edits and authorized deletions succeed. Deleted public reviews are excluded from public output and their applicable rating. Recreation follows OQ-023. |
 | AC-REV-09 / REV-006 | Published review has each of the four accepted confirmation methods. | Distinct truthful labels; no implication of independent verification. |
 | AC-REV-10 / REV-006 | Confirmation method changes through a valid FR-RNT transition. | Updated label; no new logical review or weighting change solely from the method. |
 | AC-REV-11 / REV-007,008 | Already published review becomes disputed. | Review stays visible with dispute indicator; rating removed from numerator and denominator; moderation state not implicitly rejected. |
@@ -176,9 +182,11 @@ These scenarios refine AC-07 and relevant AC-09 requirements. They describe expe
 | AC-REV-13 / REV-008 | Mix qualifying reviews of different confirmation methods with pending, rejected, deleted and disputed reviews. | Arithmetic mean includes only qualifying reviews, each with equal weight. |
 | AC-REV-14 / REV-008 | No qualifying reviews exist or the last qualifying contribution is removed. | No division by zero or invented rating; display follows OQ-025 once approved. |
 | AC-REV-15 / REV-007,011 | Review or dispute data is rendered publicly. | No private evidence, administrative notes or unauthorized contact data disclosed. |
-| AC-REV-16 / REV-009,011 | User submits bot feedback; unrelated user or unauthorized moderator attempts access. | Feedback private; authorized author and administrator operations only; no listing-rating effect. |
+| AC-REV-16 / REV-009,011 | User submits bot feedback; unrelated user or unauthorized moderator attempts access. | Only authorized administrators and the author may access the feedback within their permitted operations. Neither reputation rating nor the listing rating changes. |
 | AC-REV-17 / REV-001,004,005,007 | Dispute opens before initial publication, confirmation is rejected, or a deleted review is recreated. | Apply approved OQ-021–024 and applicable FR-RNT/FR-DSP policies; dependent transitions remain gated. |
 | AC-REV-18 / REV-010 | Process or broker fails after committing a business change with required notification intent. | Committed state and intent remain recoverable; no duplicate internal logical effects. |
+| AC-REV-19 / REV-003,004,012 | A user has owner and renter reputation as well as a rated listing; one reputation contribution changes | The changed reputation applies only to its contextual role. The other reputation rating and listing rating are unaffected. Public reputation content requires moderation and prohibits self-review. |
+| AC-REV-20 / REV-012, LST-011 | An associated listing is permanently deleted | Both user reputation ratings survive. Listing review retention follows the separately approved OQ-031 policy. |
 
 Domain/application tests should cover eligibility, author authorization, rating boundaries, label derivation and arithmetic mean with dispute exclusion and restoration. PostgreSQL integration tests should cover uniqueness under concurrency, integer/range/non-null constraints, stale edit/approval races, dispute/aggregate consistency and atomic business/outbox persistence. Integration or end-to-end tests should verify public Russian-language labels, private feedback access and review visibility. Use approved policies for gated tests; do not claim execution based on this specification alone.
 
@@ -199,11 +207,11 @@ The accepted immediate renter-review eligibility, one-logical-review limits, rat
 
 ## 9. Out of scope and related documents
 
-Out of scope: owner reviews of renters, public bot feedback, trust-weighted ratings, automated fraud findings, independent rental verification, financial settlement and unrestricted disclosure of private dispute evidence. No implementation, physical database schema or runtime verification is asserted.
+Out of scope: public bot feedback, trust-weighted ratings, automated fraud findings, independent rental verification, financial settlement and unrestricted disclosure of private dispute evidence. No implementation, physical database schema or runtime verification is asserted.
 
 - [Main Technical Specification](../REQUIREMENTS.md) — FR-REV, AC-07, AC-09.
 - [Glossary](../GLOSSARY.md), [Open Questions](../OPEN_QUESTIONS.md).
 - [Identity and Access](identity-and-access.md), [Listings](listings.md), [Moderation](moderation.md), [Rental Confirmation](rental-confirmation.md), [Disputes](disputes.md).
 - [Documentation Policy](../../engineering/DOCUMENTATION_POLICY.md).
 
-Planned feature reference: `notifications.md`. Planned architecture references: `SYSTEM_ARCHITECTURE.md`, `DOMAIN_MODEL.md`, `DATA_ARCHITECTURE.md`, `INTEGRATION_CONTRACTS.md` and `decisions/ADR-002-outbox-and-rabbitmq.md` under `docs/architecture/`, plus applicable engineering standards. Planned paths do not assert existing files. This draft elaborates the review portion of the earlier consolidated rental confirmation and review policy; that policy is historical input, not a parallel maintained specification after approval.
+[Notifications](notifications.md) defines delivery behavior. Domain, data and integration architecture write-ups remain pending.

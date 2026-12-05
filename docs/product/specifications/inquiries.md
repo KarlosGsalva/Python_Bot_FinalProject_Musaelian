@@ -32,7 +32,7 @@ The same registered user may be an owner and a renter in different contexts. App
 
 Allow new owner-contact actions through the application only for listings satisfying current public eligibility under LST-005 in [listings.md](listings.md). For an in-bot inquiry, revalidate listing state and derive the intended owner from authoritative marketplace data when accepting the command, not solely from a previously rendered Telegram message, callback data, search result or user-provided recipient identifier.
 
-Inactive listings shall not accept new inquiries. Draft, pending, rejected and approval-invalidated listings are not eligible for new public inquiries. Reactivation enables new contact only when the listing again satisfies the applicable eligibility and consent rules. Existing conversation access and replies after a listing becomes ineligible are distinct from initiating a new inquiry and require the OQ-012 decision.
+Inactive listings shall not accept new inquiries. Draft, pending, rejected and approval-invalidated listings are not eligible for new public inquiries. Republication enables new contact only when the listing again satisfies the applicable eligibility and consent rules. Existing conversation access and replies after a listing becomes ineligible are distinct from initiating a new inquiry and require the OQ-012 decision.
 
 A stale listing link must not bypass this check. The application cannot prevent people from using contact information already obtained outside its control.
 
@@ -58,7 +58,7 @@ A recorded participant shall be able to send a reply within an existing inquiry 
 
 A reply must not silently become a new inquiry, change the recorded participants, or grant access to a different listing or conversation. Reject invalid or unauthorized operations without modifying accepted history or creating a notification intent.
 
-The behavior of replies after listing deactivation, renewed moderation, consent withdrawal, participant restriction or account removal remains open under OQ-001, OQ-012 and OQ-031. Do not implement an assumed continuation or termination policy for these cases.
+The behavior of replies after unpublishing, permanent deletion, renewed moderation, consent withdrawal, participant restriction or account removal remains open under OQ-001, OQ-012 and OQ-031. Do not implement an assumed continuation or termination policy for these cases.
 
 ### INQ-005 — Retrieve private conversation history
 
@@ -96,7 +96,7 @@ The quantitative rate limits, enforcement scope, fail-open/fail-closed behavior 
 
 Repeated delivery or processing of the same identifiable submission must not create multiple accepted messages or repeated internal notification effects. A separately intended message, even with identical content, must remain distinguishable from a retried operation. The identity and lifetime of the deduplication key belong to the integration and persistence designs (OQ-034, OQ-035, OQ-037).
 
-Enforce listing eligibility and relevant authorization at the authoritative acceptance boundary for new inquiries. Concurrent deactivation, approval invalidation and inquiry creation must not result in a newly accepted inquiry against a listing that was already ineligible at that boundary. The accepted transaction ordering determines whether a preceding inquiry was valid before the listing changed; this does not retroactively invalidate it.
+Enforce listing eligibility and relevant authorization at the authoritative acceptance boundary for new inquiries. Concurrent unpublishing, permanent deletion, approval invalidation and inquiry creation must not result in a newly accepted inquiry against a listing that was already ineligible at that boundary. The accepted transaction ordering determines whether a preceding inquiry was valid before the listing changed; this does not retroactively invalidate it.
 
 The same consistency principle applies to reply authorization and concurrent access changes under the approved history policy. Failed or rejected operations shall not leave partial message records or required events in an inconsistent state. Implement transaction and concurrency mechanisms in the architecture/DAL, not in Telegram handlers.
 
@@ -166,15 +166,15 @@ These scenarios refine AC-05 and support AC-09. They are specifications, not exe
 | AC-INQ-02 / INQ-002 | Direct contact is missing, restricted or consent does not permit disclosure. | Do not disclose restricted contact data; offer eligible in-bot contact where permitted. |
 | AC-INQ-03 / INQ-002 | User opens a direct Telegram contact link. | Do not fabricate stored messages, delivery status or rental confirmation. |
 | AC-INQ-04 / INQ-003, INQ-006 | Eligible renter submits a valid in-bot inquiry. | Persist listing, sender, recipient, content and UTC timestamp, plus required durable notification intent. |
-| AC-INQ-05 / INQ-001, INQ-003 | New inquiry targets inactive, unapproved or approval-invalidated listing through a stale entry point. | Reject; no new accepted message or incoming-message event. |
+| AC-INQ-05 / INQ-001, INQ-003 | New inquiry targets an unpublished, unapproved, approval-invalidated or permanently deleted listing through a stale entry point. | Reject; no new accepted message or incoming-message event. |
 | AC-INQ-06 / INQ-003, INQ-008 | Invalid content, unauthorized sender, manipulated recipient or exceeded approved rate limit. | Reject without disclosure or partial business effects; apply approved abuse policy. |
 | AC-INQ-07 / INQ-004, INQ-006 | Authorized participant replies within a permitted existing conversation. | Persist the attributable reply with the same association and durable intent for the derived recipient. |
 | AC-INQ-08 / INQ-004, INQ-005, INQ-008 | Nonparticipant attempts to retrieve or reply to another conversation using known identifiers. | Deny access and mutation without exposing private history. |
 | AC-INQ-09 / INQ-005 | Authorized participant retrieves history after a session restart or failed notification. | Accepted inquiries and replies remain retrievable in a consistent order, subject to access and retention policy. |
-| AC-INQ-10 / INQ-001, INQ-004, INQ-005 | Listing becomes inactive with previous conversations present. | New inquiries are prohibited; existing history and replies follow approved OQ-012 policy. |
+| AC-INQ-10 / INQ-001, INQ-004, INQ-005 | Listing is unpublished or permanently deleted with previous conversations present. | New inquiries are prohibited; existing history and replies follow the applicable OQ-012 and OQ-031 policy once approved. |
 | AC-INQ-11 / INQ-006 | Process crashes or broker/Telegram fails after business message commit. | Accepted message persists; durable outbound work remains recoverable, subject to delivery policy. |
 | AC-INQ-12 / INQ-006, INQ-009 | Submission or event is retried; separate legitimate identical-text messages are sent. | Retry does not duplicate the same internal effect; separate legitimate messages are not conflated. |
-| AC-INQ-13 / INQ-001, INQ-009 | Deactivation or approval invalidation races with new inquiry acceptance. | Authoritative ordering preserves eligibility at acceptance; no partial message/event effects. |
+| AC-INQ-13 / INQ-001, INQ-009 | Unpublishing, deletion or approval invalidation races with new inquiry acceptance. | Authoritative ordering preserves eligibility at acceptance; no partial message/event effects. |
 | AC-INQ-14 / INQ-007, INQ-008 | Authorized dispute administrator requests relevant history; unrelated moderator or administrator requests private history without explicit permission. | Only the authorized, purpose-limited access succeeds and is attributable; unauthorized access is denied. |
 | AC-INQ-15 / INQ-006, INQ-008 | A notification, error, operational log or stale notification entry point could reveal private content. | Restrict disclosure and revalidate access; do not expose prohibited information or claim unknown external read state. |
 
@@ -200,4 +200,4 @@ This feature does not introduce payment processing, booking, rental inventory al
 - [Identity and Access](identity-and-access.md), [Listings](listings.md), [Listing Search](listing-search.md).
 - [Documentation Policy](../../engineering/DOCUMENTATION_POLICY.md).
 
-Planned feature references: `rental-confirmation.md`, `disputes.md`, `reviews.md`, `notifications.md`, `telegram-publications.md`. Planned architecture references: `SYSTEM_ARCHITECTURE.md`, `CONTEXT_MAP.md`, `DOMAIN_MODEL.md`, `DATA_ARCHITECTURE.md`, `INTEGRATION_CONTRACTS.md`, `decisions/ADR-002-outbox-and-rabbitmq.md` under `docs/architecture/`, and applicable engineering standards. Planned references do not assert that the files already exist.
+Related features: [Rental confirmation](rental-confirmation.md), [Disputes](disputes.md), [Reviews](reviews.md), [Notifications](notifications.md), [Telegram publications](telegram-publications.md). Applicable architecture and engineering write-ups remain pending.

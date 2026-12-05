@@ -32,15 +32,15 @@ Common identity and permission requirements are defined in [identity-and-access.
 
 ### MOD-001 — Submission and pre-moderation
 
-The system shall make valid submitted listings and public listing reviews available for review by authorized moderators. Submission shall not constitute approval or grant public visibility. Draft content and failed or unauthorized submissions shall not become public.
+The system shall make valid submitted listings and public reviews available for review by authorized moderators. Submission shall not constitute approval or grant public visibility. Draft content and failed or unauthorized submissions shall not become public.
 
 Validate listings under FR-LST and reviews under FR-REV before accepting submissions. Review eligibility is independent of content approval. A renter who has confirmed completion may submit a review immediately, without awaiting mutual or timeout-based confirmation, subject to the approved eligibility and pre-moderation rules.
 
-Private bot feedback is governed by FR-REV and is accessible only to authorized administrators. It is not a public listing review and shall not enter the public-review publication workflow merely because it contains a rating or text.
+FR-REV limits access to private bot feedback to authorized administrators and its author, each within their permitted operations. It is not a public listing review and shall not enter the public-review publication workflow merely because it contains a rating or text.
 
 ### MOD-002 — Moderator access and decision authority
 
-An authorized moderator shall be able to identify pending submissions, inspect the submitted content and record an approval or rejection. Authoritative permissions and the applicable submission state shall be checked when deciding, not merely when opening the moderation interface.
+An authorized moderator shall be able to view pending submissions within their permission scope, inspect submitted content, and record approval or rejection. Return an explicit empty queue when there are no permitted pending submissions. Check authorization at queue access and again when deciding. A denied queue request must reveal neither content nor queue metadata.
 
 A moderation action shall target a specific submission and the content reviewed by the moderator. An arbitrary listing or review identifier, a Telegram callback or access to an administrative menu shall not establish authority.
 
@@ -50,9 +50,9 @@ Unauthorized decisions shall have no moderation effect. Pending content and asso
 
 Approval shall apply to the content actually reviewed and shall not authorize changed content. An approval decision shall be recorded before any initial public publication of the approved content.
 
-For listings, public discovery and initial Telegram publication shall satisfy LST-005: current content is approved, approval remains valid and the listing is active. Approval alone shall not override deactivation. The exact initial activation and pending-state transition workflow remains open under OQ-005.
+For listings, public discovery and initial Telegram publication shall satisfy LST-005: current content is approved, approval remains valid and the listing is active. Approval alone shall not override unpublishing or an applicable administrative restriction. The exact initial activation and pending-state transition workflow remains open under OQ-005.
 
-For public listing reviews, approval is necessary but does not replace the eligibility, deletion and dispute-related rules owned by FR-REV. Do not assume that approval always makes a review immediately visible. Bot feedback shall remain private.
+For public reviews, approval is necessary but does not replace the eligibility, deletion and dispute-related rules owned by FR-REV. Do not assume that approval always makes a review immediately visible. Bot feedback shall remain private.
 
 ### MOD-004 — Rejection and decision reasons
 
@@ -66,15 +66,15 @@ A rejection of content shall not be treated as a finding of fraud, a rejection o
 
 An authorized listing owner shall be able to correct rejected listing content and resubmit it for moderation, subject to the applicable validation requirements. A previous approval or rejection shall not automatically decide the new submission. Preserve attributable historical decisions.
 
-The precise transitions for withdrawal, editing while pending, immediate versus explicit resubmission after material edits and reactivation of unapproved listings remain open under OQ-005. Whether and how a rejected review may be corrected and resubmitted shall be resolved with FR-REV under OQ-024. Do not assume a review-specific transition simply because it exists for listings.
+The precise transitions for withdrawal, editing while pending, immediate versus explicit resubmission after material edits and republication of unapproved listings remain open under OQ-005. Whether and how a rejected review may be corrected and resubmitted shall be resolved with FR-REV under OQ-024. Do not assume a review-specific transition simply because it exists for listings.
 
 ### MOD-006 — Material edits and renewed moderation
 
 Apply the definition of a material listing edit in LST-006. A successful material edit to approved public content shall require renewed moderation and immediately remove that listing from public discovery until the changed content is approved and active. Do not keep an older approved listing version publicly discoverable as a fallback. This also applies to approved but inactive listings when their public content changes.
 
-Deactivation alone shall not require renewed moderation. An unchanged previously approved listing may be reactivated without renewed moderation only while its approval remains valid and other eligibility conditions are satisfied; see LST-007 and LST-008.
+Unpublishing alone does not require renewed moderation. An authorized administrator may unpublish within granted permissions. Owners retain edit and republication-request access. Republication requires valid approval of the current content, active status, and clearance of any applicable administrative restriction under LST-007 and LST-008. Editing does not remove a restriction. OQ-002 governs restriction removal authority and any distinct administrator hard-delete authority.
 
-Public listing review edits must not expose unapproved changed content. The review-specific moderation workflow, including whether a previous approved version remains visible while an edit awaits approval, remains open under OQ-024. Do not copy the listing fallback policy into the review lifecycle without an explicit decision.
+Public review edits must not expose unapproved changed content. The review-specific moderation workflow, including whether a previous approved version remains visible while an edit awaits approval, remains open under OQ-024. Do not copy the listing fallback policy into the review lifecycle without an explicit decision.
 
 ### MOD-007 — Concurrent and repeated operations
 
@@ -94,7 +94,7 @@ Protect moderation information according to its sensitivity and the applicable a
 
 Record moderation-outcome notification intent for affected users as required by FR-MOD and FR-NTF. Listing rejection shall inform the owner of the applicable reason. Recipient selection, delivery, privacy, retries and consent changes are governed by FR-NTF (OQ-027 and OQ-028).
 
-Approval may make a listing eligible for discovery, Telegram synchronization and saved-search matching only under their owning policies. A repeated approval, resubmission or reactivation shall not automatically create a duplicate publication or matching alert. FR-SAV owns repeat-alert eligibility (OQ-010); FR-PUB owns publication behavior (OQ-029, OQ-039).
+Approval may make a listing eligible for discovery, Telegram synchronization and saved-search matching only under their owning policies. A repeated approval, resubmission or republication shall not automatically create a duplicate publication or matching alert. FR-SAV owns repeat-alert eligibility (OQ-010); FR-PUB owns publication behavior (OQ-029, OQ-039).
 
 A committed moderation decision shall remain authoritative if notification or Telegram synchronization fails. Downstream recovery shall not change the decision or bypass current eligibility. Do not promise exactly-once external Telegram delivery.
 
@@ -102,7 +102,7 @@ A committed moderation decision shall remain authoritative if notification or Te
 
 A rental-confirmation dispute and a content-moderation decision are independent business concepts. A moderator's content approval shall not resolve a dispute or confirm rental completion. Opening a dispute shall not itself authorize submission or publication of a review.
 
-An already published review shall remain visible with an open-dispute indicator and shall be excluded from the aggregate rating during the open dispute, under FR-REV. This rule shall not be replaced by a moderation rejection merely because a dispute exists. The policy for first publication during a dispute (OQ-021), and the treatment of an existing review after rejected confirmation or insufficient evidence (OQ-022), remain open in FR-REV/FR-DSP.
+Under FR-REV, an already published listing review remains visible with an open-dispute indicator. Its score is excluded from the listing rating during the open dispute. This rule shall not be replaced by a moderation rejection merely because a dispute exists. The policy for first publication during a dispute (OQ-021), and the treatment of an existing review after rejected confirmation or insufficient evidence (OQ-022), remain open in FR-REV/FR-DSP.
 
 ## 4. Business workflows
 
@@ -159,13 +159,16 @@ The following scenarios define expected behavior for review and implementation. 
 | AC-MOD-04 / MOD-004,009 | Reject a listing with an applicable reason | Rejected content nonpublic; reason and attributable decision stored; owner notification intent durable. |
 | AC-MOD-05 / MOD-005 | Owner corrects and resubmits a rejected listing | New content requires a new decision; previous decision remains attributable. |
 | AC-MOD-06 / MOD-006 | Owner materially edits approved listing content | Public discovery removed immediately on commit; renewed approval required; no old-version fallback. |
-| AC-MOD-07 / MOD-003,006 | Deactivate, or reactivate unchanged approved content | Inactive listing not public; valid approval can support eligible reactivation without renewed moderation. |
+| AC-MOD-07 / MOD-003,006 | Unpublish, or republish unchanged approved content | An unpublished listing is nonpublic. Unchanged content with valid approval can be republished without renewed moderation when no restriction remains. |
 | AC-MOD-08 / MOD-007 | Moderator attempts to approve stale content after a concurrent edit | Newer unreviewed content is not approved or exposed. |
 | AC-MOD-09 / MOD-007,008 | Retry a committed decision or race conflicting decisions | No duplicate business effect or silent overwrite; decision history remains attributable. |
 | AC-MOD-10 / MOD-007,009 | Decision transaction fails, or notification/publication fails after commit | Failed transaction produces no committed success effect; committed decision remains authoritative and outgoing intent recoverable. |
 | AC-MOD-11 / MOD-001,003,010 | Eligible renter submits after unilateral confirmation | Submission allowed subject to validation; no initial publication without approval and applicable review conditions. |
 | AC-MOD-12 / MOD-003,010 | Open dispute concerning an already published review | Review remains visible with dispute indicator; rating excluded; no implicit moderation or dispute-resolution decision. |
 | AC-MOD-13 / MOD-001,008 | Bot feedback is submitted or moderation history is accessed | Bot feedback remains private; audit and sensitive data are restricted to authorized actors. |
+| AC-MOD-14 / MOD-002 | A moderator with queue permission opens a queue containing pending submissions | Return only pending submissions the moderator is permitted to see. |
+| AC-MOD-15 / MOD-002 | A moderator with queue permission has no permitted pending submissions | Return an explicit empty queue. |
+| AC-MOD-16 / MOD-002 | An actor without queue permission requests the queue | Deny access without disclosing content, existence, or counts. |
 
 Use domain/application tests for decision and visibility invariants, authorization and repeated commands; PostgreSQL integration tests for competing decisions, stale approvals and atomic business/outbox persistence; and appropriate contract and Telegram flow checks after integrations exist. Coverage targets and verification procedure belong to engineering standards. Report actual test results only after execution.
 

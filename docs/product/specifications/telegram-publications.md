@@ -53,21 +53,21 @@ The system must not pin or edit an unrelated discussion message as a fallback. I
 
 Ordinary participant comments do not change listing state, constitute an in-bot inquiry, prove that a rental occurred or authorize a review. Discussion moderation beyond the marketplace's official status operations is not defined by this feature.
 
-### PUB-004 — Deactivation and renewed moderation
+### PUB-004 — Unpublishing, renewed moderation, and permanent deletion
 
-A committed listing deactivation or material edit requiring renewed moderation shall immediately remove the listing from public discovery and public listing details, as defined in FR-LST and FR-MOD. New inquiries against the unavailable listing shall not be accepted (FR-INQ). These business effects are independent of Telegram synchronization.
+A committed unpublishing, permanent listing deletion, or material edit requiring renewed moderation shall immediately remove the listing from public discovery and public listing details, as defined in FR-LST and FR-MOD. New inquiries against the unavailable listing shall not be accepted (FR-INQ). These business effects are independent of Telegram synchronization.
 
 Update the original publication to communicate unavailability where possible. Post the official status comment and attempt supported pinning according to PUB-003. Do not publish changed unapproved content or continue exposing an old approved revision through the authoritative public listing as a fallback during renewed moderation.
 
-If Telegram cannot edit or delete a message, historical content may remain visible. The authoritative link must still return the current unavailable state without exposing restricted details. A failure to edit, comment, pin or delete must never restore eligibility, undo a committed deactivation or bypass renewed moderation.
+If Telegram cannot edit or delete a message, historical content may remain visible. The authoritative link must still return the current unavailable state without exposing restricted details. External failures must leave committed unpublishing and deletion intact and preserve renewed moderation requirements.
 
-The exact public wording and treatment of historical media or contact information remain OQ-029. No guaranteed deletion window or editing capability is specified here without verification under OQ-039.
+After permanent deletion, update the existing publication to indicate in Russian that the listing has been deleted and disable its new-inquiry entry points. Stale links and callbacks must not expose the deleted listing or start inquiries, including while synchronization is pending or unavailable. The exact wording, fallback if editing fails, and treatment of historical media and contact information remain OQ-029 and OQ-031. No guaranteed deletion window or editing capability is specified here without verification under OQ-039.
 
-### PUB-005 — Reactivation and later approval
+### PUB-005 — Republication and later approval
 
-When an unchanged, previously approved listing is reactivated with valid approval, or changed content is subsequently approved and becomes active, synchronize existing external representations where possible (LST-008 and MOD-003). Revalidate current eligibility before making an available representation public.
+When an unchanged, previously approved listing is republished with valid approval, or changed content is subsequently approved and becomes active, synchronize existing external representations where possible (LST-008 and MOD-003). Revalidate current eligibility, including administrative restrictions, before making an available representation public. A deleted listing cannot be republished.
 
-Prefer synchronization of the existing publication rather than blindly creating a new message on every reactivation, approval or repeated event. Reactivation does not itself authorize duplicate publications or repeated saved-search notifications; FR-SAV owns matching alert eligibility.
+Prefer synchronization of the existing publication rather than blindly creating a new message on every republication, approval or repeated event. Republication does not itself authorize duplicate publications or repeated saved-search notifications; FR-SAV owns matching alert eligibility.
 
 The handling of old unavailable comments, unpinning, replacement notices and replacement publications when editing is impossible remains OQ-029. No automatic deletion or unconditional repost policy is approved. If a listing becomes unavailable again before the operation executes, reconcile to current state instead of restoring obsolete availability.
 
@@ -99,7 +99,7 @@ Track synchronization failures, retry recoverable errors within an approved boun
 
 Examples of failures to account for include missing channel permissions, unavailable or incorrectly linked discussion resources, missing external messages, transport interruption and Telegram throttling. Failure classification must reflect actual provider responses and verified capabilities, not hardcoded assumptions about untested API behavior.
 
-The retry limits, backoff, partial-success recovery, manual repair and replacement policies are unresolved (OQ-028, OQ-029, OQ-035, OQ-038–039). A permanently unsupported pin operation must not cause unbounded retries or be falsely reported as success. Acknowledged operations shall not be repeated solely because it is unknown whether users saw them.
+The retry limits, backoff, partial-success recovery, manual repair and replacement policies are unresolved (OQ-028, OQ-029, OQ-035, OQ-038–039). Record unsupported pinning as unavailable and apply the approved fallback within the retry budget. Acknowledged operations shall not be repeated solely because it is unknown whether users saw them.
 
 ### PUB-010 — Security, privacy and observability
 
@@ -119,7 +119,7 @@ Use standard Python logging only. Operational evidence should correlate listing 
 4. If still eligible, it renders approved public content and the authoritative link, then attempts publication in the configured channel.
 5. Record acknowledgement and external identity, or the known/unknown failure outcome. Recover interrupted work under the approved policy.
 
-### 4.2. Deactivation or renewed moderation
+### 4.2. Unpublishing or renewed moderation
 
 1. An authorized business operation commits an unavailable state and required synchronization intent.
 2. Public discovery, details and new inquiries immediately obey the unavailable state; no Telegram acknowledgement is required for this effect.
@@ -127,7 +127,7 @@ Use standard Python logging only. Operational evidence should correlate listing 
 4. Attempt pinning only if supported and authorized for the intended discussion. Record each outcome independently.
 5. Old publication links resolve to current unavailable behavior. Retry or escalate failed external operations according to the approved policy.
 
-### 4.3. Reactivation or approval of changed content
+### 4.3. Republication or approval of changed content
 
 1. The Marketplace Service validates current approval and active state and commits the eligible change with required synchronization intent.
 2. The worker revalidates current state and attempts to synchronize the existing external representation.
@@ -145,7 +145,7 @@ The verification should cover:
 - Correct association of a linked discussion with a specific channel publication and official comment.
 - Pinning in the intended discussion, distinguishing per-thread behavior from general group pinning, and unpinning where applicable.
 - Missing permissions, absent linked discussions, deleted messages and unsupported operations; confirm safe fallback and operational visibility.
-- Reactivation synchronization and stale-link protection independently of external operation success.
+- Republication synchronization and stale-link protection independently of external operation success.
 
 Record the observed result, relevant configuration and limitations without exposing credentials or private channel content. Mocked adapter tests alone do not establish real Telegram capability. The exact fallback remains subject to the evidence and owner-approved policy. Do not infer guaranteed edit/delete time limits from this specification.
 
@@ -158,13 +158,13 @@ Scenarios involving unresolved policies are conditional until the owner approves
 | AC-PUB-01 / PUB-001,002 | Publish an active listing with valid approval. | Approved public representation and authoritative link are produced; acknowledgement is associated with the correct listing. |
 | AC-PUB-02 / PUB-001 | Process initial publication for a draft, rejected, pending or inactive listing. | No initial publication of ineligible content. |
 | AC-PUB-03 / PUB-001,008 | A queued approval becomes stale before publication. | Newer unapproved or unavailable content is not published; stale intent is handled safely. |
-| AC-PUB-04 / PUB-003,004 | Deactivate a published listing with editable post and supported discussion. | Authoritative visibility removed immediately; original post updated and official status comment posted, with pinning when verified and permitted. |
-| AC-PUB-05 / PUB-004,009 | External edit or deletion is unavailable after deactivation. | Listing remains unavailable, stale link is safe, failure recorded; approved fallback applied. |
+| AC-PUB-04 / PUB-003,004 | Unpublish a published listing with editable post and supported discussion. | Authoritative visibility removed immediately; original post updated and official status comment posted, with pinning when verified and permitted. |
+| AC-PUB-05 / PUB-004,009 | External edit or deletion is unavailable after unpublishing. | Listing remains unavailable, stale link is safe, failure recorded; approved fallback applied. |
 | AC-PUB-06 / PUB-003,009 | Linked group or intended pin operation is unavailable. | No unrelated message pinned; limitation recorded and approved fallback applied without unbounded retries. |
 | AC-PUB-07 / PUB-004,006 | Materially edit an approved listing. | Current public details and new inquiries blocked pending renewed approval; external unavailability synchronization requested. |
-| AC-PUB-08 / PUB-005 | Reactivate unchanged listing with valid approval. | Existing representation synchronized where possible; no automatic duplicate publication or alert. |
+| AC-PUB-08 / PUB-005 | Republish unchanged listing with valid approval and no applicable restriction. | Existing representation synchronized where possible; no automatic duplicate publication or alert. |
 | AC-PUB-09 / PUB-005,008 | Approve changed content or process an older availability event after a newer unavailable state. | Only current eligible approved content is restored; obsolete events cannot determine authoritative eligibility. |
-| AC-PUB-10 / PUB-006 | Follow a historical link after deactivation or moderation invalidation. | Current unavailable behavior; no restricted listing details or new inquiry bypass. |
+| AC-PUB-10 / PUB-006 | Follow a historical link after unpublishing, approval invalidation or permanent deletion. | Current unavailable behavior; no restricted listing details or new inquiry bypass. |
 | AC-PUB-11 / PUB-006,010 | Submit forged listing, channel or message identifiers or unauthorized administrative actions. | No unauthorized access or external operation. |
 | AC-PUB-12 / PUB-007 | Roll back a business change or fail after commit before event publication. | No success intent from rollback; committed required work recoverable. |
 | AC-PUB-13 / PUB-007,008 | Redeliver or concurrently process the same logical publication operation. | No duplicate internal effect; known external results are retained. |
@@ -172,12 +172,13 @@ Scenarios involving unresolved policies are conditional until the owner approves
 | AC-PUB-15 / PUB-009 | One operation succeeds and another fails; retry budget is exhausted or failure is permanent. | Partial success retained, remaining work handled according to policy, permanent failure visible to administrators. |
 | AC-PUB-16 / PUB-002,010 | Publication includes user-controlled markup or private contact/location data without consent. | Only authorized public content rendered safely; no private disclosure or secret leakage. |
 | AC-PUB-17 / PUB-003,009 | Exercise actual linked-discussion comment and pin behavior with authorized test resources. | Observed capability and fallback documented; no unsupported per-thread pinning guarantee. |
+| AC-PUB-18 / PUB-004,006,007,009 | Owner permanently deletes a published listing | Update the existing publication to indicate deletion and disable new-inquiry entry points. Historical links and callbacks cannot expose the listing or start inquiries, even if the external update fails. Record failure and retain recoverable update intent or surface the approved fallback. |
 
 ## 7. Unresolved decisions and implementation gates
 
 Refer to [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) for the authoritative register.
 
-- **OQ-029:** channel content and media, link/status wording, comment lifecycle, reactivation synchronization, replacement-post criteria. Ambiguous channel-send recovery and official comment deduplication are proposed additional clarifications, not approved publication policies.
+- **OQ-029:** channel content and media, link/status wording, comment lifecycle, republication synchronization, replacement-post criteria. Ambiguous channel-send recovery and official comment deduplication are proposed additional clarifications, not approved publication policies.
 - **OQ-039 (NEEDS_EVIDENCE):** actual Telegram editing, linked-discussion association, pin/unpin capabilities, permissions and fallback behavior. No live test has been performed in preparing this document.
 - **OQ-028, OQ-035, OQ-038:** bounded retry/recovery policy, event processing and observability; FR-NTF's accepted duplicate-risk policy does not by itself resolve ambiguous publication sends.
 - **OQ-033–034, OQ-037:** worker/service ownership, contracts, representation identity and persistence, versioning, ordering and concurrency control. Do not introduce a fourth service without an approved architectural decision.

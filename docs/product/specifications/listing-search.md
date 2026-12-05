@@ -28,7 +28,7 @@ Apply the common authorization rules in [identity-and-access.md](identity-and-ac
 
 Every public search result and public listing detail shall satisfy LST-005 in [listings.md](listings.md): the listing is active and its current public content has valid approval. Drafts, pending or rejected content, inactive listings and listings with invalidated approval shall not appear in public discovery.
 
-Material edits, deactivation and reactivation affect eligibility according to FR-LST and FR-MOD. Public search shall not serve an older approved content version as a fallback after an edit requiring renewed moderation. Revalidate public eligibility when handling a detail request or a stale Telegram entry point. FR-INQ owns authorization of new inquiries.
+Material edits, unpublishing, republication and permanent deletion affect eligibility according to FR-LST and FR-MOD. A deleted listing cannot appear in results or through historical links. Public search shall not serve an older approved content version as a fallback after an edit requiring renewed moderation. Revalidate public eligibility when handling a detail request or a stale Telegram entry point. FR-INQ owns authorization of new inquiries.
 
 ### SRC-002 — Combined search criteria
 
@@ -39,8 +39,8 @@ Support the following filter categories, subject to their owning validation poli
 | Keyword | Match listing title or description under SRC-003. |
 | City or location | Match validated geographic data under FR-GEO. |
 | Geographic radius | Match listings with usable coordinates within the specified radius under FR-GEO. |
-| Minimum rental price | Optional lower price bound under SRC-005 and LST-003. |
-| Maximum rental price | Optional upper price bound under SRC-005 and LST-003. |
+| Minimum price per rental-period unit | Optional lower price bound under SRC-005 and LST-003. |
+| Maximum price per rental-period unit | Optional upper price bound under SRC-005 and LST-003. |
 
 A listing shall satisfy all applicable criteria in the requested combination as well as SRC-001. For example, supplying a keyword, city and price range shall not return a listing that matches only the keyword and city. Alternative matching within a single filter (such as multiple keyword tokens) is governed by that filter's approved semantics.
 
@@ -62,9 +62,9 @@ The precise private location shall not be exposed to search users. A public resu
 
 ### SRC-005 — Price filtering
 
-Interpret lower and upper price bounds using the monetary policy in LST-003. Support a lower bound alone, an upper bound alone and both bounds together. Validate provided bounds using exact decimal representation and reject an invalid range in which the minimum exceeds the maximum.
+Interpret each price bound as an amount per one rental-period unit in the applicable currency under LST-003. Support a lower bound alone, an upper bound alone and both bounds together. Validate provided bounds using exact decimal representation and reject an invalid range in which the minimum exceeds the maximum.
 
-The supported currency, rental period, decimal precision, rounding, monetary bounds and comparability rules remain open under OQ-004. Define the exact treatment of boundary values before implementing price matching. Do not compare incompatible prices as if they shared the same currency and rental period, use binary floating-point arithmetic for money, or introduce implicit exchange-rate or rental-period conversion.
+Supported currencies and rental-period units, decimal precision, rounding, monetary bounds, boundary comparisons, and cross-period filtering and sorting remain open under OQ-004. Use exact decimal values. Do not compare prices in incompatible currencies or rental-period units directly. Do not convert between rental-period units or compare rental totals.
 
 Missing price bounds are not equivalent to zero. Invalid or incompatible criteria shall not be silently coerced, ignored or replaced with another range.
 
@@ -146,11 +146,11 @@ These scenarios refine AC-03 in the main specification. Policy-dependent cases r
 | AC-SRC-04 / SRC-004 | City-only query finds a matching listing without usable coordinates | Listing may match if it satisfies the approved city criteria and other filters. |
 | AC-SRC-05 / SRC-004 | Radius query encounters a listing without usable coordinates or outside the permitted distance | Listing does not match; verify exact boundary behavior after OQ-008 is resolved. |
 | AC-SRC-06 / SRC-004 | Radius query has no valid center | Invalid criteria are reported; no implicit city-only fallback occurs. |
-| AC-SRC-07 / SRC-005 | Minimum-only, maximum-only and two-bound price criteria are supplied | Apply the approved exact decimal money policy and boundary rules; incompatible prices are not silently compared. |
+| AC-SRC-07 / SRC-005 | Minimum-only, maximum-only and two-bound price criteria are supplied | Apply the approved exact decimal money policy and boundary rules. Do not compare incompatible currencies or rental-period units directly. |
 | AC-SRC-08 / SRC-005, SRC-009 | Minimum exceeds maximum or another criterion is invalid | Return meaningful validation feedback; do not silently broaden the query. |
 | AC-SRC-09 / SRC-006 | Interactive and saved-search matching evaluate the same criteria and listing state | Match decisions agree; notification eligibility remains governed separately by FR-SAV. |
 | AC-SRC-10 / SRC-008 | User navigates multiple pages in an unchanged data set | Ordering is deterministic; results are not unintentionally repeated or omitted across pages. |
-| AC-SRC-11 / SRC-001, SRC-007 | A listing is materially edited or deactivated after a result was displayed | Subsequent public search and detail requests enforce current eligibility; stale links cannot bypass it. |
+| AC-SRC-11 / SRC-001, SRC-007 | A listing is materially edited, unpublished or permanently deleted after a result was displayed | Subsequent public search and detail requests enforce current eligibility; stale links cannot bypass it. |
 | AC-SRC-12 / SRC-009 | Valid search has no matches, or search infrastructure fails | Empty results and execution failures receive distinct meaningful responses. |
 | AC-SRC-13 / SRC-004, SRC-007 | Results contain listings with private location and restricted contact information | Only permitted public fields are returned; sensitive values are not exposed. |
 | AC-SRC-14 / SRC-002, SRC-008–009 | Malformed navigation or malicious search text is supplied | Safely validate or interpret input under approved policy; no unauthorized data disclosure or query manipulation occurs. |
@@ -178,4 +178,4 @@ Recommendation engines, personalized ranking, external geocoding, independent pu
 
 Existing references: [REQUIREMENTS.md](../REQUIREMENTS.md), [GLOSSARY.md](../GLOSSARY.md), [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md), [identity-and-access.md](identity-and-access.md), [listings.md](listings.md), [moderation.md](moderation.md), and [DOCUMENTATION_POLICY.md](../../engineering/DOCUMENTATION_POLICY.md).
 
-Planned feature references: `geolocation.md`, `saved-searches.md`, `inquiries.md`, `notifications.md`, `telegram-publications.md`. Planned technical references: `docs/architecture/SYSTEM_ARCHITECTURE.md`, `CONTEXT_MAP.md`, `DATA_ARCHITECTURE.md`, `INTEGRATION_CONTRACTS.md`, and applicable engineering standards. Planned references do not assert that the files already exist.
+Related features: [Geolocation](geolocation.md), [Saved searches](saved-searches.md), [Inquiries](inquiries.md), [Notifications](notifications.md), [Telegram publications](telegram-publications.md). Applicable architecture and engineering write-ups remain pending.

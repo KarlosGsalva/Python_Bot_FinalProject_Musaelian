@@ -11,7 +11,7 @@
 
 ## 1. Purpose and scope
 
-The system enables Telegram users to offer physical items for rent, discover relevant offers, contact owners, and provide feedback about rental experiences and the bot. It provides moderation, saved-search alerts, private inquiries, rental-completion confirmation, and administrative dispute resolution.
+The product is a peer-to-peer Telegram classified-listing marketplace for physical items offered for rent. Users manage their own listings. Authorized administrators moderate content. The marketplace supports discovery, owner contact, in-bot inquiries and replies, notifications, and feedback. Rental confirmation and rental disputes are approved extensions for recording participant claims and their outcomes.
 
 The product is being rebuilt in the existing repository. Preserve the official project and repository name until the graduation examination committee approves the project. Rename only after approval and explicit owner authorization.
 
@@ -26,11 +26,11 @@ All end-user and administrator bot interactions are in Russian. Telegram is the 
 - **Renter:** a registered user who discovers listings, contacts owners, participates in rental confirmation and disputes, and submits eligible listing reviews.
 - **Administrator/moderator:** an explicitly authorized user who moderates listings and reviews, reviews private bot feedback, and resolves disputes within granted permissions.
 
-Owner and renter are contextual roles; the same user may perform both roles on different listings. Administrative permissions must not be inferred from ownership or from Telegram UI visibility. System workers operate with restricted service permissions, not end-user authority.
+Owner and renter are contextual roles of one account. The same user can act in either role. Administrative permissions must not be inferred from ownership or from Telegram UI visibility. System workers operate with restricted service permissions, not end-user authority.
 
 ## 3. Functional requirements
 
-Requirement identifiers are stable references for feature specifications, implementation tasks, and acceptance evidence. Detailed rules and edge cases belong in the referenced feature specifications. Planned paths in section 9 do not imply that those documents already exist.
+Requirement identifiers are stable references for feature specifications, implementation tasks, and acceptance evidence. Detailed rules and edge cases belong in the referenced feature specifications. Section 9 links to the feature specifications.
 
 ### FR-ID — Identity and access
 
@@ -38,21 +38,21 @@ The system shall support entry through `/start`, registration, profile managemen
 
 ### FR-LST — Listing management
 
-The system shall allow an authenticated owner to create, save as a draft, submit, edit, deactivate, and reactivate their own listing. A listing shall contain a title, description, rental price and applicable rental terms, location, and permitted contact information. Validate input and ownership before persisting changes.
+The system shall allow an authenticated owner to create, save as a draft, submit, edit, unpublish, request republication, and permanently delete their own listing. A listing submitted for moderation shall contain a title, description, rental price, applicable rental terms, location, and permitted contact information. The price is an exact decimal amount in a specified currency for one selected rental-period unit. Validate input and ownership before persisting changes. OQ-003 governs additional fields, validation details, and what an incomplete draft may omit.
 
-Changes to approved public content shall require renewed moderation. The changed listing shall be hidden from public discovery until approved again. Deactivation shall immediately remove the listing from public discovery and prevent new inquiries against it. An unchanged previously approved listing may be reactivated without renewed moderation only when its approval remains valid.
+Material edits require renewed moderation and remove public eligibility at commit. Owners and appropriately authorized administrators may unpublish listings. An unpublished listing remains available for the owner to edit and request republication. Republication requires current approval, active state, and clearance of any applicable administrative restriction. Permanent owner-requested deletion physically removes the listing without restoration. Public details and new inquiries must remain unavailable through stale links, and user reputation survives deletion.
 
 ### FR-MOD — Moderation
 
-The system shall provide an authorized moderation workflow for pending listings and public listing reviews. Moderators shall be able to approve or reject submissions, record the required reasons and decisions, and notify affected users as specified. Rejected listings may be corrected and resubmitted by their owners. Preserve an audit trail of moderation decisions.
+The system shall provide an authorized moderation workflow for pending listings and public reviews. Moderators shall be able to approve or reject submissions, record the required reasons and decisions, and notify affected users as specified. Rejected listings may be corrected and resubmitted by their owners. Preserve an audit trail of moderation decisions.
 
-Only approved and active listings are eligible for public discovery and initial publication. Public listing reviews require approval before publication. Private bot feedback is governed by FR-REV.
+Public discovery, Telegram publication and new inquiries require current approval and an active listing. Public reviews require approval before first publication. Administrators may unpublish within their moderation permissions. Rental disputes concern confirmation claims. Complaints about listing or review content follow content moderation. Unpublishing authority does not confer permanent deletion authority. Private bot feedback is governed by FR-REV.
 
 ### FR-SRC — Listing discovery
 
-The system shall provide combined search across listing title/description keywords, city or location, geographic radius, and minimum/maximum rental price. Users shall be able to combine supported filters, navigate paginated results, inspect listing details, and receive an explicit no-results response. Public results shall contain only approved, active listings that satisfy the applicable criteria.
+The system shall provide combined search across listing title/description keywords, city or location, geographic radius, and minimum/maximum price per rental-period unit. Users shall be able to combine supported filters, navigate paginated results, inspect listing details, and receive an explicit no-results response. Public results shall contain only approved, active listings that satisfy the applicable criteria.
 
-Search behavior shall be consistent with saved-search matching. Price comparison shall respect the applicable currency and rental period; the supported comparison and normalization rules are to be specified.
+Search behavior shall be consistent with saved-search matching. Prices in incompatible currencies or rental-period units shall not be compared directly. The marketplace does not convert between rental-period units or calculate a transaction total. Filtering and sorting across currencies or rental-period units remain open under OQ-004.
 
 ### FR-GEO — Geolocation
 
@@ -66,7 +66,7 @@ The system shall allow users to create, manage and remove saved searches contain
 
 ### FR-INQ — Owner contact and inquiries
 
-The system shall allow a renter to contact the owner of an eligible listing using permitted Telegram contact information, when available, or a private in-bot inquiry. Persist in-bot inquiries and replies with their listing, sender, recipient and timestamps. Only authorized participants may access the conversation, subject to explicitly authorized administrative access for a dispute.
+The system shall allow a renter to contact the owner of a currently approved, active listing using permitted Telegram contact information, when available, or a private in-bot inquiry. Persist in-bot inquiries and replies with their listing, sender, recipient and timestamps. Only authorized participants may access the conversation, subject to explicitly authorized administrative access for a dispute. Unpublishing or permanently deleting a listing blocks new inquiries. Existing conversation and reply policy remains open under OQ-012 and OQ-031.
 
 Notify recipients of incoming inquiries and replies. Persist the business message independently of the success of Telegram notification delivery. Do not assume direct Telegram messages exchanged outside the bot are available to the system.
 
@@ -76,7 +76,7 @@ The system shall associate rental-completion claims with a specific listing and 
 
 Support unilateral, mutual, timeout-based, and administrative confirmation methods; provide confirmation reminders and a defined automatic-confirmation deadline. Repeated confirmations shall not create duplicate business effects. An open dispute shall suspend automatic confirmation. Silence and administrative decisions shall not be represented as mutual confirmation or independent proof of rental completion.
 
-This capability records participant claims and decisions; it is not a booking, payment, or financial settlement system. The detailed timing rules are owned by the rental-confirmation feature specification.
+The capability is limited to eligible marketplace-linked claims and decisions. Unrelated off-bot transactions cannot be registered retroactively. The rental-confirmation feature specification owns the detailed timing rules.
 
 ### FR-DSP — Dispute resolution
 
@@ -86,9 +86,9 @@ Administrative decisions shall record the actor, reason and time. Protect privat
 
 ### FR-REV — Reviews and ratings
 
-The system shall support integer ratings from 1 through 5 and text reviews for listings and the bot. Only eligible renters may review a listing; renter confirmation permits immediate submission subject to pre-moderation. A user may have one logical review per listing and one bot review. Owners may not review their own listings. Authors may edit or delete their own reviews.
+The system shall support four categories with integer ratings from 1 through 5 and review text: owner reputation, renter reputation, listing reviews, and private bot feedback. Owner and renter reputation are independent of each other and of listing ratings, and survive listing deletion. Public reviews require moderation and self-review is prohibited. Authors alone may edit reviews. Authors and administrators with explicit permission may delete them. An eligible renter may submit a listing review immediately after personally confirming completion, subject to pre-moderation. Allow one logical listing review per author and listing and one private bot review per author. Eligibility, uniqueness, and rating calculation for owner and renter reputation remain open.
 
-Display the applicable rental confirmation method and an additional open-dispute indicator on public listing reviews. An already published review remains visible during an open dispute, but its rating shall not contribute to the aggregate during that period. All eligible, approved, non-deleted and non-disputed listing reviews have equal weight, irrespective of confirmation method. Bot feedback shall be private and accessible only to authorized administrators; it shall not affect listing ratings.
+Display the applicable rental confirmation method and an additional open-dispute indicator on public listing reviews. An already published listing review remains visible during an open dispute. Its score is excluded from the listing rating during that period. The listing rating gives equal weight to all eligible, approved, non-deleted and non-disputed listing reviews, irrespective of confirmation method. Access to private bot feedback is limited to authorized administrators and its author, each within their permitted operations. Bot feedback does not affect owner reputation, renter reputation, or listing ratings.
 
 ### FR-NTF — Notifications
 
@@ -98,13 +98,13 @@ Persist notification intent durably, track delivery attempts and outcomes, preve
 
 ### FR-PUB — Telegram publications
 
-The system shall publish approved, active listings to the configured Telegram channel and provide a link to the authoritative current listing. Enable discussion comments through a linked group where supported. When a listing becomes unavailable or requires renewed moderation, update the original publication where possible and post an official status comment; pin that comment where Telegram capabilities and permissions permit. Reactivation shall synchronize existing representations when possible.
+The system shall publish approved, active listings to the configured Telegram channel and provide a link to the authoritative current listing. Enable discussion comments through a linked group where supported. When a listing becomes unavailable or requires renewed moderation, update the original publication where possible and post an official status comment; pin that comment where Telegram capabilities and permissions permit. Republication shall synchronize existing representations when possible. Permanent deletion requires updating the existing Telegram publication to indicate that the listing has been deleted and disabling its new-inquiry entry points.
 
 The database is authoritative. Old Telegram messages may remain accessible because external deletion, editing, and pinning are not always possible. Opening an old publication shall revalidate current listing eligibility before exposing public details or accepting new inquiries. Track synchronization failures, retry recoverable errors, and surface permanent failures to administrators. Verify actual discussion-thread pinning behavior before promising that capability.
 
 ## 4. Non-functional requirements
 
-- **NFR-01 — Correctness and consistency:** enforce business invariants, explicit transaction boundaries, appropriate database constraints, concurrency-safe state transitions, and idempotent handling of repeated commands and events. Monetary values must use exact decimal representation, explicit currency and rental period; timestamps must be timezone-aware and stored in UTC.
+- **NFR-01 — Correctness and consistency:** enforce business invariants, explicit transaction boundaries, appropriate database constraints, concurrency-safe state transitions, and idempotent handling of repeated commands and events. Monetary values must use exact decimal representation, explicit currency and a rental-period unit; timestamps must be timezone-aware and stored in UTC.
 - **NFR-02 — Reliability and recoverability:** persist business changes and required outbound events atomically. Recover pending work after process or infrastructure failure. Distinguish internal event processing, external API acceptance and unknown delivery outcomes. Do not claim exactly-once external Telegram delivery.
 - **NFR-03 — Security:** enforce server-side authorization, trusted actor identity, input validation, least privilege, service authentication, secret management, and rate limits. Do not expose private data in public responses or logs.
 - **NFR-04 — Privacy and auditability:** collect required consent, restrict contact details and dispute evidence, and record security-sensitive and administrative decisions with attributable audit records. Define retention and deletion policies before implementation of affected features.
@@ -119,7 +119,7 @@ Quantitative performance, capacity, availability, recovery-time and retention ta
 
 These are high-level accepted constraints. Architectural rationale, detailed designs, dependency versions, and engineering procedures belong in architecture and engineering documents.
 
-- Use strategic and tactical DDD with core-first development, Clean Architecture and Ports and Adapters.
+- Use strategic and tactical DDD, Clean Architecture, and Ports and Adapters. Each service owns its core. Implement and test pure Python domain rules and application use cases and ports first using red-green-refactor, in-memory adapters, and minimal executable interfaces. Integrate persistence, messaging, HTTP, and Telegram incrementally. Product release milestones and development order serve different purposes.
 - Start with three independently deployable logical services: Telegram Gateway, Marketplace Service, and Notification Service. Preserve explicit data ownership and allow later extraction of additional services. The gateway owns interaction state, not marketplace business records.
 - Marketplace and Notification Service own separate logical databases, credentials, DAL implementations and migration histories. No cross-service database queries or shared ORM entities.
 - Use Python 3.14.x and uv with a committed lockfile; select compatible supported dependencies when introducing each layer.
@@ -132,19 +132,19 @@ These are high-level accepted constraints. Architectural rationale, detailed des
 The following criteria define observable graduation-project MVP behavior. Detailed acceptance scenarios belong in feature specifications; the testing strategy defines the appropriate test levels and coverage evidence.
 
 - **AC-01 (FR-ID, NFR-03):** registration, consent and role-aware navigation work; unauthorized owner, participant and administrative actions are rejected.
-- **AC-02 (FR-LST, FR-MOD):** valid listing creation persists data; invalid input is rejected; a pending listing is not public; approval makes an eligible listing discoverable; rejection records a reason and informs the owner; changed public content returns to moderation; deactivation and eligible reactivation follow the approved rules.
-- **AC-03 (FR-SRC, FR-GEO):** combined keyword, location, radius and price searches return matching approved active listings only; missing coordinates are handled correctly; pagination and empty results work.
+- **AC-02 (FR-LST, FR-MOD):** valid listing creation persists data; invalid input is rejected; a pending listing is not public; approval makes an eligible listing discoverable; rejection records a reason and informs the owner; changed public content returns to moderation. Authorized moderators can view permitted entries and receive an explicit empty result when there are none. Unauthorized queue access is denied. Owners and authorized administrators can unpublish. Owners retain edit and republication access subject to restrictions and current approval. Owner-requested permanent deletion removes the listing without restoration.
+- **AC-03 (FR-SRC, FR-GEO):** combined keyword, location, radius and per-unit price searches return matching approved active listings only; missing coordinates are handled correctly; pagination and empty results work.
 - **AC-04 (FR-SAV, FR-NTF):** a matching eligible listing generates a durable alert for an opted-in saved search; nonmatching, inactive or opted-out cases do not generate inappropriate delivery.
 - **AC-05 (FR-INQ, FR-NTF):** permitted owner contact is available; in-bot messages and replies persist with correct participants and listing association; notification failure does not lose the stored inquiry.
 - **AC-06 (FR-RNT, FR-DSP):** confirmation methods, reminders, timeout, dispute deadline, administrative decisions and repeat/concurrent actions satisfy approved feature rules; an open dispute blocks automatic confirmation.
-- **AC-07 (FR-REV):** eligible review submission, pre-moderation, rating bounds, uniqueness, self-review rejection, author edits/deletion, confirmation labels, disputed-review visibility and equal-weight rating calculation operate correctly; bot feedback remains private.
-- **AC-08 (FR-PUB):** approved listings can be published; stale links consult authoritative state; deactivation and reactivation synchronization are exercised; unavailable Telegram operations are handled without changing authoritative listing eligibility.
+- **AC-07 (FR-REV):** the four review categories remain distinct. Verify approved eligibility, the separate uniqueness rules for listing reviews and private bot feedback, rating bounds, public moderation, self-review rejection, author-only editing, and authorized deletion. Verify truthful listing-review labels, dispute handling and equal-weight listing ratings. Owner and renter reputation remain independent and survive listing deletion. Bot feedback remains private.
+- **AC-08 (FR-PUB):** approved active listings can be published and stale links revalidate eligibility. Unpublishing and republication synchronize when supported. Permanent deletion removes access through stale links, prevents new inquiries, and updates the existing post to indicate deletion. External failures are recoverable or visible to authorized operators and do not change authoritative eligibility.
 - **AC-09 (NFR-01, NFR-02, FR-NTF):** demonstrate recovery of committed but unpublished events, idempotent consumer processing and bounded delivery retries under controlled failures. Verify duplicate-risk handling for ambiguous Telegram outcomes.
 - **AC-10 (NFR-03–NFR-07):** demonstrate reviewed migrations, automated tests, measured domain/application coverage against the agreed target of at least 90%, safe configuration, Docker build and startup, and reproducible setup. Report actual results and limitations rather than assumed success.
 
 ## 7. MVP exclusions
 
-- Integrated booking/reservation inventory, payment processing, deposits, escrow, refunds, or financial settlement.
+- Online-store and transactional marketplace features, including booking, payments, contracts, rental-duration or date-range management, transaction total calculation, item transfer and return management, and retroactive registration of unrelated off-bot transactions.
 - Independent verification of physical handover, payment, or rental-contract performance.
 - A separate public web or mobile application.
 - Kafka, recommendation engines, analytics platforms, and additional microservices without a separately approved requirement.
@@ -155,8 +155,8 @@ The following criteria define observable graduation-project MVP behavior. Detail
 
 The following details remain unresolved and must be recorded in `docs/product/OPEN_QUESTIONS.md` and resolved before implementing affected behavior:
 
-- Supported countries, currencies, rental periods, monetary limits and rounding; location precision, radius defaults/bounds, city catalog source and coordinate semantics.
-- Listing field limits, initial rental-reference issuance and binding of off-bot participants, and repeat-approval alert semantics.
+- Supported countries, currencies, rental-period units, monetary limits and rounding; location precision, radius defaults/bounds, city catalog source and coordinate semantics.
+- Listing field limits, initial rental-reference issuance, participant binding, and initiation for eligible marketplace-linked interactions, and repeat-approval alert semantics.
 - Exact anchor and boundary of the approved dispute window, whether confirmation-method changes restart it, elapsed timeout handling during disputes, and late confirmation/reopening rules.
 - Handling reviews awaiting first publication during a dispute, or existing reviews after rental-confirmation rejection or insufficient evidence; review deletion/recreation semantics and rating display conventions.
 - Evidence types, retention/deletion rules, precise authorization and rate-limit policies, and Telegram thread pinning feasibility.
@@ -167,25 +167,25 @@ The main specification owns system scope and top-level requirements. Feature spe
 
 ## 9. Feature specification references
 
-All paths below are relative to `docs/product/`. They are planned canonical locations, not assertions that the files currently exist.
+The linked feature specifications own detailed requirements and acceptance scenarios.
 
-| Requirement | Intended specification path |
+| Requirement | Feature specification |
 |---|---|
-| FR-ID | `specifications/identity-and-access.md` |
-| FR-LST | `specifications/listings.md` |
-| FR-MOD | `specifications/moderation.md` |
-| FR-SRC | `specifications/listing-search.md` |
-| FR-GEO | `specifications/geolocation.md` |
-| FR-SAV | `specifications/saved-searches.md` |
-| FR-INQ | `specifications/inquiries.md` |
-| FR-RNT | `specifications/rental-confirmation.md` |
-| FR-DSP | `specifications/disputes.md` |
-| FR-REV | `specifications/reviews.md` |
-| FR-NTF | `specifications/notifications.md` |
-| FR-PUB | `specifications/telegram-publications.md` |
+| FR-ID | [specifications/identity-and-access.md](specifications/identity-and-access.md) |
+| FR-LST | [specifications/listings.md](specifications/listings.md) |
+| FR-MOD | [specifications/moderation.md](specifications/moderation.md) |
+| FR-SRC | [specifications/listing-search.md](specifications/listing-search.md) |
+| FR-GEO | [specifications/geolocation.md](specifications/geolocation.md) |
+| FR-SAV | [specifications/saved-searches.md](specifications/saved-searches.md) |
+| FR-INQ | [specifications/inquiries.md](specifications/inquiries.md) |
+| FR-RNT | [specifications/rental-confirmation.md](specifications/rental-confirmation.md) |
+| FR-DSP | [specifications/disputes.md](specifications/disputes.md) |
+| FR-REV | [specifications/reviews.md](specifications/reviews.md) |
+| FR-NTF | [specifications/notifications.md](specifications/notifications.md) |
+| FR-PUB | [specifications/telegram-publications.md](specifications/telegram-publications.md) |
 
 ## 10. Basis and document status
 
-Prepared from the graduation requirements discussed with the project owner, the original English user-journey diagram, the prior Web project prompt, ADR-001, the rental-confirmation and review policy, and later explicit owner approvals. Later approvals take precedence over older draft proposals (including broker selection and review eligibility). The exact original assignment text should be checked against this specification before final submission; it was not available as a standalone authoritative document during this revision.
+This draft incorporates owner-approved product and technical decisions. Exact traceability to the original assignment and separate pre-review checklist remains pending under OQ-042. The review requires the exact source wording and numbering before final submission.
 
 No implementation, database schema, migration, integration test, or deployment has been verified by creating this document. Approval of this draft establishes a requirements baseline, not an assertion of product completion.

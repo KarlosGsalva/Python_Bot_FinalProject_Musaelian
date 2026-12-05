@@ -97,7 +97,7 @@ Only an authorized owner may update their listing location. Validate the replace
 
 Whether a change solely to a private coordinate used in public matching requires renewed moderation, and how normalized or equivalent locations are recognized, must be clarified under OQ-005 and OQ-007. Do not infer that a field is non-material solely because the exact coordinate is not public.
 
-Search and publication links shall revalidate the authoritative listing state when used. Saved-search matching shall use the same approved geographic policy as interactive discovery under SRC-006. Repeat alerts after an edit, approval or reactivation belong to FR-SAV, not to geographic matching.
+Search and publication links shall revalidate the authoritative listing state when used. Saved-search matching shall use the same approved geographic policy as interactive discovery under SRC-006. Repeat alerts after an edit, approval or republication belong to FR-SAV, not to geographic matching.
 
 ### GEO-009 — Consistency and failure behavior
 
@@ -156,7 +156,7 @@ The accepted target architecture assigns discovery and listing location to Marke
 
 The pure Python domain/application core shall be testable without PostgreSQL, PostGIS, Telegram or a geocoding provider. Geographic policy and persistence/query implementation must remain separated. The eventual DAL design shall satisfy the approved distance and privacy semantics.
 
-The physical spatial type, SRID, distance function, index strategy, coordinate ordering at persistence boundaries, migrations and query-plan verification belong in `docs/architecture/DATA_ARCHITECTURE.md` under OQ-037. This feature specification does not approve a particular SQL schema or add a production dependency. The previously discussed geography(Point, 4326), GiST and ST_DWithin approach is a technical design candidate to be documented and verified in the appropriate architecture artifact, not a new business rule.
+Physical spatial types, coordinate storage conventions, distance functions, indexes, migrations and query-plan verification belong to data architecture under OQ-037.
 
 ## 7. Acceptance criteria
 
@@ -211,4 +211,4 @@ External geocoding and reverse-geocoding providers, street-address lookup, road 
 - [Moderation](moderation.md) — approval lifecycle.
 - [Listing Search](listing-search.md) — combined search and matching behavior.
 
-Planned feature references: `saved-searches.md`, `notifications.md`, `telegram-publications.md`. Planned technical references: `docs/architecture/SYSTEM_ARCHITECTURE.md`, `DATA_ARCHITECTURE.md`, `INTEGRATION_CONTRACTS.md`, `docs/engineering/SECURITY_STANDARDS.md` and `TESTING_STRATEGY.md`. Planned references do not assert that the files already exist.
+Related features: [Saved searches](saved-searches.md), [Notifications](notifications.md), [Telegram publications](telegram-publications.md). Applicable architecture and engineering write-ups remain pending.

@@ -29,7 +29,7 @@ Enforce trusted actor identity, applicable consent and resource ownership accord
 
 A registered user shall be able to save a supported combination of listing-search filters. Associate each saved search with its authenticated owner and a stable identity. Persist sufficient validated criteria to reproduce the approved match predicate, independently of the current Telegram FSM session.
 
-A saved search may contain supported keyword, city/location, radius and price-bound criteria as defined by SRC-002 in [listing-search.md](listing-search.md). Search-center and location data shall follow [geolocation.md](geolocation.md). Money and price compatibility shall follow LST-003 in [listings.md](listings.md).
+A saved search may contain supported keyword, city/location, radius and price bounds per rental-period unit as defined by SRC-002 in [listing-search.md](listing-search.md). Search-center and location data shall follow [geolocation.md](geolocation.md). Money and price compatibility shall follow LST-003 in [listings.md](listings.md).
 
 Use the same validation and normalization rules as interactive search. Reject invalid criteria rather than silently removing a filter. Filterless searches, defaults and limits remain governed by OQ-004 and OQ-006–009. The maximum number of saved searches, naming requirements and treatment of equivalent saved criteria are not approved; clarify these under OQ-011.
 
@@ -55,11 +55,11 @@ A qualifying newly approved or published listing shall be evaluated against rele
 
 Draft, pending, rejected, inactive or approval-invalidated listings shall not qualify. Material edits requiring renewed moderation shall not generate alerts while the changed content is ineligible. Listing eligibility must not depend solely on an old approval event or Telegram publication.
 
-The precise alert-trigger boundary (approval versus publication), handling of delayed or out-of-order events, and repeat-alert eligibility on material edits, repeated approvals and reactivation shall be defined under OQ-010 with FR-LST, FR-MOD and FR-PUB. Do not require successful external publication as an additional trigger condition unless that policy is approved. Multiple signals about the same business transition must not automatically cause duplicate alerts.
+The precise alert-trigger boundary (approval versus publication), handling of delayed or out-of-order events, and repeat-alert eligibility on material edits, repeated approvals and republication shall be defined under OQ-010 with FR-LST, FR-MOD and FR-PUB. Do not require successful external publication as an additional trigger condition unless that policy is approved. Multiple signals about the same business transition must not automatically cause duplicate alerts.
 
 ### SAV-005 — Reuse the shared matching policy
 
-Given equivalent validated criteria and the same authoritative listing state, interactive search and saved-search matching shall agree on whether that listing matches. Apply all requested filters, including geographic and price compatibility rules, without silently weakening criteria to produce additional alerts.
+Given equivalent validated criteria and the same authoritative listing state, interactive search and saved-search matching shall agree on whether that listing matches. Apply all requested filters, including geographic rules and the same exact decimal price, currency and rental-period unit semantics, without silently weakening criteria to produce additional alerts.
 
 City-only listings without usable coordinates may satisfy city-based criteria, but shall not match a radius filter without suitable coordinates under FR-GEO. Invalid or no-longer-supported criteria must not be silently broadened; the behavior when catalog or validation policy changes requires clarification under OQ-006–009 and OQ-011.
 
@@ -69,7 +69,7 @@ Interactive result ordering and pagination shall not independently restrict matc
 
 A matching alert is a business notification intent, not an automatic consequence of every successful predicate evaluation. Before recording a new intent, enforce the approved business eligibility and deduplication scope.
 
-Repeated handling of the same event or logical operation shall not create duplicate internal effects. This technical idempotency requirement is distinct from the business policy for legitimate new alerts. OQ-010 must define whether repeated approval, a newly qualifying edit, reactivation, overlapping saved searches, or a changed saved search permits a further alert to the same recipient about the same listing. Do not choose a permanent recipient/listing or saved-search/listing uniqueness scope before this decision.
+Repeated handling of the same event or logical operation shall not create duplicate internal effects. This technical idempotency requirement is distinct from the business policy for legitimate new alerts. OQ-010 must define whether repeated approval, a newly qualifying edit, republication, overlapping saved searches, or a changed saved search permits a further alert to the same recipient about the same listing. Do not choose a permanent recipient/listing or saved-search/listing uniqueness scope before this decision.
 
 Concurrency between matching, subscription changes and listing state changes shall preserve applicable invariants. Use authoritative state rather than a stale event snapshot alone when determining current business eligibility. The exact claim, ordering, versioning and transactional design belongs to architecture documentation; unresolved business timing and cancellation rules must be agreed before implementing affected paths.
 
@@ -129,7 +129,7 @@ This workflow expresses business responsibilities, not a required SQL query plan
 | Saved search is opted out or applicable consent forbids the alert | Ineligible. |
 | Eligible listing matches an opted-in saved search and a qualifying trigger occurs | Evaluate approved business deduplication and remaining eligibility rules. |
 | Same logical event is delivered repeatedly | No duplicate internal processing effects. |
-| Reapproval, reactivation, overlapping searches, or changed criteria | OQ-010; no unapproved repeat-alert rule. |
+| Reapproval, republication, overlapping searches, or changed criteria | OQ-010; no unapproved repeat-alert rule. |
 | Subscription or listing changes after intent is queued | OQ-011, OQ-027 and OQ-010; apply approved current-eligibility policy. |
 
 ## 6. Technical boundaries
@@ -150,10 +150,10 @@ These scenarios refine AC-04 and support AC-03 and AC-09. Policy-dependent expec
 | AC-SAV-04 / SAV-002 | Owner reuses a saved search after listing state changes. | Current interactive results respect current eligibility and matching rules. |
 | AC-SAV-05 / SAV-003 | Owner opts out and subsequently runs the saved search; a new qualifying listing appears. | Interactive reuse remains possible; no new matching-alert intent is generated for the opted-out search. |
 | AC-SAV-06 / SAV-004, SAV-006 | Qualifying approved active listing matches an opted-in search with applicable consent and no business exclusion. | A durable matching-alert intent is created under the approved trigger and deduplication policy. |
-| AC-SAV-07 / SAV-004, SAV-005 | Listing is inactive, unapproved, or fails one requested criterion. | No new eligible matching-alert intent is generated. |
+| AC-SAV-07 / SAV-004, SAV-005 | Listing is inactive, unapproved, permanently deleted, or fails one requested criterion. | No new eligible matching-alert intent is generated. |
 | AC-SAV-08 / SAV-005 | Interactive and saved search evaluate identical criteria and listing state. | The underlying match decisions agree, including missing coordinates and incompatible price cases. |
 | AC-SAV-09 / SAV-006, SAV-007 | Same qualifying event is retried or processed concurrently. | No duplicate internal processing effects; approved alert cardinality is preserved. |
-| AC-SAV-10 / SAV-006 | Reapproval, reactivation, criteria edit or overlapping searches occurs. | Alert generation follows approved OQ-010 policy; no implicit duplicate-alert rule. |
+| AC-SAV-10 / SAV-006 | Reapproval, republication, criteria edit or overlapping searches occurs. | Alert generation follows approved OQ-010 policy; no implicit duplicate-alert rule. |
 | AC-SAV-11 / SAV-003, SAV-008 | Owner opts out or removes search while an intent is queued; listing also may become inactive. | Pending work follows approved OQ-011/OQ-027/OQ-010 policy; stale notification access cannot bypass public eligibility. |
 | AC-SAV-12 / SAV-007 | Process fails after committed intent or delivery fails. | Required work is recoverable; committed business state remains intact. FR-NTF governs delivery retries. |
 | AC-SAV-13 / SAV-008 | Alert contains a listing associated with private coordinates or restricted contact information. | Only permitted information is disclosed; current eligibility is checked on access. |
@@ -163,7 +163,7 @@ These scenarios refine AC-04 and support AC-03 and AC-09. Policy-dependent expec
 
 Refer to [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) for the authoritative register. The following clarifications do not introduce approved defaults:
 
-- **OQ-010:** qualifying trigger timing, repeat approvals, material edits, reactivation, overlapping searches, business deduplication scope, effect of changing criteria, whether existing listings are evaluated on creation or re-enablement, and handling delayed listing changes. Initial matching of existing listings and overlapping-search behavior are proposed clarifications of this existing question.
+- **OQ-010:** qualifying trigger timing, repeat approvals, material edits, republication, overlapping searches, business deduplication scope, effect of changing criteria, whether existing listings are evaluated on creation or re-enablement, and handling delayed listing changes. Initial matching of existing listings and overlapping-search behavior are proposed clarifications of this existing question.
 - **OQ-011:** limits, names, equivalent saved searches, subscription granularity/defaults, queued alert behavior after opt-out or removal, and handling criteria invalidated by catalog/policy changes. Naming and equivalent-search rules are additional proposed clarifications, not approved rules.
 - **OQ-004, OQ-006–009:** money, catalog, coordinates, radius, keyword semantics and compatible search criteria.
 - **OQ-001–002, OQ-027–028, OQ-030–031:** consent, administrative access, notification categories and retry policy, abuse controls, retention and deletion.
@@ -180,4 +180,4 @@ This feature does not own physical search implementation, notification transport
 - [Identity and Access](identity-and-access.md), [Listings](listings.md), [Moderation](moderation.md), [Listing Search](listing-search.md), [Geolocation](geolocation.md).
 - [Documentation Policy](../../engineering/DOCUMENTATION_POLICY.md).
 
-Planned feature references: `notifications.md`, `telegram-publications.md`, `inquiries.md`. Planned technical references: `docs/architecture/SYSTEM_ARCHITECTURE.md`, `CONTEXT_MAP.md`, `DOMAIN_MODEL.md`, `DATA_ARCHITECTURE.md`, `INTEGRATION_CONTRACTS.md`, `decisions/ADR-002-outbox-and-rabbitmq.md` (under `docs/architecture/`), and applicable engineering standards. Planned references do not assert that the files already exist.
+Related features: [Notifications](notifications.md), [Telegram publications](telegram-publications.md), [Inquiries](inquiries.md). Applicable architecture and engineering write-ups remain pending.
