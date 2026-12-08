@@ -20,12 +20,11 @@ A confirmation label describes the basis of a rental claim, not independent proo
 | Actor | Permitted responsibility |
 |---|---|
 | Eligible renter | Submit a listing review or an eligible owner reputation review; edit or delete their own reviews subject to applicable lifecycle rules. |
-| Listing owner | Read public reviews, submit an eligible renter reputation review and exercise participant dispute rights under FR-DSP; cannot review their own listing or themselves, or edit another author’s review. |
+| Listing owner | Submit an eligible renter reputation review and exercise participant dispute rights under FR-DSP. Cannot review their own listing or themselves, or edit another author’s review. |
 | Eligible affected party | Dispute a public review affecting them or their own listing under DSP-010–011; no authority to edit or delete another author’s review follows from filing a dispute. |
-| Registered user | Submit and manage their own private bot feedback, subject to the approved eligibility policy. |
+| Registered user | Read published reviews in the bot, including applicable confirmation and dispute labels and public rating information, subject to applicable acceptance and authorization. Submit and manage their own private bot feedback subject to the approved eligibility policy. |
 | Authorized moderator | Moderate submitted public review content within granted permissions under FR-MOD. |
 | Administrator with the applicable permission | Delete reviews, access private bot feedback or resolve rental-confirmation and public review disputes only within the explicit permission for each operation under ID-007. Only the author may edit their review. |
-| Public reader | Read published review content, its applicable confirmation/dispute labels and public rating information. |
 | System worker | Process authorized event and delivery work; cannot impersonate authors, approve content or resolve disputes. |
 
 Apply resource-specific authorization in application logic. A review identifier, rental reference, Telegram callback or access to an administrative menu is not sufficient authority. Role granularity follows FR-ID and OQ-002. The additional eligibility conditions for bot feedback remain OQ-026.
@@ -125,6 +124,8 @@ Persist a required outbound notification intent atomically with the associated b
 
 ### REV-011 — Security and privacy
 
+Reading public reviews inside the bot shall require completed application registration, applicable terms acceptance and privacy notice acknowledgment, and current authorization under ID-002, ID-004 and ID-006. Apply the current visibility rules for the review category.
+
 Protect unpublished reviews, private bot feedback, rental confirmation details and dispute evidence from unauthorized access. Public content must not expose private contact information without consent or private case evidence. Escape untrusted text for the chosen Telegram rendering mode and validate callbacks against current authorization.
 
 Apply abuse controls, safe error handling, least privilege and sanitized operational logs. Keep moderation and administrative audit records distinct from logs. Exact action limits, rate-limit backend failure behavior, retention, deletion and anonymization are governed by OQ-030–031 and the security standards.
@@ -210,7 +211,7 @@ These scenarios refine AC-07 and relevant AC-09, AC-11 and AC-12 requirements. T
 | AC-REV-12 / REV-007,008 | Rental-confirmation dispute resolves and all qualifying conditions are satisfied again. | Restore exactly one contribution and remove the open-dispute indicator; do not restore an ineligible review. |
 | AC-REV-13 / REV-008 | Mix qualifying reviews of different confirmation methods with pending, rejected, deleted, rental-disputed and independently rating-excluded reviews. | Arithmetic mean includes only qualifying reviews, each with equal weight; an ordinary review dispute alone does not remove a contribution. |
 | AC-REV-14 / REV-008 | No qualifying reviews exist or the last qualifying contribution is removed. | No division by zero or invented rating; display follows OQ-025 once approved. |
-| AC-REV-15 / REV-007,011 | Review or dispute data is rendered publicly. | No private evidence, administrative notes or unauthorized contact data disclosed. |
+| AC-REV-15 / REV-007, REV-011, ID-002, ID-004, ID-006 | A Telegram user requests a public review in the bot before completing registration or required acceptance. Repeat with a registered, authorized reader whose required acceptance is current. | Show public review content only to the reader meeting all prerequisites and only when currently visible. Exclude private evidence, administrative notes and unauthorized contact data. |
 | AC-REV-16 / REV-009,011 | User submits bot feedback; unrelated user or unauthorized moderator attempts access. | Only authorized administrators and the author may access the feedback within their permitted operations. Neither reputation rating nor the listing rating changes. |
 | AC-REV-17 / REV-001,004,005,007 | Rental-confirmation dispute opens before initial publication, confirmation is rejected, or a deleted review is recreated. | Apply approved OQ-021–024 and applicable FR-RNT/FR-DSP policies; dependent transitions remain gated. |
 | AC-REV-18 / REV-010 | Process or broker fails after committing a business change with required notification intent. | Committed state and intent remain recoverable; no duplicate internal logical effects. |

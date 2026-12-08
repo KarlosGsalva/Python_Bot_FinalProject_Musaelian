@@ -16,8 +16,10 @@ Definitions clarify meaning, not implementation. They do not establish new busin
 | Canonical term | Definition |
 |---|---|
 | User | A person represented by an application identity associated with a trusted Telegram user ID. |
+| Telegram user | A person identified from trusted Telegram context whose application registration may be incomplete. |
 | Telegram user ID | The stable identifier supplied by trusted Telegram context; a username, phone number or user-supplied identifier is not equivalent to authenticated identity. |
-| Registered user | A user who has completed the applicable registration requirements. Required consent and authorization must still be checked for protected actions. |
+| Application registration | Completion of the required profile and applicable terms acceptance and privacy notice acknowledgment under ID-002 and ID-004. Phone and email are optional. |
+| Registered user | A Telegram user who has completed application registration. In-bot listing search, listing details and public review reads also require current applicable acceptance and operation-specific authorization. |
 | User profile | The user information maintained by the marketplace, subject to validation and privacy rules. Phone and email are optional and private by default. |
 | Owner | A registered user who owns a particular listing and is authorized to manage it. Ownership is contextual, not a global administrative role. |
 | Renter | A registered user seeking or arranging rental of an item from an owner; for a rental confirmation, the specifically recorded renter. |
@@ -59,6 +61,7 @@ Definitions clarify meaning, not implementation. They do not establish new busin
 | Republication | Restoration of public eligibility after an owner request, valid approval of current content, active status, and clearance of applicable administrative restrictions. |
 | Permanent listing deletion | An owner-requested physical removal without restoration; no administrator may delete another user’s listing permanently. Historical links cannot expose it or start new inquiries. User reputation, existing confirmations and applicable dispute rights survive; existing reports and disputes are not terminated. |
 | Telegram publication | An external Telegram channel message representing a listing and linking to its authoritative current representation. It is not the listing record itself. |
+| Telegram channel reader | A person who may view public Telegram channel content without application registration, subject to Telegram channel access. Viewing listing details through the linked bot requires application registration, applicable acceptance and authorization under FR-ID. |
 | Status comment | An official comment communicating a listing's current availability or moderation-related status in a linked Telegram discussion, where supported. |
 | Publication synchronization | Updating external Telegram representations to reflect current marketplace state; this may fail independently of the business change. |
 
@@ -132,7 +135,7 @@ Definitions clarify meaning, not implementation. They do not establish new busin
 | Canonical term | Definition |
 |---|---|
 | Review | A user’s integer rating and text in one of four categories: owner reputation, renter reputation, listing review, or private bot feedback. Self-reviews are prohibited. |
-| Public review | A review in the listing, owner reputation or renter reputation category, subject to eligibility, pre-moderation and public visibility policies; private bot feedback is excluded. |
+| Public review | A review in the listing, owner reputation or renter reputation category, subject to eligibility, pre-moderation and public visibility policies. In-bot reads require the applicable registration, acceptance and authorization under FR-ID. |
 | Owner reputation | Reviews and rating of a user in their contextual role as owner. Independent of renter reputation and listing ratings, and preserved after listing deletion. |
 | Renter reputation | Reviews and rating of a user in their contextual role as renter. Independent of owner reputation and listing ratings, and preserved after listing deletion. |
 | Listing review | A review by an eligible renter associated with a particular listing and its supporting rental confirmation. |

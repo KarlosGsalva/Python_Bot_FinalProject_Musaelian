@@ -2,7 +2,7 @@
 
 **Project:** `Python_Bot_FinalProject_Musaelian`\
 **Parent requirement:** FR-PUB\
-**Related requirements:** FR-ID, FR-LST, FR-MOD, FR-SRC, FR-INQ, FR-NTF; NFR-01–08; AC-08, AC-09, AC-12, AC-13\
+**Related requirements:** FR-ID, FR-LST, FR-MOD, FR-SRC, FR-INQ, FR-NTF; NFR-01–08; AC-08, AC-09, AC-12\
 **Version:** 0.2\
 **Date:** 2026-12-07\
 **Status:** Requirements baseline reflecting owner-approved decisions; unresolved policies remain explicitly open.
@@ -17,7 +17,7 @@ A Telegram publication is not a listing record. Historical Telegram content may 
 
 ## 2. Actors and permissions
 
-- **Reader:** may view channel content according to Telegram channel access and follow links to the current listing; the publication itself grants no marketplace permission.
+- **Telegram channel reader:** may view public channel content subject to Telegram channel access without application registration. Following a listing link into the bot invokes the registration, acceptance and authorization checks in PUB-006.
 - **Listing owner:** manages their own listing through authorized marketplace operations; cannot directly publish unapproved content or bypass moderation by editing a channel message through the bot.
 - **Moderator:** approves or rejects eligible submissions and may unpublish or restrict listings within explicitly granted permissions under FR-MOD. Moderation authority is not automatically permission to perform arbitrary channel operations or permanently delete another user's listing, including for the SUPER_MODERATOR role.
 - **Marketplace Service:** determines authoritative public eligibility and required publication synchronization intent from committed business state.
@@ -36,7 +36,7 @@ Eligibility changes can race with an external API request; no database transacti
 
 ### PUB-002 — Publication content and authoritative link
 
-Each publication shall provide a link to the authoritative current listing. The link must identify the intended listing without conveying ownership, moderator privileges or consent to disclose private information. Opening it shall resolve current eligibility and applicable authorization through the marketplace.
+Each publication shall provide a link to the authoritative current listing. The link must identify the intended listing without conveying ownership, moderator privileges or consent to disclose private information. The link opens the bot entry flow under PUB-006. Public channel content remains accessible without application registration, subject to Telegram channel access.
 
 Only approved public content may be included when representing an eligible listing as available. Public location and contact disclosure must respect FR-GEO, FR-INQ, consent and privacy requirements. Optional contact information supplied for fallback notifications does not authorize public disclosure. Do not publish precise private coordinates, internal rejection reasons, private inquiry messages, dispute or report evidence, private reporter identities, secrets or unapproved content.
 
@@ -58,7 +58,7 @@ Any committed loss of public eligibility under LST-005, including unpublishing, 
 
 For a previously published listing that loses eligibility, record required synchronization intent atomically with the business change and asynchronously update the original publication to communicate unavailability where possible. Post the official status comment and attempt supported pinning according to PUB-003. Where a protective measure requires hiding sensitive or restricted content, synchronize the external representation toward that restriction using supported operations and the approved fallback policy; an availability notice alone does not remove existing sensitive content. Public status communication must not disclose private report information or present a temporary measure as a final finding of a violation. Do not publish changed unapproved content or continue exposing an old approved revision through the authoritative public listing as a fallback during renewed moderation.
 
-If Telegram cannot edit or delete a message, historical content may remain visible. The authoritative link must still return the current unavailable state without exposing restricted details. External failures must leave committed unpublishing, deletion and restrictions intact and preserve renewed moderation requirements. Preserve recoverable synchronization work or expose unresolved failures to authorized administrators under PUB-009.
+If Telegram cannot edit or delete a message, historical content may remain visible. Apply PUB-006 when handling the authoritative link and return the current unavailable state without exposing restricted details. External failures must leave committed unpublishing, deletion and restrictions intact and preserve renewed moderation requirements. Preserve recoverable synchronization work or expose unresolved failures to authorized administrators under PUB-009.
 
 After permanent owner-requested deletion under LST-011, update the existing publication where supported to indicate in Russian that the listing has been deleted and disable its new-inquiry entry points. Authoritative new-inquiry entry points are blocked at commit, regardless of whether external controls can be removed. Stale links and callbacks must not expose the deleted listing or start inquiries, including while synchronization is pending or unavailable. The exact wording, fallback if editing fails, and treatment of historical media and contact information remain OQ-029 and OQ-031. No guaranteed deletion window or editing capability is specified here without verification under OQ-039.
 
@@ -72,7 +72,9 @@ The handling of old unavailable comments, unpinning, replacement notices and rep
 
 ### PUB-006 — Stale publication links and callbacks
 
-Resolve public listing links and callbacks through current marketplace authorization and visibility rules every time they are used. Do not return cached public content merely because a historical Telegram publication was once approved. Old links must not disclose details of any listing failing LST-005, including an otherwise approved active but administratively restricted listing, or allow a new inquiry to bypass FR-INQ. Revalidate applicable actor permissions and contact-disclosure consent independently of listing eligibility.
+For a channel deep link into the bot, establish trusted Telegram identity under ID-001. If application registration or applicable terms acceptance and privacy notice acknowledgment are incomplete, guide the user through the required steps under ID-002 and ID-004 before showing any in-bot listing details. Once complete, revalidate current LST-005 eligibility and applicable authorization under ID-006 before returning the requested details.
+
+Resolve public listing links and callbacks through current marketplace authorization and visibility rules every time they are used. Do not return cached public content merely because a historical Telegram publication was once approved. Old links must not disclose details of any listing failing LST-005, including an otherwise approved active but administratively restricted listing, or allow a new inquiry to bypass FR-INQ. Revalidate applicable actor permissions independently of listing eligibility. Apply separate direct-contact disclosure consent when disclosing contact details under FR-INQ.
 
 Treat missing, invalid or tampered identifiers as invalid or unavailable requests using safe Russian user-facing responses. Avoid leaking private resource existence or moderation information to unauthorized users. The exact link encoding and unavailable-response presentation remain OQ-029 and OQ-034.
 
@@ -124,7 +126,7 @@ Use standard Python logging only. Operational evidence should correlate listing 
 2. Public discovery, details and new inquiries immediately obey the unavailable state; no Telegram acknowledgement is required for this effect.
 3. Attempt to update the original publication and add an official status comment in the associated discussion where possible. Apply PUB-004 for protective restrictions and permanent deletion; communicate status without disclosing private case information.
 4. Attempt pinning only if supported and authorized for the intended discussion. Record each outcome independently.
-5. Old publication links resolve to current unavailable behavior. Retry or escalate failed external operations according to the approved policy.
+5. After the applicable registration and acceptance checks, old publication links resolve to current unavailable behavior under PUB-006. Retry or escalate failed external operations according to the approved policy.
 
 ### 4.3. Restoration of public eligibility
 
@@ -150,7 +152,7 @@ Record the observed result, relevant configuration and limitations without expos
 
 ## 6. Acceptance criteria
 
-Scenarios involving unresolved policies are conditional until the owner approves the missing rule. They do not establish a default implementation. These criteria are requirements for future verification, not executed tests.
+These scenarios refine AC-08 and support AC-09 and AC-12. AC-13 is a related policy dependency, not direct acceptance coverage in this specification: account-level sanction effects on existing listings and publications remain open under FR-ID and OQ-045. Scenarios involving unresolved policies are conditional until the owner approves the missing rule. They do not establish a default implementation. These criteria are requirements for future verification, not executed tests.
 
 | ID / requirement | Scenario | Expected behavior |
 |---|---|---|
@@ -163,7 +165,7 @@ Scenarios involving unresolved policies are conditional until the owner approves
 | AC-PUB-07 / PUB-004,006 | Materially edit an approved listing. | Current public details and new inquiries blocked pending renewed approval; external unavailability synchronization requested. |
 | AC-PUB-08 / PUB-005 | Republish unchanged listing with valid approval and no applicable restriction. | Existing representation synchronized where possible; no automatic duplicate publication or alert. |
 | AC-PUB-09 / PUB-005,008 | Approve changed content or process an older availability event after a newer unavailable state. | Only current eligible approved content is restored; obsolete events cannot determine authoritative eligibility. |
-| AC-PUB-10 / PUB-006 | Follow a historical link after unpublishing, approval invalidation, an administrative restriction or permanent deletion. | Current unavailable behavior; no restricted listing details or new inquiry bypass. |
+| AC-PUB-10 / PUB-006 | A registered user with current required acceptance follows a historical link after unpublishing, approval invalidation, an administrative restriction or permanent deletion. | Return the current unavailable response. Withhold restricted details and prevent new inquiry bypass. |
 | AC-PUB-11 / PUB-006,010 | Submit forged listing, channel or message identifiers or unauthorized administrative actions. | No unauthorized access or external operation. |
 | AC-PUB-12 / PUB-007 | Roll back a business change or fail after commit before event publication. | No success intent from rollback; committed required work recoverable. |
 | AC-PUB-13 / PUB-007,008 | Redeliver or concurrently process the same logical publication operation. | No duplicate internal effect; known external results are retained. |
@@ -175,6 +177,7 @@ Scenarios involving unresolved policies are conditional until the owner approves
 | AC-PUB-19 / PUB-001,003,004,006,007,009 | An authorized moderator applies a temporary protective visibility restriction to a published, otherwise eligible listing; Telegram synchronization is delayed or fails. | Public discovery, details and new inquiries are blocked at commit; durable external synchronization intent persists. External updates attempt to reflect the restriction without disclosing private report information; unresolved failures remain visible to authorized administrators. |
 | AC-PUB-20 / PUB-004,005,008 | A report is submitted without an authorized restriction; a restriction is later imposed and then removed. Process stale availability events throughout. | Report submission alone does not alter publication eligibility. Restriction blocks availability; restoration is allowed only after authorized removal and satisfaction of every LST-005 condition. Stale events cannot override current eligibility. |
 | AC-PUB-21 / PUB-002,010 | An eligible listing offers free rental or a nonzero exact per-unit price; private fallback contact information exists. | If price is displayed, show its exact approved amount and applicable currency and period, including zero, without conversion. Do not disclose fallback-only contacts or other restricted information. |
+| AC-PUB-22 / PUB-002, PUB-006, ID-002, ID-004, ID-006 | An unregistered Telegram user with channel access views a public post and follows its link. Compare completion of registration and required acceptance while the listing remains eligible and the actor authorized with a change in eligibility or authorization during registration. | Channel content is available without application registration. The bot guides the user through registration and required acceptance before returning any in-bot details. It revalidates LST-005 and applicable authorization after completion and returns details only when both checks pass. |
 
 ## 7. Unresolved decisions and implementation gates
 
@@ -194,7 +197,7 @@ The accepted business rules can be tested through ports and fake external adapte
 
 Out of scope: guaranteed deletion of all historical or forwarded Telegram content; guaranteed per-thread pinning; exactly-once external sends; read receipts; automated rental confirmation based on channel comments; general-purpose channel administration or advertising campaigns; direct payments or booking management.
 
-- [Main Technical Specification](../REQUIREMENTS.md) — FR-PUB, AC-08, AC-09 and related NFRs.
+- [Main Technical Specification](../REQUIREMENTS.md) — FR-PUB; AC-08 (primary), AC-09 and AC-12 (supporting), and related NFRs. AC-13 is a policy dependency under FR-ID and OQ-045, not a direct acceptance claim.
 - [Glossary](../GLOSSARY.md), [Open Questions](../OPEN_QUESTIONS.md).
 - [Identity and Access](identity-and-access.md), [Listings](listings.md), [Moderation](moderation.md), [Listing Search](listing-search.md), [Geolocation](geolocation.md), [Inquiries](inquiries.md), [Saved Searches](saved-searches.md), [Notifications](notifications.md).
 

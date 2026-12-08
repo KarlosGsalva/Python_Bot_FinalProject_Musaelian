@@ -2,7 +2,7 @@
 
 **Project:** `Python_Bot_FinalProject_Musaelian`\
 **Parent requirement:** FR-SAV\
-**Related requirements:** FR-ID, FR-LST, FR-MOD, FR-SRC, FR-GEO, FR-NTF, FR-PUB; NFR-01–06, NFR-08; AC-04, AC-09\
+**Related requirements:** FR-ID, FR-LST, FR-MOD, FR-SRC, FR-GEO, FR-NTF, FR-PUB; NFR-01–06, NFR-08; AC-03, AC-04, AC-09, AC-12\
 **Version:** 0.2\
 **Date:** 2026-12-07\
 **Status:** Requirements baseline reflecting owner-approved decisions; unresolved policies remain explicitly open.
@@ -139,7 +139,7 @@ PostgreSQL/PostGIS is the target marketplace persistence infrastructure. Matchin
 
 ## 7. Acceptance criteria
 
-These scenarios refine AC-04 and support AC-03 and AC-09. Policy-dependent expected values must be finalized after the referenced open decisions are resolved. These are acceptance requirements, not executed test results.
+These scenarios refine AC-04 and support AC-03, AC-09 and AC-12, including enforcement of authorized protective visibility restrictions under AC-SAV-17. Policy-dependent expected values must be finalized after the referenced open decisions are resolved. These are acceptance requirements, not executed test results.
 
 | ID / traceability | Scenario | Expected behavior |
 |---|---|---|
@@ -178,7 +178,7 @@ Unresolved questions block only the behavior that depends on their answers. Core
 
 This feature does not own physical search implementation, notification transport, Telegram channel synchronization, external geocoding, personalized recommendations, or ranking by user behavior. No such additional product features are approved by this specification.
 
-- [Main Technical Specification](../REQUIREMENTS.md) — FR-SAV, FR-SRC, FR-NTF, AC-04, AC-09.
+- [Main Technical Specification](../REQUIREMENTS.md) — FR-SAV, FR-SRC, FR-NTF; AC-04 (primary), AC-03, AC-09 and AC-12 (supporting).
 - [Glossary](../GLOSSARY.md) and [Open Questions](../OPEN_QUESTIONS.md).
 - [Identity and Access](identity-and-access.md), [Listings](listings.md), [Moderation](moderation.md), [Listing Search](listing-search.md), [Geolocation](geolocation.md).
 

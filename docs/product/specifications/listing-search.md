@@ -2,7 +2,7 @@
 
 **Project:** `Python_Bot_FinalProject_Musaelian`\
 **Parent requirement:** FR-SRC\
-**Related requirements:** FR-ID, FR-LST, FR-MOD, FR-GEO, FR-SAV, FR-INQ, FR-PUB; NFR-01, NFR-03–06, NFR-08; AC-03\
+**Related requirements:** FR-ID, FR-LST, FR-MOD, FR-GEO, FR-SAV, FR-INQ, FR-PUB; NFR-01, NFR-03–06, NFR-08; AC-03, AC-12\
 **Version:** 0.2\
 **Date:** 2026-12-07\
 **Status:** Requirements baseline reflecting owner-approved decisions; unresolved policies remain explicitly open.
@@ -15,7 +15,7 @@ This specification owns the behavior of interactive listing search and the share
 
 ## 2. Actors and permissions
 
-- **Registered user:** may execute searches and inspect eligible public listing details subject to applicable identity and access rules.
+- **Registered user:** may execute searches and inspect eligible public listing details with applicable terms and privacy acceptance and current authorization under FR-ID.
 - **Listing owner:** may use discovery as a registered user; ownership does not grant a bypass of public search eligibility. Owner-only listing management belongs to FR-LST.
 - **System worker:** may evaluate matching criteria for an authorized saved-search workflow under FR-SAV; it cannot bypass listing eligibility or subscription policy.
 
@@ -75,6 +75,8 @@ Matching is distinct from result ordering, pagination, alert opt-in, deduplicati
 
 ### SRC-007 — Results and public details
 
+Before permitting in-bot search, pagination or a public listing detail read, establish trusted Telegram identity and enforce completed application registration, applicable terms acceptance and privacy notice acknowledgment, and current authorization under ID-001, ID-002, ID-004 and ID-006.
+
 Return only eligible matching listings. Results shall provide enough permitted public information to identify the offer and open its current public details. Apply the contact-disclosure rules of FR-INQ and the location-disclosure rules of FR-GEO. Do not expose moderation notes, private owner data, private coordinates or internal security identifiers as public content.
 
 The exact result presentation and supported ordering choices remain open under OQ-009 and, for mixed monetary units, OQ-004. The public details operation shall verify current eligibility independently of any earlier search response.
@@ -95,13 +97,13 @@ Invalid criteria, authorization failures and temporary infrastructure failures s
 
 ### 4.1. Execute a combined search
 
-1. Establish trusted user identity and applicable permissions under FR-ID.
+1. Establish trusted user identity and verify completed registration, applicable acceptance and current permissions under FR-ID.
 2. Collect the requested criteria and validate them against the approved search, money and geographic policies.
 3. If validation fails, return a meaningful validation response without silently dropping criteria.
 4. Evaluate the combined criteria and authoritative public listing eligibility.
 5. Apply the approved ordering and pagination policy.
 6. Return permitted result information or an explicit no-results response.
-7. When the user selects a listing, revalidate its current public eligibility before returning details.
+7. When the user selects a listing, revalidate its current eligibility under LST-005 and applicable authorization before returning details.
 
 ### 4.2. Navigate search results
 
@@ -135,7 +137,7 @@ No particular full-text search configuration, index type, page-token format or p
 
 ## 7. Acceptance criteria
 
-These scenarios refine AC-03 in the main specification. Policy-dependent cases require the relevant open decision to be approved before their expected values are finalized. They are acceptance requirements, not executed test results.
+These scenarios refine AC-03 and support AC-12 through enforcement of authorized protective visibility restrictions under AC-SRC-17. Policy-dependent cases require the relevant open decision to be approved before their expected values are finalized. They are acceptance requirements, not executed test results.
 
 | ID / traceability | Scenario | Expected behavior |
 |---|---|---|
@@ -156,6 +158,7 @@ These scenarios refine AC-03 in the main specification. Policy-dependent cases r
 | AC-SRC-15 / SRC-005, SRC-006 | Eligible free and positive-price listings are evaluated against compatible criteria that match their prices | Free listings participate normally in interactive and saved-search matching; no business-defined maximum listing price is applied. Missing bounds remain distinct from explicit zero bounds. Exact boundary cases follow OQ-004. |
 | AC-SRC-16 / SRC-005, SRC-009 | A supplied price bound is zero, negative, non-finite, or the minimum exceeds the maximum | Zero is accepted as a supplied bound under the applicable currency and period policy; reject negative or non-finite bounds and reversed ranges without silently dropping criteria. |
 | AC-SRC-17 / SRC-001, SRC-006, SRC-007 | An authorized protective restriction blocks public access to an otherwise eligible matching listing; compare with report submission alone | Restricted listing is excluded from discovery, public details and saved-search matching. A report alone does not change eligibility. Independent account-level sanctions follow FR-ID. |
+| AC-SRC-18 / SRC-007, ID-002, ID-004, ID-006 | A Telegram user requests search results, a subsequent page or eligible listing details before completing registration or required acceptance. Repeat after completion. | Return results or details only after registration and required acceptance are complete and current authorization permits access. An otherwise eligible user can use these operations without optional contact details or direct-contact disclosure consent. |
 
 Use core/domain and application tests for matching and orchestration, and real PostgreSQL/PostGIS integration tests for production query semantics, public eligibility and pagination. Verify relevant access and Telegram navigation contracts when those adapters exist. The engineering testing strategy owns test levels, coverage and execution requirements.
 
@@ -179,6 +182,6 @@ Recommendation engines, personalized ranking, external geocoding, independent pu
 
 ## 10. Related documents
 
-Existing references: [REQUIREMENTS.md](../REQUIREMENTS.md), [GLOSSARY.md](../GLOSSARY.md), [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md), [identity-and-access.md](identity-and-access.md), [listings.md](listings.md), and [moderation.md](moderation.md).
+Existing references: [REQUIREMENTS.md](../REQUIREMENTS.md) — AC-03 (primary) and AC-12 (supporting); [GLOSSARY.md](../GLOSSARY.md), [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md), [identity-and-access.md](identity-and-access.md), [listings.md](listings.md), and [moderation.md](moderation.md).
 
 Related features: [Geolocation](geolocation.md), [Saved searches](saved-searches.md), [Inquiries](inquiries.md), [Notifications](notifications.md), [Telegram publications](telegram-publications.md). Applicable architecture and engineering documents govern implementation design and verification; this specification does not assert implemented or tested functionality.

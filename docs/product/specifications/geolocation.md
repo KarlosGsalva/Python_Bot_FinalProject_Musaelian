@@ -163,7 +163,7 @@ Physical spatial types, coordinate storage conventions, distance functions, inde
 
 ## 7. Acceptance criteria
 
-These scenarios refine AC-03 and related system criteria. Cases dependent on unresolved questions must be completed once the relevant decision is approved; do not report them as passed before implementation and verification.
+These scenarios refine AC-03 and support AC-04, AC-08 and AC-12 through geographic matching-alert eligibility, publication and stale-link disclosure rules, and authorized protective visibility restrictions. Cases dependent on unresolved questions must be completed once the relevant decision is approved; do not report them as passed before implementation and verification.
 
 | ID / requirement | Scenario | Expected outcome |
 |---|---|---|
@@ -210,7 +210,7 @@ External geocoding and reverse-geocoding providers, street-address lookup, road 
 
 ## 10. Related documents
 
-- [Main Technical Specification](../REQUIREMENTS.md) — FR-GEO, FR-SRC, NFR-03–04, AC-03.
+- [Main Technical Specification](../REQUIREMENTS.md) — FR-GEO, FR-SRC, NFR-03–04; AC-03 (primary), AC-04, AC-08 and AC-12 (supporting).
 - [Domain Glossary](../GLOSSARY.md) — geographic terms.
 - [Open Questions Register](../OPEN_QUESTIONS.md) — authoritative decision status.
 - [Identity and Access](identity-and-access.md) — authorization and consent.

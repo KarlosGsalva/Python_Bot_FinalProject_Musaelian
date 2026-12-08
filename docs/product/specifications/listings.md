@@ -208,6 +208,7 @@ The central register [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) owns tracking and
 - **OQ-005:** withdrawal, concurrent changes and the exact submission/activation transition workflow. Rejection reasons and owner notification are already required.
 - **OQ-006–008:** geographic coverage, coordinate semantics and radius policy; consult the register and FR-GEO.
 - **OQ-010, OQ-012:** repeat-alert eligibility and permitted contact/history access.
+- **OQ-023:** eligibility for a first or recreated listing review after permanent listing deletion under FR-REV and LST-011.
 - **OQ-029, OQ-039:** Telegram publication synchronization policy and actual editing/comment/pinning capability.
 - **OQ-020, OQ-030, OQ-031, OQ-037:** detailed evidence and retention policies, abuse controls, deletion/anonymization of dependent records and persistence/concurrency design.
 

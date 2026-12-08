@@ -19,6 +19,8 @@ Use a PostgreSQL transactional outbox with RabbitMQ. Commit required outgoing in
 
 Keep business notification intent in Marketplace, durable delivery work and attempts in Notification Service, with separate databases per ADR-003. Revalidate current business/recipient eligibility under approved contracts; do not access another service's database. Business reminder/timeout transitions remain in Marketplace. Publication synchronization uses durable intent and authoritative revalidation; its worker owner and external identity design remain OQ-034/OQ-037.
 
+Marketplace Service owns its originating outbox for required notification and publication intent. Notification Service owns a transactional outbox in its own PostgreSQL database for required delivery-outcome events. Notification persists each required return-event intent in the same local transaction as the corresponding recorded delivery outcome. It owns outbox persistence, migrations and recoverable relay processing under [ADR-003](ADR-003-database-ownership.md). The Notification-owned relay publishes committed versioned return events durably through RabbitMQ. Marketplace processes them idempotently within its own consistency boundary and remains authoritative for business decisions based on the returned evidence.
+
 For ordinary notifications, preserve NTF-005–007: Telegram acknowledgement establishes API acceptance, not read status. Unknown outcomes may be retried under an approved bounded policy, with possible duplicate external sends. Do not retry acknowledged sends solely because read state is unknown. This duplicate-risk policy does not automatically apply to ambiguous channel posts/comments (PUB-008). No exactly-once Telegram delivery guarantee.
 
 ## Rationale and consequences
@@ -28,6 +30,8 @@ Local atomicity prevents loss of required intent on rollback/commit boundaries. 
 ## Limitations and reconsideration
 
 [System Architecture](../SYSTEM_ARCHITECTURE.md#41-notification-delivery-and-outcome-feedback) records the approved HTTP revalidation and durable outcome feedback routes within this decision.
+
+Exact return-event contracts, acknowledgement mechanics, retry policies and recovery configuration remain under OQ-034 and OQ-035.
 
 OQ-034–038 govern contracts, topology, claims, leases/locking, retry budgets and backoff, dead-letter/recovery handling, deduplication retention, scheduling, persistence and operational metrics. Resolve only relevant details before each adapter slice. Verify the guarantees with real PostgreSQL/RabbitMQ integration tests and controlled failure scenarios; no broker topology, numerical SLA, exact-once guarantee or completed implementation is claimed. Reconsider broker or delivery architecture only on evidenced requirements the accepted approach cannot reasonably meet, through a separate ADR.
 

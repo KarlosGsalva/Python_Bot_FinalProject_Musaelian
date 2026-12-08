@@ -18,7 +18,7 @@ Telegram is the initial user-facing interface. Both user and administrator inter
 Use the canonical terms in [GLOSSARY.md](../GLOSSARY.md).
 
 - **Telegram user:** an actor identified from trusted Telegram context, who may not yet have completed application registration.
-- **Registered user:** a user who has completed the applicable registration requirements; consent and authorization are checked independently for protected actions.
+- **Registered user:** a Telegram user who has completed application registration, including the applicable acceptance requirements. Current acceptance, any additional purpose-specific consent, and operation-specific authorization are checked independently for protected actions.
 - **Owner:** a registered user acting in relation to a listing they own.
 - **Renter:** a registered user seeking rental or acting as the recorded renter of a particular rental confirmation.
 - **Participant:** a recorded actor in a specific inquiry or rental confirmation.
@@ -45,7 +45,9 @@ The `/start` entry point shall support registration and required consent before 
 
 Registration shall use the trusted Telegram user ID and collect only necessary profile information. Record acceptance of terms and acknowledgment of privacy notices under ID-004. Phone number and email address are optional during the MVP; users shall be able to register and use eligible marketplace functionality without either contact detail.
 
-Returning users shall be recognized without creating an additional identity merely because they repeat `/start`. The exact necessary profile fields, field validation details and permitted pre-registration actions remain open under OQ-001.
+Searching listings, viewing listing details and reading public reviews inside the bot shall require completed application registration and applicable terms acceptance and privacy notice acknowledgment. Apply the operation-specific authorization rules under ID-006. Readers may view public Telegram channel content without application registration, subject to Telegram channel access. Channel deep links into the bot follow PUB-006 and the entry workflow in section 4.1.
+
+Returning users shall be recognized without creating an additional identity merely because they repeat `/start`. The exact necessary profile fields, field validation details and other pre-registration actions outside the approved access policy remain open under OQ-001.
 
 ### ID-003 — Profile management
 
@@ -85,6 +87,8 @@ The system shall support exactly one supermoderator, assigned exclusively to the
 
 Deny ordinary moderator attempts to revoke the supermoderator's role or any of their administrative permissions. Leave the target's role and permissions unchanged. Apply ID-010 to restrictions and sanctions targeting the supermoderator. Every supermoderator operation still requires its applicable explicit permission and remains subject to resource authorization, domain invariants, privacy requirements, owner-exclusive operations and applicable automatic preventive controls.
 
+After a Telegram failure that qualifies for manual dispute-decision fallback under DSP-014 and NTF-010, an administrator with explicit permission for the operation shall use the audited Marketplace workflow. The workflow shall revalidate the selected contact and communication authorization before each manual attempt. Limit access to the recipient's voluntarily provided email address or phone number needed to communicate that decision. Keep the contact private from other participants. Audit contact access and the manual attempt, and record its outcome and available permitted evidence. Use Telegram exclusively if no communication-authorized alternative is available.
+
 Administrative access to private conversations, dispute evidence, safety/privacy reports and bot feedback shall be restricted to the authorized purpose and scope defined by the owning feature. Administrative reads of private in-bot messages require explicit authorization for a dispute or safety/privacy report investigation under INQ-007, INQ-010 and MOD-014. This access covers relevant evidence and necessary case context only and grants no reply authority. Protect reporter identity and evidence in accordance with FR-MOD. Security-sensitive and administrative decisions, including applicable permission changes, shall be attributable in the business audit record. OQ-002 tracks remaining moderator assignment, grant/revocation procedures, revocation consistency and operation-specific permission granularity. No moderator permission follows automatically from the role name.
 
 ### ID-008 — Service access
@@ -113,11 +117,11 @@ The detailed abuse criteria, sanction durations, scope of affected actions, mode
 
 ### 4.1. Entry and registration
 
-1. The actor invokes `/start` through Telegram.
+1. The actor invokes `/start` through Telegram or opens the bot through a channel deep link.
 2. The system obtains trusted actor identity and determines the existing registration and consent state.
 3. If registration or applicable consent is incomplete, the bot guides the actor through the required steps.
 4. The system validates and records the required data and acceptance according to ID-002 and ID-004; optional contact details may be omitted.
-5. Once the relevant prerequisites are satisfied, the bot provides role-appropriate navigation reflecting applicable restrictions.
+5. Once the relevant prerequisites are satisfied, the bot provides role-appropriate navigation reflecting applicable restrictions. For a channel link, revalidate current LST-005 eligibility and applicable authorization before returning the requested listing details under PUB-006.
 
 For a returning user, reuse the existing identity, re-evaluate applicable prerequisites and show the appropriate navigation. Do not assume that a previous successful entry permanently grants access.
 
@@ -155,7 +159,8 @@ This is a navigation aid, not an exhaustive role-permission matrix or a replacem
 | Unpublish listing | Listing owner or explicitly authorized administrator | FR-LST / `listings.md` |
 | Permanently delete listing | Listing owner only; administrative unpublishing authority does not grant hard-deletion rights | FR-LST / `listings.md` |
 | Approve or reject a submission | Explicitly authorized moderator | FR-MOD / `moderation.md` |
-| Discover public listings | Registered user; listing must satisfy LST-005 and search criteria | FR-SRC / `listing-search.md` |
+| Search listings or view public listing details in the bot | Registered user with applicable terms and privacy acceptance and current authorization. Listing eligibility follows LST-005 and search results must match the criteria | FR-SRC / SRC-001, SRC-007 and FR-PUB / PUB-006 |
+| Read public reviews in the bot | Registered user with applicable terms and privacy acceptance and current authorization | FR-REV / REV-011 |
 | Manage saved search | Authorized user acting on their own saved search | FR-SAV / `saved-searches.md` |
 | Disclose permitted direct contact | Eligible renter requesting contact for a listing satisfying LST-005. Disclosure requires separate explicit consent | FR-INQ / INQ-001–002 |
 | Submit private in-bot inquiry | Eligible renter contacting the owner of a listing satisfying LST-005, subject to inquiry eligibility and applicable consent. Direct-contact disclosure consent is not required | FR-INQ / INQ-002–003 |
@@ -165,6 +170,7 @@ This is a navigation aid, not an exhaustive role-permission matrix or a replacem
 | Open rental-confirmation dispute | Eligible recorded rental participant within the applicable window | FR-DSP / `disputes.md` |
 | Open or appeal public review dispute | Eligible affected party under the review-dispute policy | FR-DSP / `disputes.md` |
 | Resolve dispute | Administrator with applicable dispute-resolution permission | FR-DSP / `disputes.md` |
+| Perform manual dispute-decision notification fallback | Administrator with explicit permission for the operation. After a qualifying failure, use only the revalidated, communication-authorized contact needed for the decision. Audit contact access and the manual attempt and record the outcome and available permitted evidence | FR-ID / ID-007, FR-DSP / DSP-014 and FR-NTF / NTF-010 |
 | Submit listing review | Eligible renter; no self-review | FR-REV / `reviews.md` |
 | Submit owner or renter reputation review | Eligible author under the respective review policy; no self-review | FR-REV / `reviews.md` |
 | Submit private bot feedback | Eligible registered user | FR-REV / `reviews.md` |
@@ -203,12 +209,12 @@ No implementation enum, ORM table, token format, caching strategy or permission 
 
 ## 7. Acceptance criteria
 
-The following are acceptance scenarios, not executed tests. Scenarios that depend on open decisions cannot be considered fully specified until those decisions are approved.
+These scenarios refine AC-01 and AC-13 and support AC-12 through restricted safety/privacy reporting access and applicable authorization. They are acceptance scenarios, not executed tests. Scenarios that depend on open decisions cannot be considered fully specified until those decisions are approved.
 
 | ID | Scenario | Expected result |
 |---|---|---|
 | AC-ID-01 / ID-001 | An actor supplies another user's identifier as input while acting through their own trusted context. | The supplied identifier does not change the acting identity or grant access to the other user's private records. |
-| AC-ID-02 / ID-002 | A new Telegram user invokes `/start`, provides necessary profile information and completes required acceptance without a phone number or email address. | A valid registered identity is available and role-appropriate navigation is presented. Exact necessary profile inputs and steps remain open under OQ-001. |
+| AC-ID-02 / ID-002, ID-004, ID-006 | A new Telegram user invokes `/start`, attempts to search listings, view listing details or read public reviews in the bot before registration or required acceptance is complete, then completes both without a phone number or email address. | Trusted Telegram identity alone gives no access to these operations. After completion, a valid registered identity and role-appropriate navigation are available. Each operation still enforces current authorization. Exact necessary profile inputs and steps remain open under OQ-001. |
 | AC-ID-03 / ID-002 | The same registered user invokes `/start` again. | The existing identity is recognized; no duplicate identity is created. |
 | AC-ID-04 / ID-003 | A user attempts to modify another user's profile or submits invalid profile data. | The operation is rejected; the target profile remains unchanged. |
 | AC-ID-05 / ID-004 | A user attempts an operation requiring consent that has not been provided. | The protected operation is not performed. Exact consent lifecycle details remain open under OQ-001 and OQ-012. |
@@ -218,12 +224,12 @@ The following are acceptance scenarios, not executed tests. Scenarios that depen
 | AC-ID-09 / ID-007 | An authorized administrator performs an applicable auditable decision. | The decision is attributable to the actor and retains the required reason/time according to the owning feature. |
 | AC-ID-10 / ID-008 | An unauthorized internal caller attempts a protected operation. | The call is rejected; service access does not bypass authorization. Mechanism pending OQ-034. |
 | AC-ID-11 / ID-009 | Invalid input or a failed operation occurs during registration or profile management. | Russian-language failure feedback is safe, and logs do not disclose secrets or sensitive content. |
-| AC-ID-12 / ID-003, ID-004 | A registered user provides an optional contact detail for communication but has not consented to direct disclosure. | The detail remains private. Service communication authorization does not imply disclosure authorization, and withholding disclosure consent does not invalidate registration. |
+| AC-ID-12 / ID-003, ID-004 | A registered user provides an optional contact detail for communication but has not consented to direct disclosure. | The detail remains private. Direct disclosure requires separate consent. Withholding disclosure consent leaves registration valid and ordinary eligible listing search, listing details and public review reads available. |
 | AC-ID-13 / ID-007 | Controlled bootstrap provisions the project owner's trusted Telegram identity as supermoderator. The supermoderator exercises moderator permission management under the applicable policy. Another user attempts to obtain, replace or transfer the role through application operations. | Only the project owner's identity holds the role and receives all defined administrative permissions at bootstrap. Management operations follow their permission and resource rules. Additional appointment, replacement, transfer and elevation are unavailable. |
 | AC-ID-14 / ID-006, ID-007 | A moderator attempts an operation outside their granted permissions or attempts self-elevation. An administrator, including the supermoderator, attempts to hard-delete another user's listing. The supermoderator requests a private record outside the authorized purpose. | Deny the operations without changing the target or disclosing private data. The supermoderator remains subject to explicit permissions, resource and privacy rules, domain invariants and owner-exclusive operations. |
 | AC-ID-15 / ID-010 | Exercise the five approved sanction and restriction types through authorized workflows and automatic rate limiting, including an applicable rate limit reached by the supermoderator. | Applicable restrictions are enforced. Rate limiting applies independently as a preventive control. Sanctions are attributable, and suspension does not delete the account. Exact sanction scope, durations, permissions and thresholds remain subject to the open policies. |
 | AC-ID-16 / ID-005, ID-010 | A suspended user accesses the restricted safety/privacy reporting mechanism. | The user can submit an eligible report under FR-MOD without restoring ordinary marketplace access. |
-| AC-ID-17 / ID-003, ID-004 | A dispute decision notification fails through Telegram for users with and without authorized alternative contacts. | Only an administrator authorized for the manual fallback workflow may access the available communication-authorized contact. Without an authorized alternative, Telegram remains exclusive. No contact data is disclosed to other participants. |
+| AC-ID-17 / ID-003, ID-004, ID-007, DSP-014, NTF-010 | Telegram delivery of a dispute decision meets the fallback failure policy. Compare recipients with and without an authorized alternative contact and an administrator without the applicable permission. | Only an explicitly authorized administrator may revalidate and access the communication-authorized contact for the linked decision. Audit contact access and the manual attempt and record the outcome and available permitted evidence. Without an authorized alternative, Telegram remains exclusive. No contact data is disclosed to other participants or to the unauthorized actor. |
 | AC-ID-18 / ID-006, ID-007 | A review author, authorized administrator and unrelated user attempt review edits, deletion and access to private bot feedback. | Only authors may edit; deletion and private feedback access follow the applicable explicit author/administrator permissions under FR-REV. |
 | AC-ID-19 / ID-007, ID-010 | An ordinary moderator attempts to revoke the sole supermoderator's role or permissions, or impose a restriction or sanction even though the moderator holds the corresponding operation permission. | Deny each request and preserve the target's role, permissions, restrictions and sanctions. Applicable automatic preventive controls remain in force. |
 
@@ -235,9 +241,10 @@ The authoritative unresolved-question register is [OPEN_QUESTIONS.md](../OPEN_QU
 
 | Reference | Required decision | Affected scope |
 |---|---|---|
-| OQ-001 | Exact necessary profile fields, validation, pre-registration actions, terms/privacy versions, recording and withdrawal effects; phone and email optional | Registration, profile validation, consent-dependent access |
+| OQ-001 | Exact necessary profile fields, validation, other pre-registration actions, profile synchronization, terms/privacy versions, recording and withdrawal effects. ID-002 establishes the registration requirement for in-bot listing search, listing details and public review reads | Registration, profile validation, consent-dependent access |
 | OQ-002 | Ordinary moderator assignments, grant/revocation procedures, revocation consistency and operation-specific permission granularity | Administrative authorization and management under ID-007 |
 | OQ-012 | Remaining contact fields, disclosure/withdrawal details and inquiry access rules; separate disclosure consent already required | Contact-related profile data and publication |
+| OQ-027 | Remaining notification and fallback policy under FR-NTF, including delivery of report outcomes and dispute decisions during suspension | Manual fallback under ID-007 and suspension under ID-010 |
 | OQ-030 | Abuse-control thresholds and policy when the rate-limit backend is unavailable | Abuse controls |
 | OQ-031 | Retention, deletion/anonymization and account removal consequences | Identity and consent lifecycle |
 | OQ-034 / OQ-041 | Internal identity propagation, service authentication, error contracts and controlled bootstrap integration and deployment mechanics | Service integration and deployment |
@@ -254,7 +261,7 @@ Only implementation work that depends on unresolved answers is blocked. Approved
 
 Related product requirements and canonical terminology:
 
-- [REQUIREMENTS.md](../REQUIREMENTS.md): FR-ID, NFR-01, NFR-03, NFR-04, NFR-08, AC-01 and related functional requirements.
+- [REQUIREMENTS.md](../REQUIREMENTS.md): FR-ID, NFR-01, NFR-03, NFR-04, NFR-08; AC-01 and AC-13 (primary), AC-12 (supporting), and related functional requirements.
 - [GLOSSARY.md](../GLOSSARY.md): canonical domain terminology.
 - [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md): unresolved decisions.
 
