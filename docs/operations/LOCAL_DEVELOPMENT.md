@@ -1,18 +1,27 @@
 # Local development
 
-These commands set up the uv workspace and verify the installed Marketplace package. They were verified on Linux x86-64 with uv 0.13.13 and uv-managed CPython 3.14.10.
+These commands set up the uv workspace, run Marketplace tests and verify the independent Marketplace installation. Verification used Linux x86-64, uv 0.13.13 and uv-managed CPython 3.14.10.
 
 ## Prerequisites
 
-Start in the repository root with `uvx` available and CPython 3.14.10 installed through uv. Use a fresh temporary directory for the uv cache, tool environment and project environments. `uvx` obtains the pinned uv version for this setup and uses the temporary cache. Disabling Python downloads makes the commands use the existing managed interpreter.
+Start in the repository root with `uvx` available. Use a temporary directory for the uv cache, tool environment and project environments. With a fresh cache, the launcher and locked dependencies require package index access. Cached offline verification reused an already populated cache and an installed managed interpreter.
 
 ```bash
 workspace_env=$(mktemp -d /tmp/marketplace-workspace.XXXXXXXX)
 export UV_CACHE_DIR="$workspace_env/cache"
 export UV_TOOL_DIR="$workspace_env/tools"
-export UV_PYTHON_DOWNLOADS=never
 
 uvx --from uv==0.13.13 uv --version
+```
+
+If the managed interpreter is missing, install it before disabling automatic downloads. This command downloads CPython 3.14.10 when needed and keeps the executable in uv's managed Python directory.
+
+```bash
+uvx --offline --from uv==0.13.13 uv python install 3.14.10 --no-bin
+```
+
+```bash
+export UV_PYTHON_DOWNLOADS=never
 uvx --offline --from uv==0.13.13 uv python find --managed-python --system 3.14.10
 ```
 
@@ -28,6 +37,44 @@ From the repository root, synchronize Marketplace and the root `dev` group into 
 UV_PROJECT_ENVIRONMENT="$workspace_env/dev" \
   uvx --offline --from uv==0.13.13 uv sync --locked --all-packages --group dev
 ```
+
+## Marketplace tests
+
+From the repository root, collect and run the Marketplace suite in the development environment. The tests use the installed editable workspace package and run without external infrastructure.
+
+```bash
+"$workspace_env/dev/bin/python" -I -B -m pytest -o "cache_dir=$workspace_env/pytest-cache" \
+  --collect-only services/marketplace/tests
+
+"$workspace_env/dev/bin/python" -I -B -m pytest -o "cache_dir=$workspace_env/pytest-cache" \
+  services/marketplace/tests
+```
+
+Pytest also discovers Marketplace tests by default through the root `testpaths` setting. Keep the service path explicit when verifying Marketplace independently. The current smoke test verifies package import. Marketplace has no executable domain or application code yet, so run the coverage commands starting with the first executable core in the initial identity implementation.
+
+### Marketplace core coverage
+
+Coverage.py discovers Python files under `services/marketplace/src/marketplace/`, including unimported files. The report selects feature-local `domain.py` and `application.py` modules and Python modules inside `domain/` and `application/` packages, including nested packages. These path names are reserved for Marketplace core. The report excludes package initializers. Keep those files for package scaffolding and put executable core behavior in the measured modules. A task introducing core outside these paths must update the root coverage patterns and verify report membership in the same change. [Coverage and quality gates](../engineering/TESTING_STRATEGY.md#4-coverage-and-quality-gates)
+
+Run the mandatory statement-only gate from the repository root. Coverage below 90% fails the command.
+
+```bash
+COVERAGE_FILE="$workspace_env/.coverage.marketplace-line" \
+  "$workspace_env/dev/bin/python" -I -B -m pytest -o "cache_dir=$workspace_env/pytest-cache" \
+  services/marketplace/tests --cov --cov-config=pyproject.toml \
+  --cov-report=term-missing --cov-fail-under=90
+```
+
+Collect the branch diagnostic separately over the same files. Test failures and coverage report errors fail the command. The diagnostic has no numerical threshold.
+
+```bash
+COVERAGE_FILE="$workspace_env/.coverage.marketplace-branch" \
+  "$workspace_env/dev/bin/python" -I -B -m pytest -o "cache_dir=$workspace_env/pytest-cache" \
+  services/marketplace/tests --cov --cov-config=pyproject.toml \
+  --cov-branch --cov-report=term-missing -W error::pytest_cov.PytestCovWarning
+```
+
+Pytest stores its cache under `$workspace_env/pytest-cache`. The coverage commands print separate terminal reports and save their data to `.coverage.marketplace-line` and `.coverage.marketplace-branch` under `$workspace_env`. The `-B` flag keeps Python from writing bytecode into the checkout.
 
 ## Marketplace runtime environment
 

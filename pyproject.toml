@@ -19,3 +19,22 @@ required-version = "==0.13.13"
 
 [tool.uv.workspace]
 members = ["services/marketplace"]
+
+[tool.pytest]
+addopts = ["--import-mode=importlib"]
+testpaths = ["services/marketplace/tests"]
+
+[tool.coverage.run]
+branch = false
+source_dirs = ["services/marketplace/src/marketplace"]
+
+[tool.coverage.report]
+include = [
+    "services/marketplace/src/marketplace/**/domain.py",
+    "services/marketplace/src/marketplace/**/domain/**",
+    "services/marketplace/src/marketplace/**/application.py",
+    "services/marketplace/src/marketplace/**/application/**",
+]
+omit = ["**/__init__.py"]
+include_namespace_packages = true
+precision = 6
