@@ -1,16 +1,15 @@
 # Feature Specification — Notifications
 
-**Project:** `Python_Bot_FinalProject_Musaelian`  
-**Intended path:** `docs/product/specifications/notifications.md`  
-**Parent requirement:** FR-NTF  
-**Related requirements:** FR-ID, FR-MOD, FR-SAV, FR-INQ, FR-RNT, FR-DSP, FR-REV, FR-PUB; NFR-01–06, NFR-08; AC-04, AC-05, AC-09  
-**Version:** 0.1  
-**Date:** 2026-11-27  
-**Status:** Draft for owner approval; approved requirements and unresolved decisions are distinguished below.
+**Project:** `Python_Bot_FinalProject_Musaelian`\
+**Parent requirement:** FR-NTF\
+**Related requirements:** FR-ID, FR-MOD, FR-SAV, FR-INQ, FR-RNT, FR-DSP, FR-REV, FR-PUB; NFR-01–06, NFR-08; AC-02, AC-04, AC-05, AC-09, AC-11, AC-12, AC-13\
+**Version:** 0.2\
+**Date:** 2026-12-07\
+**Status:** Requirements baseline reflecting owner-approved decisions; unresolved policies remain explicitly open.
 
 ## 1. Purpose and scope
 
-Provide reliable user notifications for eligible marketplace events and reminders. Persist notification intent, track delivery outcomes, recover interrupted work, respect applicable preferences and minimize duplicate external sends without promising exactly-once Telegram delivery.
+Provide reliable user notifications for eligible marketplace events and reminders. Telegram is the primary channel. Support the approved alternative-contact fallback for dispute decision notifications under NTF-010. Persist notification intent, track delivery outcomes, recover interrupted work, respect applicable preferences and minimize duplicate external sends without promising exactly-once Telegram delivery.
 
 This specification owns notification categories, recipient and preference policy, observable delivery behavior and failure handling. The originating feature owns the business event and its eligibility. Architecture documents own event contracts, outbox processing, broker topology, persistence and worker design. Telegram channel publication synchronization belongs to FR-PUB, not this specification. Use [GLOSSARY.md](../GLOSSARY.md) for shared terminology.
 
@@ -19,10 +18,10 @@ This specification owns notification categories, recipient and preference policy
 - **Recipient:** receives authorized notifications and controls optional subscriptions where the applicable feature permits; notification receipt does not grant access to private marketplace resources.
 - **Marketplace Service:** determines business eligibility, the intended recipient and required notification intent using authoritative data.
 - **Notification Service / system worker:** processes authorized intent, manages delivery jobs, deduplication, retries and attempt history; cannot invent business events, confirmation statements or administrative decisions.
-- **Authorized administrator:** may inspect permitted operational delivery information under applicable administrative permissions. Manual replay or other recovery controls require an approved policy; administrative access is not unrestricted access to private message content.
+- **Authorized administrator:** may inspect permitted operational delivery information and perform manual dispute-decision fallback through the authorized Marketplace workflow in NTF-010. Manual replay and other recovery controls require applicable approval. Access to private information is purpose-limited.
 - **Telegram Gateway:** provides Russian-language user interaction and preference controls where approved; it does not own durable notification delivery state.
 
-Enforce FR-ID, NFR-03 and NFR-04. Derive recipients from authorized business data, not from arbitrary client-supplied Telegram chat identifiers.
+Enforce FR-ID, NFR-03 and NFR-04. Derive recipients and permitted contact destinations from authorized business data, not from arbitrary client-supplied Telegram chat identifiers, email addresses or phone numbers. Optional contact data remains private under FR-ID; authorization for service communication is distinct from consent for disclosure to other marketplace users.
 
 ## 3. Detailed requirements and invariants
 
@@ -36,16 +35,19 @@ Support the categories required by FR-NTF. The following matrix records establis
 | Matching saved-search alert | A qualifying eligible listing matches an opted-in saved search; recipient is its owner. | FR-SAV / SAV-003–006; repeat triggers and business deduplication: OQ-010–011. |
 | Incoming inquiry or reply | An accepted in-bot message; recipient is the recorded intended participant. | FR-INQ; notification previews and any delivery preferences: OQ-012, OQ-027. |
 | Rental confirmation reminder | A due reminder at 24 or 72 hours after first confirmation when the other participant's response remains outstanding. | FR-RNT / RNT-004; reminder behavior during disputes and downtime: OQ-015, OQ-036. |
-| Dispute-related notices | Relevant dispute events, potentially including opening, evidence requests and decisions. | FR-DSP / DSP-008; exact triggers and recipients: OQ-027. |
-| Review-related notices | Relevant review or review-moderation events. | FR-REV / REV-010 and FR-MOD; exact triggers and recipients: OQ-027. |
+| Rental dispute notices | Applicable opening, evidence-request and decision notices for recorded participants under FR-DSP. | DSP-008, DSP-014; preserve approved triggers; remaining exact event-to-recipient rules: OQ-027. Decision fallback: NTF-010. |
+| Ordinary public review dispute notices | Notify the review author and affected party about the dispute and its resolution, including the appeal outcome. | FR-DSP / DSP-008, DSP-011, DSP-014. Unresolved case and appeal transitions are tracked in OQ-043. Remaining evidence-request and appeal-submission notices are tracked in OQ-027. Decision fallback: NTF-010. |
+| Review-related notices | Relevant public review or review-moderation events. | FR-REV / REV-010 and FR-MOD; exact triggers and recipients: OQ-027. |
+| Safety and privacy report outcome | Notify the reporter of the outcome without unnecessary disclosure of another user's private information. Notify other affected users as appropriate under the applicable moderation and sanction policies. | FR-MOD / MOD-014; remaining recipient and content rules: OQ-027. Alternative-channel fallback is not approved for these notices. |
+| Administrative sanctions | Applicable notices under the approved identity/access and moderation policies. | FR-ID and FR-MOD. Remaining sanction lifecycle decisions are tracked in OQ-045. Exact notice triggers, recipients and content remain open under OQ-027. |
 
-Do not infer additional notices, such as promotional broadcasts, from this matrix. Opening a direct-contact link is not evidence that an inquiry message was sent. A user notification shall not be the authoritative record of a moderation decision, inquiry, rental confirmation, dispute or review.
+Preserve the required notices established above; unresolved category preferences must not silently cancel an approved notification obligation. Do not infer additional notices, such as promotional broadcasts or automatic notices to every reported user, from this matrix. Opening a direct-contact link is not evidence that an inquiry message was sent. A user notification shall not be the authoritative record of a moderation decision, inquiry, rental confirmation, dispute or review.
 
 ### NTF-002 — Preferences, eligibility and changes before delivery
 
 Respect applicable opt-ins, opt-outs, consent and recipient eligibility. A saved search with matching alerts disabled shall not generate new matching-alert intent; interactive search remains available according to FR-SAV. Do not assume all notification categories are optional or all are mandatory: the category-specific policy is OQ-027.
 
-Account for business-state and preference changes between intent creation and delivery. A queued intent does not constitute permanent authorization to disclose data. Apply the approved revalidation and cancellation policy to stale or no-longer-eligible work; exact rules and cross-service revalidation contracts remain OQ-010–011, OQ-027 and OQ-034. Do not promise cancellation of an external request already in flight or recall of an acknowledged message.
+Immediately before each applicable attempt, Notification Service shall use authenticated internal HTTP to revalidate current delivery eligibility and the permitted destination with Marketplace Service. Marketplace determines them using authoritative business state, applicable preferences and consent. For saved-search alerts, this includes the current opt-in and LST-005. A queued intent, denied revalidation or unavailable revalidation cannot authorize a send. Exact category, cancellation and contract details remain under OQ-010–011, OQ-027 and OQ-034. The check cannot make the external attempt atomic with Marketplace state or guarantee recall or cancellation after the request begins.
 
 Access through a notification link shall consult current authoritative authorization and listing eligibility. No historical message or callback may bypass those rules.
 
@@ -55,7 +57,9 @@ When a committed marketplace change requires a notification, persist the require
 
 The Marketplace Service owns the originating business intent and its outbox record; the Notification Service owns its accepted notification records, delivery jobs and attempt history in its own database. The accepted PostgreSQL Transactional Outbox + RabbitMQ architecture applies. Do not use Redis Pub/Sub alone for required durable delivery. A broker confirmation is evidence of a broker-level outcome, not of Telegram acceptance.
 
-Telegram delivery failure shall not undo a committed listing, inquiry, moderation decision, confirmation, dispute or review. Rental confirmation deadlines are independent of notification success or read status.
+When Marketplace requires delivery feedback, Notification Service records the outcome and required versioned delivery-outcome event in the same local transaction. Relay the event durably through RabbitMQ. Marketplace correlates and applies relevant evidence idempotently using stable delivery and attempt identities. Keep broker payloads limited to required correlation and outcome information. Exact outcome contracts, recovery and deduplication details remain OQ-034–035.
+
+Telegram delivery failure shall not undo a committed listing, inquiry, moderation decision, confirmation, dispute or review. Rental confirmation reminder and timeout deadlines are independent of notification success or read status. The approved ordinary review dispute appeal window instead runs from notification of the administrative decision under DSP-011; apply NTF-010 for notification evidence and unresolved delivery-dependent timing.
 
 ### NTF-004 — Internal idempotency and business deduplication
 
@@ -67,7 +71,7 @@ Internal deduplication cannot establish exactly-once external sending when an ex
 
 ### NTF-005 — Delivery lifecycle and acknowledged sends
 
-Record the notification identity, intended recipient, relevant business reference, delivery attempt and outcome, and timezone-aware timestamps. Record successful Telegram acknowledgement evidence, including the returned message identifier when applicable. Restrict access to delivery records and avoid unnecessarily duplicating private payloads.
+Record the notification identity, intended recipient, relevant business reference, delivery attempt and outcome, and timezone-aware timestamps. Record the attempted channel and successful Telegram acknowledgement evidence, including the returned message identifier when applicable. For authorized dispute-decision fallback, retain the available channel-specific delivery evidence and outcome under NTF-010. Restrict access to delivery records and avoid unnecessarily duplicating private payloads.
 
 A successful Telegram API response establishes API acceptance, not proof that the recipient has received or read the message. Once acceptance is durably recorded, do not resend that logical notification merely because read state is unknown. A RabbitMQ consumer acknowledgement, a successful HTTP request to an internal service, and Telegram API acceptance are distinct outcomes.
 
@@ -82,7 +86,7 @@ The following conceptual outcomes describe required observable distinctions, not
 | Unknown | Telegram acceptance cannot be established, including an interrupted attempt with uncertain external effects. |
 | Terminal failure / suppressed | Delivery has ended under an approved failure, expiry, cancellation or eligibility policy; preserve the appropriate outcome and reason. |
 
-Do not represent an unknown outcome as a definite failure, a successful send, or a user read receipt. Exact transitions, retry scheduling, and terminal states belong to OQ-028 and OQ-035.
+Do not represent an unknown outcome as a definite failure, a successful send, or a user read receipt. These Telegram outcome distinctions must be preserved; alternative channels require their own evidence interpretation under NTF-010, not fabricated Telegram acknowledgements. Exact transitions, retry scheduling, and terminal states belong to OQ-028 and OQ-035.
 
 ### NTF-006 — Bounded retries and recovery
 
@@ -100,7 +104,7 @@ An ambiguous attempt may be retried only under the approved bounded policy for u
 
 Render user-facing notifications in Russian. Include only the information needed for the recipient to understand the event and access the relevant authorized workflow. Do not unnecessarily disclose exact coordinates, private conversation text, dispute evidence, contact details, secrets or private bot feedback in notification previews, broker payloads or logs. Escape untrusted content for the chosen Telegram rendering mode and validate callback actions through authoritative authorization.
 
-Exact text, preview length, preference UI, and sensitive-category content rules are open under OQ-012, OQ-027 and OQ-031. Avoid wording that implies an unverified rental occurred or that Telegram acceptance proves the user read a message.
+For safety and privacy report notices, do not automatically disclose the reporter’s identity, contacts or evidence to the reported user. For dispute-decision fallback, restrict contact details and message content to the authorized communication purpose; do not disclose the alternative contact to other participants. Exact text, preview length, preference UI, and remaining sensitive-category content rules are open under OQ-012, OQ-027 and OQ-031. Avoid wording that implies an unverified rental occurred or that Telegram acceptance proves the user read a message.
 
 ### NTF-009 — Observability and accountability
 
@@ -108,14 +112,26 @@ Provide operational visibility into attempts, acknowledgements, recoverable and 
 
 Use correlation identifiers and sanitized error details. Retain sufficient delivery evidence for permitted recovery and diagnosis according to the eventual retention policy (OQ-031). Use standard Python `logging` only, as required by the main specification. Exact metric names, aggregation windows, thresholds, alerts and recovery procedures belong to OQ-038 and the engineering/operations documents. Do not invent performance targets or measured delivery rates.
 
+### NTF-010 — Dispute decision notification fallback
+
+Apply DSP-014 to dispute decision notifications, including applicable ordinary review dispute appeal outcomes. Telegram remains primary. After a failure that meets the applicable fallback policy, an administrator with explicit permission uses the Marketplace workflow to access the recipient's voluntarily supplied, communication-authorized email address or phone number and manually attempts the notification. If no authorized alternative contact is available, use Telegram exclusively. Phone and email remain optional registration data under FR-ID. The contact remains private and may be used only for the authorized communication purpose.
+
+The Marketplace workflow revalidates the selected contact and communication authorization before each manual attempt. Audit contact access, the acting administrator, the linked decision and recipient, and the attempted channel, UTC time, outcome and available permitted evidence. Preserve the decision for later authorized access even if all attempts fail. Notification failure does not invalidate the decision or reset business state. Manual fallback uses no automated email, SMS or voice-call integration in the MVP.
+
+Apply bounded retry and recovery rules. Preserve unknown Telegram outcomes separately from failure and API acceptance. Do not trigger an additional send solely because read state is unknown. The exact fallback trigger after retryable or ambiguous outcomes, priority when both alternative contacts exist, retry budgets and handling of alternative-channel failures remain under OQ-027–028. Exact interfaces and outcome schemas remain under OQ-034–035.
+
+DSP-011 owns the approved 14-day ordinary review appeal period from decision notification. Marketplace determines appeal eligibility using authorized delivery-outcome evidence and the evidence recorded for manual fallback. Decision creation, intent commit, broker acknowledgement, an unsuccessful send and the mere act of attempting manual contact do not establish notification. The evidence sufficient to establish notification, the precise deadline boundary and the policy when every authorized channel fails remain open under FR-DSP and OQ-027–028. Preserve unknown results and do not infer a read receipt.
+
+Fallback is approved for dispute decisions only. Do not extend it to safety-report outcomes, ordinary review moderation, sanctions, rental reminders, inquiries or saved-search alerts without explicit approval of the affected policy.
+
 ## 4. Main workflows
 
 ### 4.1. Normal notification
 
 1. The originating use case checks the feature's eligibility and commits the business change and required outbound intent together.
 2. The outbox relay publishes the event reliably; the Notification Service accepts it with durable deduplication and recoverable delivery work.
-3. Apply the approved current-eligibility and preference policy. Do not send unauthorized content.
-4. Attempt Telegram delivery and record the outcome. On successful acknowledgement, persist the message identity and acceptance evidence.
+3. Use the authenticated pre-attempt revalidation in NTF-002.
+4. Attempt authorized Telegram delivery and record the outcome. On successful acknowledgement, persist message identity and acceptance evidence. Return required outcomes to Marketplace under NTF-003.
 5. Complete internal processing according to the approved acknowledgement and recovery design. No subsequent resend is triggered by unknown read state.
 
 ### 4.2. Failure and recovery
@@ -129,15 +145,23 @@ Use correlation identifiers and sanitized error details. Retain sufficient deliv
 
 Marketplace owns the 24/72-hour reminder milestones and rechecks whether a response is outstanding. Notification Service delivers the resulting eligible intents but does not change rental deadlines or determine confirmation method. Details of missed milestones and disputes follow FR-RNT and OQ-015/OQ-036.
 
+### 4.4. Dispute decision delivery and fallback
+
+1. Persist the authorized decision and required notification intent atomically under FR-DSP and NTF-003.
+2. Process Telegram delivery under NTF-002 and NTF-005–007. Persist and return relevant outcomes to Marketplace under NTF-003.
+3. After a qualifying failure, an administrator with explicit permission uses the audited Marketplace workflow in NTF-010 to revalidate and access an authorized email address or phone number. Use Telegram exclusively if no such alternative is available.
+4. The administrator manually attempts communication and records the outcome and available evidence in Marketplace. Preserve the decision for later authorized access.
+5. Marketplace evaluates the evidence under DSP-011. A failed attempt or unknown outcome alone does not start the appeal period.
+
 ## 5. Technical boundaries
 
-Keep notification delivery policy and application use cases independent of aiogram, RabbitMQ, SQLAlchemy and concrete Telegram adapters. The gateway owns interaction state only. Marketplace and Notification Service retain separate logical databases, credentials, DALs and migration histories; no cross-service database access or shared ORM entities.
+Keep notification delivery policy and application use cases independent of aiogram, RabbitMQ, SQLAlchemy and concrete communication adapters. Marketplace Service owns authorized contact data, business notification obligations, the audited manual fallback workflow and appeal eligibility. Notification Service owns its automated Telegram delivery work, attempts and outcome evidence. The gateway owns interaction state only. Marketplace and Notification Service retain separate logical databases, credentials, DALs and migration histories; no cross-service database access or shared domain or ORM models. Version service contracts and convey only the destination and delivery evidence necessary for the authorized purpose.
 
 The accepted target is PostgreSQL Transactional Outbox + RabbitMQ with publisher confirms, reliable routing, durable consumer processing and recovery. Broker acknowledgement must not discard work before the necessary durable consumer state is committed. Outbox relay claim/retry protocol, unroutable messages, queue/exchange configuration, inbox/job design, locking and acknowledgement timing belong to ADR-002 and integration/data architecture (OQ-034–037). The requirement does not prescribe a worker library, queue count, polling interval, or final database schema. Kafka is outside the initial architecture.
 
 ## 6. Acceptance criteria
 
-These scenarios refine AC-04, AC-05 and AC-09. They are acceptance requirements, not executed test results. Policy-dependent expected values must be finalized before implementation of the affected behavior.
+These scenarios refine AC-04, AC-05, AC-09 and AC-11. AC-NTF-01 supports AC-02 through the owner's rejection notice, and AC-NTF-21 supports AC-12 through the report-outcome notice. AC-13 traceability is limited to applicable sanction notices under NTF-001. Their exact triggers, recipients and content remain gated by OQ-027 and OQ-045. These are acceptance requirements, not executed test results.
 
 | ID / traceability | Scenario | Expected behavior |
 |---|---|---|
@@ -155,27 +179,35 @@ These scenarios refine AC-04, AC-05 and AC-09. They are acceptance requirements,
 | AC-NTF-12 / NTF-002,008 | Recipient preference or listing eligibility changes while a notification is queued. | Approved OQ-027/OQ-011 behavior applies; stale links cannot expose unauthorized current content. |
 | AC-NTF-13 / NTF-002,008 | Forged recipient or callback identifier, or sensitive content in an event. | No unauthorized delivery or resource access; content and diagnostics are appropriately restricted. |
 | AC-NTF-14 / NTF-009 | Exercise acknowledgement, ambiguous retry and duplicate-event suppression. | Operational evidence distinguishes these outcomes and does not claim a precise count of all external duplicates. |
-| AC-NTF-15 / NTF-001,002 | Relevant dispute or review event occurs. | Apply the approved event-to-recipient and consent policy; no unauthorized disclosure or invented mandatory notice. |
+| AC-NTF-15 / NTF-001,002 | Relevant dispute or review event occurs. | Preserve approved notification obligations and apply the remaining approved event-to-recipient and consent policy; no unauthorized disclosure or invented mandatory notice. |
 | AC-NTF-16 / NTF-003,005,006 | Broker acknowledgement or consumer crash occurs before or after durable job acceptance. | No committed required work is silently lost; broker-level success is not recorded as Telegram acceptance. |
+| AC-NTF-17 / NTF-001,003,010 | Ordinary public review dispute opens, resolves, or an appeal outcome is committed. | Notify the review author and affected party of the dispute and resolution, including the appeal outcome. Required intent persists with the business change; delivery failures do not undo it. |
+| AC-NTF-18 / NTF-010 | Telegram dispute-decision delivery meets the applicable failure policy. Compare a recipient with an authorized alternative contact and one without. | An authorized administrator attempts manual fallback through the audited Marketplace workflow when a contact is available. Otherwise, Telegram remains exclusive. Record the attempt, outcome and available evidence, and preserve decision access. |
+| AC-NTF-19 / NTF-002,008,010 | Alternative contact is absent, no longer authorized, or authorized for communication without public disclosure consent. An actor without fallback permission requests access. | Deny access by that actor and use of absent or unauthorized contacts. Purpose-limited manual communication may use the authorized private contact without direct-disclosure consent. |
+| AC-NTF-20 / NTF-003,005–007,010 | A dispute decision is created, delivery fails, Telegram acknowledges without read evidence, the result is ambiguous, or an administrator records only a manual attempt. Replay a returned outcome event. | Preserve distinct evidence and outcomes, including durable and idempotent application of relevant outcome feedback in Marketplace. Unknown read state alone causes no resend. The appeal clock does not start from decision creation, broker acknowledgement, failed delivery or a manual attempt alone. Exact notification evidence and all-channel-failure handling remain gated. |
+| AC-NTF-21 / NTF-001,008,010 | A safety or privacy report is resolved, including a failed Telegram notice. | Notify the reporter of the permitted outcome; do not disclose reporter identity, contact details or evidence automatically to the reported user. Do not invalidate the decision or apply unapproved alternative-channel fallback. |
+| AC-NTF-22 / NTF-002 | A queued saved-search alert loses its opt-in, the listing loses LST-005 eligibility, or pre-attempt revalidation is unavailable. | Suppress work known to be stale. Denied or unavailable revalidation permits no send. Apply the approved recovery policy to unavailable revalidation. |
 
 ## 7. Unresolved decisions and implementation gates
 
 Refer to [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) for the authoritative register.
 
-- **OQ-027:** exact category/event-to-recipient matrix, mandatory vs optional notices, preference defaults, changed consent/eligibility, suppression and message content. Manual resend controls and recipient-unreachable preference handling are proposed clarifications, not approved policies.
+- **OQ-027:** remaining category/event-to-recipient rules, mandatory versus optional notices, preference defaults, consent/eligibility changes, suppression and message content. Preserve approved recipient obligations and stale-alert suppression. Manual resend controls, recipient-unreachable preference handling, and delivery of report outcomes and dispute decisions to suspended users remain open. Coordinate suspension-specific read-only access with FR-ID and OQ-045.
 - **OQ-028:** failure classification, retry budgets, backoff, expiry, ambiguous-send retry decisions, escalation and authorized manual recovery. No numerical retry values are approved.
+- **FR-DSP / OQ-027–028:** dispute-decision fallback trigger after retries or unknown outcomes, channel priority, alternative-channel failure handling, evidence sufficient to establish notification, and appeal timing when all authorized channels fail. The approved fallback is manual and Telegram-first. The 14-day notification-based appeal period remains in force. Any extension of fallback to safety-report outcomes or other notices requires an explicit owner decision.
 - **OQ-010–012, OQ-015:** feature-specific repeat alerts, cancellation, inquiry previews and reminder behavior during disputes or missed milestones.
 - **OQ-030–032:** abuse controls, retention/deletion, quantitative targets.
 - **OQ-034–038:** integration contracts, outbox/broker protocol, durable scheduling, data design, metrics and operational handling. Broker selection and the accepted duplicate-risk policy are not reopened.
+- **OQ-046:** FR-MOD owns report transitions that may produce outcome notices. Recipient, content and delivery decisions remain under OQ-027.
 
 Resolve only the decisions required by the approved implementation task; do not implement unapproved defaults to satisfy tests. The accepted reliability and privacy invariants can be designed and tested independently of unresolved numerical policies.
 
 ## 8. Out of scope and related documents
 
-Marketing campaigns, bulk broadcasts, external email/SMS channels, read receipts, guarantees of exactly-once external sending and notification-based proof of rental completion are outside this specification. Telegram channel publication editing, status comments and pinning belong to FR-PUB.
+Marketing campaigns, bulk broadcasts, general-purpose alternative-channel notifications, read receipts, guarantees of exactly-once external sending and notification-based proof of rental completion are outside this specification. Optional contact-based fallback for dispute decision notifications is in scope under NTF-010; automated email/SMS or voice-call infrastructure is not implicitly approved. Phone verification and phone-based authentication or account recovery are not introduced by this feature. Telegram channel publication editing, status comments and pinning belong to FR-PUB.
 
-- [Main Technical Specification](../REQUIREMENTS.md) — FR-NTF, NFR-01–06, NFR-08, AC-04, AC-05, AC-09.
+- [Main Technical Specification](../REQUIREMENTS.md) — FR-NTF, NFR-01–06, NFR-08, AC-02, AC-04, AC-05, AC-09, AC-11, AC-12, AC-13.
 - [Identity and Access](identity-and-access.md), [Moderation](moderation.md), [Saved Searches](saved-searches.md), [Inquiries](inquiries.md), [Rental Confirmation](rental-confirmation.md), [Disputes](disputes.md), [Reviews](reviews.md).
-- [Documentation Policy](../../engineering/DOCUMENTATION_POLICY.md).
+- [Telegram publications](telegram-publications.md), [Glossary](../GLOSSARY.md), [Open Questions](../OPEN_QUESTIONS.md).
 
-Planned feature reference: `telegram-publications.md`. Planned technical references: `docs/architecture/SYSTEM_ARCHITECTURE.md`, `DATA_ARCHITECTURE.md`, `INTEGRATION_CONTRACTS.md`, `decisions/ADR-002-outbox-and-rabbitmq.md` (under `docs/architecture/`), `docs/engineering/LOGGING_STANDARDS.md`, `SECURITY_STANDARDS.md`, `TESTING_STRATEGY.md` (under `docs/engineering/`), and `docs/operations/RECOVERY.md`. Planned paths do not assert that those files already exist.
+Applicable technical references: `docs/architecture/SYSTEM_ARCHITECTURE.md`, `DATA_ARCHITECTURE.md`, `INTEGRATION_CONTRACTS.md`, `decisions/ADR-002-outbox-and-rabbitmq.md` (under `docs/architecture/`), `docs/engineering/LOGGING_STANDARDS.md`, `SECURITY_STANDARDS.md`, `TESTING_STRATEGY.md` (under `docs/engineering/`), and `docs/operations/RECOVERY.md`. Consult the applicable approved technical documents; this specification does not assert their current repository availability or implementation.

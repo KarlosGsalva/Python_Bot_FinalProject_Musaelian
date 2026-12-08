@@ -1,12 +1,11 @@
 # Feature Specification — Listing Search
 
-**Project:** `Python_Bot_FinalProject_Musaelian`  
-**Intended path:** `docs/product/specifications/listing-search.md`  
-**Parent requirement:** FR-SRC  
-**Related requirements:** FR-ID, FR-LST, FR-MOD, FR-GEO, FR-SAV, FR-INQ, FR-PUB; NFR-01, NFR-03–06, NFR-08; AC-03  
-**Version:** 0.1  
-**Date:** 2026-11-27  
-**Status:** Draft for owner approval; accepted requirements are distinguished from unresolved policies.
+**Project:** `Python_Bot_FinalProject_Musaelian`\
+**Parent requirement:** FR-SRC\
+**Related requirements:** FR-ID, FR-LST, FR-MOD, FR-GEO, FR-SAV, FR-INQ, FR-PUB; NFR-01, NFR-03–06, NFR-08; AC-03\
+**Version:** 0.2\
+**Date:** 2026-12-07\
+**Status:** Requirements baseline reflecting owner-approved decisions; unresolved policies remain explicitly open.
 
 ## 1. Purpose and scope
 
@@ -26,9 +25,9 @@ Apply the common authorization rules in [identity-and-access.md](identity-and-ac
 
 ### SRC-001 — Public listing eligibility
 
-Every public search result and public listing detail shall satisfy LST-005 in [listings.md](listings.md): the listing is active and its current public content has valid approval. Drafts, pending or rejected content, inactive listings and listings with invalidated approval shall not appear in public discovery.
+Every public search result and public listing detail shall satisfy the canonical LST-005 rule in [listings.md](listings.md): the listing exists, is active, has valid approval of its current public content and is not subject to an administrative restriction preventing public access or new inquiries. All conditions must hold. Drafts, pending or rejected content, inactive listings, listings with invalidated approval and listings subject to such a restriction shall not appear in public discovery.
 
-Material edits, unpublishing, republication and permanent deletion affect eligibility according to FR-LST and FR-MOD. A deleted listing cannot appear in results or through historical links. Public search shall not serve an older approved content version as a fallback after an edit requiring renewed moderation. Revalidate public eligibility when handling a detail request or a stale Telegram entry point. FR-INQ owns authorization of new inquiries.
+Material edits, unpublishing, republication, applicable administrative restrictions and permanent deletion affect eligibility according to FR-LST and FR-MOD. Authorized temporary protective measures that restrict public access must be reflected in current eligibility; submitting a report alone does not impose a restriction. The effects of account-level sanctions on existing listings remain open under FR-ID; do not infer automatic unpublishing from account suspension. A deleted listing cannot appear in results or through historical links. Public search shall not serve an older approved content version as a fallback after an edit requiring renewed moderation. Revalidate public eligibility when handling a detail request or a stale Telegram entry point. FR-INQ owns authorization of new inquiries.
 
 ### SRC-002 — Combined search criteria
 
@@ -62,9 +61,9 @@ The precise private location shall not be exposed to search users. A public resu
 
 ### SRC-005 — Price filtering
 
-Interpret each price bound as an amount per one rental-period unit in the applicable currency under LST-003. Support a lower bound alone, an upper bound alone and both bounds together. Validate provided bounds using exact decimal representation and reject an invalid range in which the minimum exceeds the maximum.
+Interpret each price bound as an amount per one rental-period unit in the applicable currency under LST-003. Support a lower bound alone, an upper bound alone and both bounds together. Validate supplied bounds as finite, non-negative exact decimal amounts; reject negative or non-finite values and a range in which the minimum exceeds the maximum. Zero is a valid explicit bound, not an omitted value.
 
-Supported currencies and rental-period units, decimal precision, rounding, monetary bounds, boundary comparisons, and cross-period filtering and sorting remain open under OQ-004. Use exact decimal values. Do not compare prices in incompatible currencies or rental-period units directly. Do not convert between rental-period units or compare rental totals.
+Apply the approved monetary policy in LST-003: free rentals have a price of zero and no business-defined maximum listing price is imposed. Include free listings when they satisfy the requested criteria and LST-005; do not exclude them because the price is zero. A user-selected maximum price filter is not a business-defined maximum listing price. Use Decimal in application code and NUMERIC in PostgreSQL for exact monetary representation. Technical representation limits, supported currencies and rental-period units, precision, rounding, exact boundary comparisons, and mixed-currency or mixed-period filtering, presentation and ordering remain open under OQ-004. Do not compare prices in incompatible currencies or rental-period units directly, including zero prices. Do not automatically convert currencies or rental-period units or compare rental totals.
 
 Missing price bounds are not equivalent to zero. Invalid or incompatible criteria shall not be silently coerced, ignored or replaced with another range.
 
@@ -78,7 +77,7 @@ Matching is distinct from result ordering, pagination, alert opt-in, deduplicati
 
 Return only eligible matching listings. Results shall provide enough permitted public information to identify the offer and open its current public details. Apply the contact-disclosure rules of FR-INQ and the location-disclosure rules of FR-GEO. Do not expose moderation notes, private owner data, private coordinates or internal security identifiers as public content.
 
-The exact result presentation and supported ordering choices are not prescribed by this specification draft. The public details operation shall verify current eligibility independently of any earlier search response.
+The exact result presentation and supported ordering choices remain open under OQ-009 and, for mixed monetary units, OQ-004. The public details operation shall verify current eligibility independently of any earlier search response.
 
 ### SRC-008 — Ordering and pagination
 
@@ -88,7 +87,7 @@ Default ordering, permitted sorting options, relevance behavior, page size, pagi
 
 ### SRC-009 — Empty results and failures
 
-A successful search with no eligible matches shall display an explicit no-results response in Russian. It shall not present unapproved, inactive or nonmatching listings as replacements for the empty result.
+A successful search with no eligible matches shall display an explicit no-results response in Russian. It shall not present listings that fail LST-005 or any selected criterion as replacements for the empty result.
 
 Invalid criteria, authorization failures and temporary infrastructure failures shall be distinguishable from a successful empty result. Provide meaningful, sanitized user-facing feedback and allow correction or retry where appropriate. Do not disclose internal exceptions or return stale ineligible results as a fallback. Exact interface strings and interaction controls are not prescribed here.
 
@@ -140,7 +139,7 @@ These scenarios refine AC-03 in the main specification. Policy-dependent cases r
 
 | ID / traceability | Scenario | Expected behavior |
 |---|---|---|
-| AC-SRC-01 / SRC-001 | Search encounters approved active, inactive, draft, rejected and pending listings with otherwise matching data | Only eligible approved active listings are returned. |
+| AC-SRC-01 / SRC-001 | Search encounters approved active, inactive, draft, rejected, pending, administratively restricted and permanently deleted listings with otherwise matching historical or current data | Only existing listings satisfying every LST-005 condition are returned. |
 | AC-SRC-02 / SRC-002–005 | Combined keyword, city, radius and price criteria are supplied | Only listings satisfying every applicable criterion and public eligibility are returned. |
 | AC-SRC-03 / SRC-003 | A qualifying keyword occurs in a title or description | Match under the same approved keyword policy; verify nonmatches and multiple-token cases against OQ-009 decisions. |
 | AC-SRC-04 / SRC-004 | City-only query finds a matching listing without usable coordinates | Listing may match if it satisfies the approved city criteria and other filters. |
@@ -150,10 +149,13 @@ These scenarios refine AC-03 in the main specification. Policy-dependent cases r
 | AC-SRC-08 / SRC-005, SRC-009 | Minimum exceeds maximum or another criterion is invalid | Return meaningful validation feedback; do not silently broaden the query. |
 | AC-SRC-09 / SRC-006 | Interactive and saved-search matching evaluate the same criteria and listing state | Match decisions agree; notification eligibility remains governed separately by FR-SAV. |
 | AC-SRC-10 / SRC-008 | User navigates multiple pages in an unchanged data set | Ordering is deterministic; results are not unintentionally repeated or omitted across pages. |
-| AC-SRC-11 / SRC-001, SRC-007 | A listing is materially edited, unpublished or permanently deleted after a result was displayed | Subsequent public search and detail requests enforce current eligibility; stale links cannot bypass it. |
+| AC-SRC-11 / SRC-001, SRC-007 | A listing is materially edited, unpublished, subject to an applicable administrative restriction or permanently deleted after a result was displayed | Subsequent public search and detail requests enforce current eligibility; stale links cannot bypass it. |
 | AC-SRC-12 / SRC-009 | Valid search has no matches, or search infrastructure fails | Empty results and execution failures receive distinct meaningful responses. |
 | AC-SRC-13 / SRC-004, SRC-007 | Results contain listings with private location and restricted contact information | Only permitted public fields are returned; sensitive values are not exposed. |
 | AC-SRC-14 / SRC-002, SRC-008–009 | Malformed navigation or malicious search text is supplied | Safely validate or interpret input under approved policy; no unauthorized data disclosure or query manipulation occurs. |
+| AC-SRC-15 / SRC-005, SRC-006 | Eligible free and positive-price listings are evaluated against compatible criteria that match their prices | Free listings participate normally in interactive and saved-search matching; no business-defined maximum listing price is applied. Missing bounds remain distinct from explicit zero bounds. Exact boundary cases follow OQ-004. |
+| AC-SRC-16 / SRC-005, SRC-009 | A supplied price bound is zero, negative, non-finite, or the minimum exceeds the maximum | Zero is accepted as a supplied bound under the applicable currency and period policy; reject negative or non-finite bounds and reversed ranges without silently dropping criteria. |
+| AC-SRC-17 / SRC-001, SRC-006, SRC-007 | An authorized protective restriction blocks public access to an otherwise eligible matching listing; compare with report submission alone | Restricted listing is excluded from discovery, public details and saved-search matching. A report alone does not change eligibility. Independent account-level sanctions follow FR-ID. |
 
 Use core/domain and application tests for matching and orchestration, and real PostgreSQL/PostGIS integration tests for production query semantics, public eligibility and pagination. Verify relevant access and Telegram navigation contracts when those adapters exist. The engineering testing strategy owns test levels, coverage and execution requirements.
 
@@ -161,11 +163,12 @@ Use core/domain and application tests for matching and orchestration, and real P
 
 Consult [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) before implementing policy-dependent behavior:
 
-- **OQ-004:** money policy, comparability and applicable price-boundary semantics; coordinate with FR-LST.
+- **OQ-004:** supported currencies and rental-period units, numeric precision, rounding, technical representation limits, comparability, mixed-unit presentation/ordering and exact price-boundary semantics; coordinate with LST-003. Free rentals and the absence of a business-defined maximum listing price are approved and must not be reopened.
 - **OQ-006–008:** geographic coverage, location representation, combined city/radius semantics, permissible distance disclosure, and radius bounds and boundaries; FR-GEO owns the geographic policy.
 - **OQ-009:** keyword semantics, unfiltered searches, default and optional ordering, deterministic tie-breaking, pagination limits and navigation behavior under concurrent changes. Also clarify whether public search should exclude a user's own listings by default; no such exclusion has been approved.
 - **OQ-010–011:** saved-search alerts, repeat matching, subscription rules and queued alerts; FR-SAV owns these policies.
-- **OQ-012, OQ-030–031:** contact disclosure, abuse controls and retention/privacy rules.
+- **OQ-002, OQ-012, OQ-030–031:** administrative permission scope, contact disclosure, abuse controls and retention/privacy rules.
+- **OQ-045:** unresolved effects of account-level sanctions on existing listings under FR-ID and FR-LST. Search applies current LST-005 eligibility.
 - **OQ-032, OQ-034, OQ-037:** measurable targets, integration contracts, persistence design and indexes.
 
 The detailed examples of policies requiring clarification above refine the existing questions; they are not newly approved requirements. Do not hard-code defaults or treat a library's default behavior as a business decision. Independent implementation may proceed when its approved scope does not rely on an unresolved answer.
@@ -176,6 +179,6 @@ Recommendation engines, personalized ranking, external geocoding, independent pu
 
 ## 10. Related documents
 
-Existing references: [REQUIREMENTS.md](../REQUIREMENTS.md), [GLOSSARY.md](../GLOSSARY.md), [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md), [identity-and-access.md](identity-and-access.md), [listings.md](listings.md), [moderation.md](moderation.md), and [DOCUMENTATION_POLICY.md](../../engineering/DOCUMENTATION_POLICY.md).
+Existing references: [REQUIREMENTS.md](../REQUIREMENTS.md), [GLOSSARY.md](../GLOSSARY.md), [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md), [identity-and-access.md](identity-and-access.md), [listings.md](listings.md), and [moderation.md](moderation.md).
 
-Related features: [Geolocation](geolocation.md), [Saved searches](saved-searches.md), [Inquiries](inquiries.md), [Notifications](notifications.md), [Telegram publications](telegram-publications.md). Applicable architecture and engineering write-ups remain pending.
+Related features: [Geolocation](geolocation.md), [Saved searches](saved-searches.md), [Inquiries](inquiries.md), [Notifications](notifications.md), [Telegram publications](telegram-publications.md). Applicable architecture and engineering documents govern implementation design and verification; this specification does not assert implemented or tested functionality.

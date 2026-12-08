@@ -1,12 +1,11 @@
 # Feature Specification — Geolocation
 
-**Project:** `Python_Bot_FinalProject_Musaelian`  
-**Intended path:** `docs/product/specifications/geolocation.md`  
-**Parent requirement:** FR-GEO  
-**Related requirements:** FR-ID, FR-LST, FR-MOD, FR-SRC, FR-SAV, FR-PUB; NFR-01, NFR-03–05, NFR-08; AC-03  
-**Version:** 0.1  
-**Date:** 2026-11-27  
-**Status:** Draft for owner approval; accepted requirements are distinguished from unresolved policies.
+**Project:** `Python_Bot_FinalProject_Musaelian`\
+**Parent requirement:** FR-GEO\
+**Related requirements:** FR-ID, FR-LST, FR-MOD, FR-SRC, FR-SAV, FR-PUB; NFR-01, NFR-03–05, NFR-08; AC-03, AC-04, AC-08, AC-12\
+**Version:** 0.2\
+**Date:** 2026-12-07\
+**Status:** Requirements baseline reflecting owner-approved decisions; unresolved policies remain explicitly open.
 
 ## 1. Purpose and scope
 
@@ -67,7 +66,9 @@ Match city criteria using the approved city catalog and location semantics. A li
 
 Do not use a radius around the city center as a silent substitute for city membership. The exact interpretation of city boundaries, catalog aliases, related localities and simultaneous city/radius criteria remains open under OQ-006–007.
 
-Geographic matching does not override LST-005 or SRC-001: only approved, active listings with valid current approval may appear in public discovery. An owner's management view is a separate use case.
+Geographic matching does not override LST-005 or SRC-001. Public discovery requires that the listing exists, is active, has valid approval of its current public content and is not subject to an administrative restriction preventing public access or new inquiries. These conditions apply to city-only and radius-based discovery alike. An owner's management view is a separate use case.
+
+Authorized protective visibility restrictions under MOD-013 shall take effect in authoritative eligibility immediately, independently of Telegram synchronization. Submitting a safety or privacy report alone does not impose a restriction. The effects of account-level sanctions on existing listings remain open under FR-ID.
 
 ### GEO-006 — Radius-based matching
 
@@ -89,15 +90,17 @@ Protect precise private coordinates and private home addresses. Public listing d
 
 Public output shall not leak precise private coordinates through payload fields, links, maps, error messages or derived values. Whether a computed distance, rounded position or approximate locality may be exposed, and at which precision, remains open under OQ-007. Evaluate repeated queries and distance-based inference when defining the disclosure policy.
 
-Voluntary collection of a coordinate for one purpose does not by itself authorize using it for a different purpose. Enforce applicable consent, purpose restrictions and authorization in the application layer. Do not log precise private coordinates or sensitive location payloads. Retention, deletion and access rules remain subject to OQ-001, OQ-002, OQ-031 and the applicable security standards.
+Voluntary collection of a coordinate for one purpose does not by itself authorize using it for a different purpose. Enforce applicable consent, purpose restrictions and authorization in the application layer. Do not log precise private coordinates or sensitive location payloads.
+
+Unauthorized disclosure of personal location data may be reported under the safety and privacy reporting policy in FR-MOD. Access to relevant private geographic evidence for such a case requires explicit authorization, purpose limitation and attributable audit information under MOD-014. Do not expose reporter identity, private evidence or restricted location information in public status messages. Retention, deletion and access rules remain subject to OQ-001, OQ-002, OQ-020, OQ-031 and the applicable security standards.
 
 ### GEO-008 — Location changes and dependent workflows
 
-Only an authorized owner may update their listing location. Validate the replacement data before persisting it and apply FR-LST and FR-MOD to material changes to owner-controlled public location content. A material edit invalidates the applicable approval and removes the listing from public discovery until the changed content is approved and active.
+Only an authorized owner may update their listing location. Validate the replacement data before persisting it and apply FR-LST and FR-MOD to material changes to owner-controlled public location content. A successful material edit invalidates the applicable approval and removes public eligibility atomically at commit under LST-006, including public details and new inquiries. Renewed approval alone is insufficient to restore eligibility: all LST-005 conditions must hold. Do not expose an older approved location or listing revision as a public fallback.
 
 Whether a change solely to a private coordinate used in public matching requires renewed moderation, and how normalized or equivalent locations are recognized, must be clarified under OQ-005 and OQ-007. Do not infer that a field is non-material solely because the exact coordinate is not public.
 
-Search and publication links shall revalidate the authoritative listing state when used. Saved-search matching shall use the same approved geographic policy as interactive discovery under SRC-006. Repeat alerts after an edit, approval or republication belong to FR-SAV, not to geographic matching.
+Search, publication and saved-search alert links shall revalidate authoritative listing eligibility and applicable disclosure permissions when used. Saved-search matching shall use the same approved geographic policy as interactive discovery under SRC-006. Before delivery of a queued matching alert, revalidate eligibility under SAV-008 and NTF-002, including current subscription, consent and LST-005. Do not send alerts known to be ineligible or expose restricted geographic information. Repeat-alert eligibility and detailed handling of changed criteria remain owned by FR-SAV and FR-NTF, not by geographic matching.
 
 ### GEO-009 — Consistency and failure behavior
 
@@ -137,7 +140,7 @@ Persist and reuse validated geographic criteria only under FR-SAV and the applic
 
 ## 5. Geographic matching decision examples
 
-The examples below describe geographic matching only; every public result must also satisfy all other requested criteria and public eligibility. They do not establish unapproved distance limits or exact boundary behavior.
+The examples below describe geographic matching only; every public result must also satisfy all other requested criteria and all LST-005 conditions. They do not establish unapproved distance limits or exact boundary behavior.
 
 | Listing location | Requested geographic criterion | Geographic outcome |
 |---|---|---|
@@ -173,13 +176,15 @@ These scenarios refine AC-03 and related system criteria. Cases dependent on unr
 | AC-GEO-07 / GEO-006 | Radius search includes listings without suitable coordinates. | Such listings do not match. |
 | AC-GEO-08 / GEO-006 | Eligible listings are clearly inside and outside the valid radius. | Inside candidates may match; outside candidates do not. |
 | AC-GEO-09 / GEO-006 | Radius is at an approved limit or distance lies exactly on the boundary. | Behavior follows OQ-008 decisions; test both sides of the boundary. |
-| AC-GEO-10 / GEO-005–006 | Inactive, rejected or pending listing otherwise matches geographic criteria. | Listing does not appear in public results. |
+| AC-GEO-10 / GEO-005–006 | Inactive, rejected, pending, approval-invalidated, permanently deleted or administratively restricted listing otherwise matches city or radius criteria. | No public result or eligible matching alert; geographic matching cannot override LST-005. |
 | AC-GEO-11 / GEO-007 | Public details, search, publication or alert contain location information. | Precise private coordinates and private addresses are not disclosed. |
 | AC-GEO-12 / GEO-008 | Non-owner attempts to change a listing location. | Authorization rejects the change without mutation. |
-| AC-GEO-13 / GEO-008 | Owner makes a valid material edit to public listing location. | Renewed moderation is required and public discovery is suspended. |
+| AC-GEO-13 / GEO-008 | Owner makes a valid material edit to public listing location. | Renewed moderation is required; public eligibility is lost at commit. No old-version fallback; restoration requires all LST-005 conditions. |
 | AC-GEO-14 / GEO-008 | Interactive and saved search evaluate identical geographic criteria and listing state. | Geographic match decisions agree. |
 | AC-GEO-15 / GEO-009 | Geographic catalog or spatial query fails. | Failure is distinguished from no results; requested filters are not silently dropped. |
 | AC-GEO-16 / GEO-002, GEO-006 | Listing lacks coordinates but its city has a center. | No implicit substitution of the center for the listing position. |
+| AC-GEO-17 / GEO-005, GEO-007 | A report concerning disclosure of private location data is submitted for an otherwise eligible listing; an authorized moderator later applies a protective visibility restriction. | Report submission alone does not change eligibility. The authorized restriction immediately blocks public discovery; case information remains confidential. |
+| AC-GEO-18 / GEO-007–008 | A geographic matching alert is queued and the listing becomes ineligible, the subscription is disabled or applicable consent no longer permits delivery. | Do not initiate delivery of known-ineligible work; historical links revalidate current authorization and eligibility. No precise private location is disclosed. |
 
 Use focused domain/application tests and, when the spatial DAL is implemented, integration tests against actual PostgreSQL/PostGIS to verify approved distance, coordinate and privacy semantics. Include boundary cases, combined filters, authorization and failure handling. The testing strategy owns test-level requirements and coverage evidence.
 
@@ -192,10 +197,12 @@ Consult [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md); this section identifies depen
 - **OQ-008:** radius defaults, bounds, increments, input units and exact distance-boundary semantics.
 - **OQ-001–003, OQ-005:** consent, permissions, required listing fields and applicable moderation transitions.
 - **OQ-009–011:** search limits and saved-search behavior, including repeat alerts and subscription policy.
-- **OQ-030–031:** abuse controls, geographic inference risks, retention and deletion/anonymization rules.
+- **OQ-020, OQ-030–031:** geographic evidence access and retention, abuse controls, geographic inference risks, and deletion/anonymization rules.
+- **OQ-045:** account-level sanction effects on existing listings under FR-ID and FR-LST, including geographic discovery.
+- **OQ-046:** report handling under MOD-011–014 for unauthorized disclosure of private geographic information. Geographic evidence access remains governed by GEO-007 and MOD-014.
 - **OQ-037:** spatial persistence, constraints, indexes and migrations; technical architecture owns these decisions.
 
-The additional clarifications in this draft refine existing questions; they are not approved product rules. Independent implementation work may proceed only where it does not depend on unresolved policy.
+The open questions above do not establish implementation defaults or reopen approved geographic policies. Independent implementation work may proceed where it does not depend on unresolved policy.
 
 ## 9. Out of scope
 
@@ -211,4 +218,4 @@ External geocoding and reverse-geocoding providers, street-address lookup, road 
 - [Moderation](moderation.md) — approval lifecycle.
 - [Listing Search](listing-search.md) — combined search and matching behavior.
 
-Related features: [Saved searches](saved-searches.md), [Notifications](notifications.md), [Telegram publications](telegram-publications.md). Applicable architecture and engineering write-ups remain pending.
+Related features: [Saved searches](saved-searches.md), [Notifications](notifications.md), [Telegram publications](telegram-publications.md). Spatial persistence and query design belong to the applicable architecture and engineering documents.
