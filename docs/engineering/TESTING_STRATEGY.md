@@ -1,6 +1,6 @@
 # Testing Strategy
 
-**Status:** Owner-approved per-service core line coverage and branch coverage reporting are recorded in Section 4. Existing core-first TDD and isolation requirements remain mandatory. Unresolved tooling and unrelated proposals retain their current approval status.
+**Status:** Owner-approved per-service core line coverage and branch coverage reporting are recorded in Section 4. Existing core-first TDD and isolation requirements remain mandatory. Future component tooling decisions remain under [OQ-040](../product/OPEN_QUESTIONS.md). Unrelated proposals retain their current approval status.
 
 ## 1. Purpose and scope
 
@@ -39,7 +39,7 @@ Use controlled UTC time for deadline tests (before, at and after each approved b
 
 Require at least **90% measured line coverage for each relevant service's domain/application core** under AC-10. Measure and report each service core separately, including the measured code scope, tool configuration and actual line coverage. Unrelated adapter coverage or another service's result cannot compensate for a core below 90%. Keep difficult core behavior in the measured scope. Report branch coverage as an additional diagnostic when configured. Branch coverage has no mandatory numerical threshold. Assess scenario completeness and meaningful assertions alongside coverage.
 
-Run relevant configured Ruff, type-checking and pytest checks for affected code. The type checker, coverage instrumentation, exact tool configuration and dependencies remain under [OQ-040](../product/OPEN_QUESTIONS.md). Introduce instrumentation in a bounded tooling task. Report only checks and coverage measurements actually performed. Verify content, references and consistency for documentation-only tasks.
+Run the approved Ruff, ty and pytest checks for affected code and use pytest-cov for coverage. Introduce executable coverage configuration in a bounded tooling task once the relevant service package layout exists. Report only checks and coverage measurements actually performed. Verify content, references and consistency for documentation-only tasks. [Initial Marketplace core tooling](CODE_STANDARDS.md#initial-marketplace-core-tooling)
 
 ## 5. Isolation, reproducibility and external verification
 
