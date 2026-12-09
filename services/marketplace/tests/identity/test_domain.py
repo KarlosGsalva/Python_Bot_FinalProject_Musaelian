@@ -1,0 +1,336 @@
+from dataclasses import FrozenInstanceError, replace
+from datetime import UTC, datetime, timedelta, timezone
+from typing import cast
+from uuid import UUID
+
+import pytest
+
+from marketplace.identity.domain import (
+    ActorMismatchError,
+    DuplicateRegistrationError,
+    IdentityValidationError,
+    PrivacyNoticeAcknowledgment,
+    RegisteredUser,
+    RegistrationState,
+    RequiredLegalRecordsError,
+    RequiredLegalVersions,
+    TelegramUserId,
+    TermsOfServiceAcceptance,
+    TrustedTelegramIdentity,
+    UserId,
+    register_user,
+    registration_state,
+)
+
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
+ACTOR = TrustedTelegramIdentity(TelegramUserId(12345), "@First_Name")
+USER_ID = UserId(UUID(int=1))
+REQUIRED = RequiredLegalVersions("terms-v2", "privacy-v3")
+TERMS = TermsOfServiceAcceptance("terms-v2", NOW)
+PRIVACY = PrivacyNoticeAcknowledgment("privacy-v3", NOW)
+
+
+def register(
+    *,
+    actor: TrustedTelegramIdentity = ACTOR,
+    user_id: UserId = USER_ID,
+    display_name: str = "Example Name",
+    terms: TermsOfServiceAcceptance | None = TERMS,
+    privacy: PrivacyNoticeAcknowledgment | None = PRIVACY,
+    existing_user: RegisteredUser | None = None,
+    claimed_id: int | None = None,
+) -> RegisteredUser:
+    return register_user(
+        actor=actor,
+        user_id=user_id,
+        display_name=display_name,
+        terms_acceptance=terms,
+        privacy_notice_acknowledgment=privacy,
+        required_versions=REQUIRED,
+        existing_user=existing_user,
+        claimed_telegram_user_id=claimed_id,
+    )
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.0, "1", None])
+def test_telegram_user_id_requires_a_positive_integer(value: object) -> None:
+    assert TelegramUserId(1).value == 1
+    with pytest.raises(IdentityValidationError):
+        TelegramUserId(cast(int, value))
+
+
+@pytest.mark.parametrize(
+    ("supplied", "expected"),
+    [
+        (None, None),
+        ("  ", None),
+        (" @Example_Name7 ", "Example_Name7"),
+        ("same", "same"),
+    ],
+)
+def test_telegram_username_is_optional_and_normalized(
+    supplied: str | None, expected: str | None
+) -> None:
+    assert TrustedTelegramIdentity(
+        ACTOR.telegram_user_id, supplied
+    ).telegram_username == (expected)
+
+
+@pytest.mark.parametrize("username", ["@", "@@example", "na me", "name!", "имя", 42])
+def test_telegram_username_rejects_malformed_metadata(username: object) -> None:
+    with pytest.raises(IdentityValidationError):
+        TrustedTelegramIdentity(ACTOR.telegram_user_id, cast(str, username))
+
+
+def test_username_changes_the_snapshot_and_preserves_actor_binding() -> None:
+    renamed_actor = TrustedTelegramIdentity(TelegramUserId(12345), "Another_Name")
+
+    assert renamed_actor != ACTOR
+    assert renamed_actor.telegram_user_id == ACTOR.telegram_user_id
+    renamed_actor.assert_actor_id(ACTOR.telegram_user_id.value)
+
+
+def test_typed_ids_validate_their_inputs() -> None:
+    with pytest.raises(IdentityValidationError):
+        TrustedTelegramIdentity(cast(TelegramUserId, 12345))
+    with pytest.raises(IdentityValidationError):
+        UserId(cast(UUID, "12345"))
+
+
+def test_registered_user_requires_validated_identity_types() -> None:
+    user = register()
+    with pytest.raises(IdentityValidationError):
+        replace(user, user_id=cast(UserId, UUID(int=1)))
+    with pytest.raises(IdentityValidationError):
+        replace(user, telegram_identity=cast(TrustedTelegramIdentity, "First_Name"))
+
+
+@pytest.mark.parametrize(
+    ("terms", "privacy"),
+    [(PRIVACY, PRIVACY), (TERMS, TERMS), ("terms-v2", PRIVACY), (TERMS, "privacy-v3")],
+    ids=["swapped-terms", "swapped-privacy", "invalid-terms", "invalid-privacy"],
+)
+def test_registered_user_rejects_invalid_legal_record_types(
+    terms: object, privacy: object
+) -> None:
+    user = register()
+    with pytest.raises(IdentityValidationError):
+        replace(
+            user,
+            terms_acceptance=cast(TermsOfServiceAcceptance, terms),
+            privacy_notice_acknowledgment=cast(PrivacyNoticeAcknowledgment, privacy),
+        )
+
+
+@pytest.mark.parametrize("claimed_id", [54321, "12345", 12345.0])
+def test_registration_rejects_actor_spoofing(claimed_id: object) -> None:
+    with pytest.raises(ActorMismatchError):
+        register(claimed_id=cast(int, claimed_id))
+
+    assert registration_state(ACTOR, None, REQUIRED) is RegistrationState.UNREGISTERED
+    assert ACTOR.telegram_user_id == TelegramUserId(12345)
+    assert register(claimed_id=12345).telegram_identity == ACTOR
+
+
+def test_bool_is_not_a_valid_actor_claim_even_for_telegram_id_one() -> None:
+    actor = TrustedTelegramIdentity(TelegramUserId(1))
+    with pytest.raises(ActorMismatchError):
+        actor.assert_actor_id(True)
+
+
+@pytest.mark.parametrize("display_name", ["И", "x" * 100])
+def test_registration_completes_with_only_required_data(display_name: str) -> None:
+    actor = TrustedTelegramIdentity(ACTOR.telegram_user_id)
+    user = register(actor=actor, display_name=f"  {display_name} ")
+
+    assert user.user_id == USER_ID
+    assert user.telegram_identity == actor
+    assert user.display_name == display_name
+    assert user.terms_acceptance == TERMS
+    assert user.privacy_notice_acknowledgment == PRIVACY
+    assert (
+        registration_state(actor, user, REQUIRED)
+        is RegistrationState.REGISTERED_CURRENT
+    )
+
+
+@pytest.mark.parametrize(
+    "display_name",
+    [
+        "",
+        "   ",
+        "x" * 101,
+        "\nName",
+        "Name\r",
+        "A\tB",
+        "A\x00B",
+        "A\x85B",
+        "A\u2028B",
+        "A\u2029B",
+        None,
+    ],
+)
+def test_registration_rejects_invalid_display_names(display_name: object) -> None:
+    with pytest.raises(IdentityValidationError):
+        register(display_name=cast(str, display_name))
+
+
+def test_legal_record_versions_are_trimmed_and_utc() -> None:
+    zero_offset = NOW.astimezone(timezone(timedelta(0), "Zero offset"))
+    terms = TermsOfServiceAcceptance(" terms-v2 ", zero_offset)
+    privacy = PrivacyNoticeAcknowledgment(" privacy-v3 ", zero_offset)
+
+    assert terms == TERMS
+    assert terms.accepted_at.tzinfo is UTC
+    assert privacy == PRIVACY
+    assert privacy.acknowledged_at.tzinfo is UTC
+    assert RequiredLegalVersions(" terms-v2 ", " privacy-v3 ") == REQUIRED
+
+
+@pytest.mark.parametrize("version", ["", "   ", None, 2])
+def test_legal_records_and_required_versions_reject_invalid_versions(
+    version: object,
+) -> None:
+    value = cast(str, version)
+    with pytest.raises(IdentityValidationError):
+        TermsOfServiceAcceptance(value, NOW)
+    with pytest.raises(IdentityValidationError):
+        PrivacyNoticeAcknowledgment(value, NOW)
+    with pytest.raises(IdentityValidationError):
+        RequiredLegalVersions(value, "privacy-v3")
+    with pytest.raises(IdentityValidationError):
+        RequiredLegalVersions("terms-v2", value)
+
+
+@pytest.mark.parametrize(
+    "invalid_timestamp",
+    [NOW.replace(tzinfo=None), NOW.astimezone(timezone(timedelta(hours=1))), None],
+)
+def test_legal_records_reject_non_utc_timestamps(invalid_timestamp: object) -> None:
+    timestamp = cast(datetime, invalid_timestamp)
+    with pytest.raises(IdentityValidationError):
+        TermsOfServiceAcceptance("v2", timestamp)
+    with pytest.raises(IdentityValidationError):
+        PrivacyNoticeAcknowledgment("v2", timestamp)
+
+
+@pytest.mark.parametrize(
+    ("terms", "privacy"),
+    [
+        (None, PRIVACY),
+        (TERMS, None),
+        (TermsOfServiceAcceptance("terms-v1", NOW), PRIVACY),
+        (TERMS, PrivacyNoticeAcknowledgment("privacy-v2", NOW)),
+        (
+            cast(
+                TermsOfServiceAcceptance, PrivacyNoticeAcknowledgment("terms-v2", NOW)
+            ),
+            PRIVACY,
+        ),
+        (
+            TERMS,
+            cast(
+                PrivacyNoticeAcknowledgment, TermsOfServiceAcceptance("privacy-v3", NOW)
+            ),
+        ),
+    ],
+)
+def test_registration_requires_both_current_and_distinct_legal_records(
+    terms: TermsOfServiceAcceptance | None, privacy: PrivacyNoticeAcknowledgment | None
+) -> None:
+    with pytest.raises(RequiredLegalRecordsError):
+        register(terms=terms, privacy=privacy)
+
+
+def test_eligibility_changes_preserve_completed_registration() -> None:
+    user = register()
+    assert registration_state(ACTOR, None, REQUIRED) is RegistrationState.UNREGISTERED
+    assert (
+        registration_state(ACTOR, user, REQUIRED)
+        is RegistrationState.REGISTERED_CURRENT
+    )
+
+    outdated = RequiredLegalVersions("terms-v3", "privacy-v3")
+    missing_terms = replace(user, terms_acceptance=None)
+    withdrawn_privacy = replace(user, privacy_notice_acknowledgment=None)
+    pending = RegistrationState.REGISTERED_REQUIRES_LEGAL_RECORDS
+    assert registration_state(ACTOR, user, outdated) is pending
+    assert registration_state(ACTOR, missing_terms, REQUIRED) is pending
+    assert registration_state(ACTOR, withdrawn_privacy, REQUIRED) is pending
+    assert withdrawn_privacy.user_id == user.user_id
+    assert withdrawn_privacy.display_name == user.display_name
+    assert user.privacy_notice_acknowledgment == PRIVACY
+
+
+def test_username_sync_preserves_marketplace_profile_and_identity() -> None:
+    user = register(display_name="Marketplace Name")
+    renamed_actor = TrustedTelegramIdentity(ACTOR.telegram_user_id, "@Renamed_User")
+    synced = user.sync_telegram_username(renamed_actor)
+
+    assert synced != user
+    assert synced == replace(user, telegram_identity=renamed_actor)
+    assert (
+        synced.telegram_identity.telegram_user_id
+        == user.telegram_identity.telegram_user_id
+    )
+    assert synced.telegram_identity.telegram_username == "Renamed_User"
+    assert synced.display_name == "Marketplace Name"
+    assert user.telegram_identity.telegram_username == "First_Name"
+    no_username = TrustedTelegramIdentity(ACTOR.telegram_user_id)
+    assert (
+        synced.sync_telegram_username(no_username).telegram_identity.telegram_username
+        is None
+    )
+
+
+def test_foreign_actor_cannot_read_registration_state_or_sync_username() -> None:
+    user = register()
+    foreign_actor = TrustedTelegramIdentity(
+        TelegramUserId(54321), ACTOR.telegram_username
+    )
+
+    with pytest.raises(ActorMismatchError):
+        registration_state(foreign_actor, user, REQUIRED)
+    with pytest.raises(ActorMismatchError):
+        user.sync_telegram_username(foreign_actor)
+    with pytest.raises(ActorMismatchError):
+        register(actor=foreign_actor, user_id=UserId(UUID(int=2)), existing_user=user)
+
+    assert user == register()
+    assert register(actor=foreign_actor, user_id=UserId(UUID(int=2))) != user
+
+
+def test_duplicate_registration_is_rejected_by_telegram_id() -> None:
+    user = register()
+    renamed_actor = TrustedTelegramIdentity(ACTOR.telegram_user_id, "@Renamed_User")
+
+    with pytest.raises(DuplicateRegistrationError):
+        register(actor=renamed_actor, user_id=UserId(UUID(int=2)), existing_user=user)
+    with pytest.raises(DuplicateRegistrationError):
+        register(existing_user=replace(user, terms_acceptance=None))
+
+    assert user == register()
+
+
+@pytest.mark.parametrize(
+    ("instance", "attribute", "value"),
+    [
+        (ACTOR, "telegram_username", "Modified"),
+        (ACTOR, "telegram_user_id", TelegramUserId(54321)),
+        (ACTOR.telegram_user_id, "value", 54321),
+        (TERMS, "version", "another-version"),
+        (PRIVACY, "version", "another-version"),
+    ],
+)
+def test_identity_and_legal_records_are_read_only(
+    instance: object, attribute: str, value: object
+) -> None:
+    with pytest.raises(FrozenInstanceError):
+        setattr(instance, attribute, value)
+
+
+@pytest.mark.parametrize("attribute", ["user_id", "telegram_identity"])
+def test_registered_user_identity_binding_is_read_only(attribute: str) -> None:
+    user = register()
+    with pytest.raises(FrozenInstanceError):
+        setattr(user, attribute, None)
