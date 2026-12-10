@@ -1,4 +1,4 @@
-"""Marketplace identity entry and registration use cases."""
+"""Marketplace identity entry, registration, and profile use cases."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -7,6 +7,7 @@ from types import TracebackType
 from typing import Protocol
 
 from marketplace.identity.domain import (
+    UNSET,
     PrivacyNoticeAcknowledgment,
     RegisteredUser,
     RegistrationState,
@@ -14,10 +15,19 @@ from marketplace.identity.domain import (
     TelegramUserId,
     TermsOfServiceAcceptance,
     TrustedTelegramIdentity,
+    Unset,
     UserId,
     register_user,
     registration_state,
 )
+
+
+class UnregisteredUserError(LookupError):
+    """The trusted actor has no registered Marketplace user."""
+
+
+class ProfileAccessDeniedError(PermissionError):
+    """The requested profile does not belong to the trusted actor."""
 
 
 class IdentityRepository(Protocol):
@@ -67,7 +77,7 @@ class EntryResult:
 
 
 class IdentityService:
-    """Resolve entry and register users with one unit of work per operation."""
+    """Manage identity use cases with one unit of work per operation."""
 
     def __init__(
         self,
@@ -134,6 +144,37 @@ class IdentityService:
             await identities.add(user)
             await uow.commit()
             return user
+
+    async def update_profile(
+        self,
+        *,
+        actor: TrustedTelegramIdentity,
+        target_user_id: UserId | None = None,
+        claimed_telegram_user_id: int | None = None,
+        display_name: str | Unset = UNSET,
+        phone: str | None | Unset = UNSET,
+        email: str | None | Unset = UNSET,
+    ) -> RegisteredUser:
+        if claimed_telegram_user_id is not None:
+            actor.assert_actor_id(claimed_telegram_user_id)
+
+        async with self._uow_factory() as uow:
+            identities = uow.identities
+            existing = await identities.get_by_telegram_user_id(actor.telegram_user_id)
+            if existing is None:
+                raise UnregisteredUserError("Profile maintenance requires registration")
+            if target_user_id is not None and target_user_id != existing.user_id:
+                raise ProfileAccessDeniedError(
+                    "Only the acting user's profile may be updated"
+                )
+
+            updated = existing.update_profile(
+                actor=actor, display_name=display_name, phone=phone, email=email
+            )
+            if updated != existing:
+                await identities.save(updated)
+                await uow.commit()
+            return updated
 
     def _stamp_legal_records(
         self,

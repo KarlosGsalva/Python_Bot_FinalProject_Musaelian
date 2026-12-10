@@ -1,7 +1,7 @@
-"""Trusted Telegram identity and Marketplace registration rules."""
+"""Trusted Telegram identity, registration, and private profile rules."""
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 from unicodedata import category
@@ -22,6 +22,15 @@ class DuplicateRegistrationError(ValueError):
 
 class RequiredLegalRecordsError(ValueError):
     """Registration requires both current legal records."""
+
+
+class Unset(Enum):
+    """Distinguish omitted profile fields from explicit values."""
+
+    VALUE = auto()
+
+
+UNSET = Unset.VALUE
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,15 +139,53 @@ class RequiredLegalVersions:
         )
 
 
+def _has_control_characters(value: str) -> bool:
+    return any(category(character) in {"Cc", "Zl", "Zp"} for character in value)
+
+
 def _normalize_display_name(display_name: str) -> str:
     if not isinstance(display_name, str):
         raise IdentityValidationError("Display name must be a string")
-    if any(category(character) in {"Cc", "Zl", "Zp"} for character in display_name):
+    if _has_control_characters(display_name):
         raise IdentityValidationError("Display name has a control or line break")
     display_name = display_name.strip()
     if not 1 <= len(display_name) <= 100:
         raise IdentityValidationError("Display name must contain 1 to 100 characters")
     return display_name
+
+
+def _normalize_phone(phone: str | None) -> str | None:
+    if phone is None:
+        return None
+    if not isinstance(phone, str):
+        raise IdentityValidationError("Phone must be a string")
+    normalized = re.sub(r"[ ()-]", "", phone)
+    if re.fullmatch(r"\+[1-9][0-9]{6,14}", normalized) is None:
+        raise IdentityValidationError(
+            "Phone must be an international number with 7 to 15 digits"
+        )
+    return normalized
+
+
+def _normalize_email(email: str | None) -> str | None:
+    if email is None:
+        return None
+    if not isinstance(email, str) or _has_control_characters(email):
+        raise IdentityValidationError(
+            "Email must be a string without control characters"
+        )
+    email = email.strip(" ")
+    if len(email) > 254 or email.count("@") != 1 or re.search(r"\s", email):
+        raise IdentityValidationError("Invalid email format")
+    local, domain = email.split("@")
+    if not 1 <= len(local) <= 64:
+        raise IdentityValidationError(
+            "Email local part must contain 1 to 64 characters"
+        )
+    domain_pattern = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
+    if re.fullmatch(domain_pattern, domain, re.IGNORECASE | re.ASCII) is None:
+        raise IdentityValidationError("Invalid email domain")
+    return f"{local}@{domain.lower()}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -154,6 +201,8 @@ class RegisteredUser:
     display_name: str
     terms_acceptance: TermsOfServiceAcceptance | None
     privacy_notice_acknowledgment: PrivacyNoticeAcknowledgment | None
+    phone: str | None = field(default=None, repr=False)
+    email: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.user_id, UserId):
@@ -172,10 +221,29 @@ class RegisteredUser:
             )
         display_name = _normalize_display_name(self.display_name)
         object.__setattr__(self, "display_name", display_name)
+        object.__setattr__(self, "phone", _normalize_phone(self.phone))
+        object.__setattr__(self, "email", _normalize_email(self.email))
 
     def sync_telegram_username(self, actor: TrustedTelegramIdentity) -> RegisteredUser:
         actor.assert_actor_id(self.telegram_identity.telegram_user_id.value)
         return replace(self, telegram_identity=actor)
+
+    def update_profile(
+        self,
+        *,
+        actor: TrustedTelegramIdentity,
+        display_name: str | Unset = UNSET,
+        phone: str | None | Unset = UNSET,
+        email: str | None | Unset = UNSET,
+    ) -> RegisteredUser:
+        """Return a validated profile with only the supplied fields changed."""
+        actor.assert_actor_id(self.telegram_identity.telegram_user_id.value)
+        return replace(
+            self,
+            display_name=self.display_name if display_name is UNSET else display_name,
+            phone=self.phone if phone is UNSET else phone,
+            email=self.email if email is UNSET else email,
+        )
 
 
 class RegistrationState(Enum):

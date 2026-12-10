@@ -148,6 +148,8 @@ def test_registration_completes_with_only_required_data(display_name: str) -> No
     assert user.display_name == display_name
     assert user.terms_acceptance == TERMS
     assert user.privacy_notice_acknowledgment == PRIVACY
+    assert user.phone is None
+    assert user.email is None
     assert (
         registration_state(actor, user, REQUIRED)
         is RegistrationState.REGISTERED_CURRENT
@@ -263,7 +265,11 @@ def test_eligibility_changes_preserve_completed_registration() -> None:
 
 
 def test_username_sync_preserves_marketplace_profile_and_identity() -> None:
-    user = register(display_name="Marketplace Name")
+    user = replace(
+        register(display_name="Marketplace Name"),
+        phone="+79991234567",
+        email="User@example.com",
+    )
     renamed_actor = TrustedTelegramIdentity(ACTOR.telegram_user_id, "@Renamed_User")
     synced = user.sync_telegram_username(renamed_actor)
 
@@ -334,3 +340,134 @@ def test_registered_user_identity_binding_is_read_only(attribute: str) -> None:
     user = register()
     with pytest.raises(FrozenInstanceError):
         setattr(user, attribute, None)
+
+
+@pytest.mark.parametrize(
+    ("supplied", "expected"),
+    [
+        ("+7 (999) 123-45-67", "+79991234567"),
+        (" +1234567 ", "+1234567"),
+        ("+123456789012345", "+123456789012345"),
+    ],
+)
+def test_profile_phone_normalizes_allowed_formatting(
+    supplied: str, expected: str
+) -> None:
+    assert replace(register(), phone=supplied).phone == expected
+
+
+@pytest.mark.parametrize(
+    "phone",
+    [
+        "",
+        "   ",
+        "79991234567",
+        "+0123456",
+        "+123456",
+        "+1234567890123456",
+        "+1234567x",
+        "+123456７",
+        "+1234\t567",
+        "+1234567\n",
+        "+1234567\x00",
+        "+1234567\u2028",
+        "+1234\u00a0567",
+        79991234567,
+    ],
+)
+def test_profile_phone_rejects_invalid_values(phone: object) -> None:
+    with pytest.raises(IdentityValidationError):
+        replace(register(), phone=cast(str, phone))
+
+
+MAX_EMAIL = f"{'A' * 64}@{'b' * 63}.{'c' * 63}.{'d' * 57}.com"
+
+
+@pytest.mark.parametrize(
+    ("supplied", "expected"),
+    [
+        ("  User.Name+Tag@Example.COM  ", "User.Name+Tag@example.com"),
+        ("a@B.Sub-Domain.Example.COM", "a@b.sub-domain.example.com"),
+        (MAX_EMAIL, MAX_EMAIL),
+    ],
+)
+def test_profile_email_normalizes_only_spaces_and_domain_case(
+    supplied: str, expected: str
+) -> None:
+    assert replace(register(), email=supplied).email == expected
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "",
+        "   ",
+        "user.example.com",
+        "user@@example.com",
+        "@example.com",
+        "user@",
+        f"{'a' * 65}@example.com",
+        f"{MAX_EMAIL}m",
+        "user name@example.com",
+        "user@exa mple.com",
+        "\u00a0user@example.com",
+        "user\x00@example.com",
+        "\tuser@example.com",
+        "user@example.com\n",
+        "user@example.com\u2029",
+        "user@.example.com",
+        "user@example.com.",
+        "user@example..com",
+        "user@localhost",
+        "user@-host.example",
+        "user@host-.example",
+        "user@sub_host.example",
+        "user@example.123",
+        "user@example.c",
+        "user@ex\u212aample.com",
+        f"user@{'b' * 64}.com",
+        42,
+    ],
+)
+def test_profile_email_rejects_invalid_values(email: object) -> None:
+    with pytest.raises(IdentityValidationError):
+        replace(register(), email=cast(str, email))
+
+
+def test_own_profile_update_is_immutable_and_preserves_identity() -> None:
+    user = replace(register(), phone="+1234567", email="User@example.com")
+    actor = replace(ACTOR, telegram_username="New_Username")
+
+    updated = user.update_profile(
+        actor=actor, display_name="  New Name  ", phone="+7 (999) 123-45-67"
+    )
+
+    assert updated == replace(user, display_name="New Name", phone="+79991234567")
+    assert user.phone == "+1234567"
+    assert user.display_name == "Example Name"
+
+
+def test_profile_update_cannot_clear_display_name() -> None:
+    user = register()
+    with pytest.raises(IdentityValidationError):
+        user.update_profile(actor=ACTOR, display_name=cast(str, None))
+    assert user == register()
+
+
+def test_foreign_actor_cannot_update_profile() -> None:
+    user = register()
+    foreign_actor = replace(ACTOR, telegram_user_id=TelegramUserId(54321))
+
+    with pytest.raises(ActorMismatchError):
+        user.update_profile(actor=foreign_actor, display_name="Different Name")
+
+    assert user == register()
+
+
+def test_private_profile_contacts_are_excluded_from_repr() -> None:
+    user = replace(register(), phone="+79991234567", email="User@example.com")
+
+    representation = repr(user)
+
+    assert "+79991234567" not in representation
+    assert "User@example.com" not in representation

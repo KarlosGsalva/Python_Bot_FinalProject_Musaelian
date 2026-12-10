@@ -13,6 +13,8 @@ from marketplace.identity.application import (
     EntryResult,
     IdentityService,
     IdentityUnitOfWork,
+    ProfileAccessDeniedError,
+    UnregisteredUserError,
 )
 from marketplace.identity.domain import (
     ActorMismatchError,
@@ -368,3 +370,172 @@ def test_repository_rejects_duplicate_at_add_and_commit(
 
     run(compete_for_same_logical_identity())
     assert first.committed == {ACTOR.telegram_user_id: registered}
+
+
+def test_own_profile_updates_commit_only_requested_fields(
+    service: IdentityService, uow: ObservableUnitOfWork
+) -> None:
+    registered = register(service)
+    actor = replace(ACTOR, telegram_username="New_Username")
+
+    with_contacts = run(
+        service.update_profile(
+            actor=actor,
+            target_user_id=registered.user_id,
+            claimed_telegram_user_id=actor.telegram_user_id.value,
+            phone="+7 (999) 123-45-67",
+            email=" User@Example.COM ",
+        )
+    )
+    assert with_contacts == replace(
+        registered, phone="+79991234567", email="User@example.com"
+    )
+    assert uow.committed == {ACTOR.telegram_user_id: with_contacts}
+
+    updated = run(
+        service.update_profile(
+            actor=actor,
+            display_name=" New Name ",
+            phone=None,
+            email="New@Example.COM",
+        )
+    )
+    assert updated == replace(
+        with_contacts, display_name="New Name", phone=None, email="New@example.com"
+    )
+    assert uow.committed == {ACTOR.telegram_user_id: updated}
+
+    cleared = run(service.update_profile(actor=actor, email=None))
+    assert cleared == replace(updated, email=None)
+    assert uow.committed == {ACTOR.telegram_user_id: cleared}
+    assert (uow.adds, uow.saves, uow.commits) == (1, 3, 4)
+
+
+def test_profile_no_op_skips_save_and_commit(
+    service: IdentityService, uow: ObservableUnitOfWork
+) -> None:
+    register(service)
+    profile = run(
+        service.update_profile(
+            actor=ACTOR, phone="+79991234567", email="User@example.com"
+        )
+    )
+
+    assert run(service.update_profile(actor=ACTOR)) == profile
+    assert (
+        run(
+            service.update_profile(
+                actor=ACTOR, phone="+7 (999) 123-45-67", email=" User@Example.COM "
+            )
+        )
+        == profile
+    )
+    assert uow.committed == {ACTOR.telegram_user_id: profile}
+    assert (uow.adds, uow.saves, uow.commits) == (1, 1, 2)
+
+
+@pytest.mark.parametrize("target_exists", [False, True])
+def test_profile_update_rejects_foreign_target_without_looking_it_up(
+    service: IdentityService, uow: ObservableUnitOfWork, target_exists: bool
+) -> None:
+    registered = register(service)
+    target_user_id = UserId(UUID(int=2))
+    if target_exists:
+        target_actor = replace(ACTOR, telegram_user_id=TelegramUserId(54321))
+        uow.committed[target_actor.telegram_user_id] = replace(
+            registered, user_id=target_user_id, telegram_identity=target_actor
+        )
+    committed = uow.committed.copy()
+    uow.lookups.clear()
+
+    with pytest.raises(
+        ProfileAccessDeniedError, match="Only the acting user's profile may be updated"
+    ):
+        run(
+            service.update_profile(
+                actor=ACTOR, target_user_id=target_user_id, email="User@example.com"
+            )
+        )
+
+    assert uow.lookups == [ACTOR.telegram_user_id]
+    assert uow.committed == committed
+    assert (uow.adds, uow.saves, uow.commits) == (1, 0, 1)
+
+
+def test_profile_update_rejects_spoofing_before_opening_unit_of_work() -> None:
+    def unexpected_uow() -> IdentityUnitOfWork:
+        pytest.fail("A spoofed actor must be rejected before starting a transaction")
+
+    service = IdentityService(
+        unexpected_uow, user_id_factory=lambda: USER_ID, clock=lambda: NOW
+    )
+    with pytest.raises(ActorMismatchError):
+        run(
+            service.update_profile(
+                actor=ACTOR,
+                claimed_telegram_user_id=54321,
+                display_name="Different Name",
+            )
+        )
+
+
+def test_unregistered_actor_cannot_update_profile(
+    service: IdentityService, uow: ObservableUnitOfWork
+) -> None:
+    with pytest.raises(
+        UnregisteredUserError, match="Profile maintenance requires registration"
+    ):
+        run(service.update_profile(actor=ACTOR, display_name="Different Name"))
+
+    assert uow.lookups == [ACTOR.telegram_user_id]
+    assert uow.committed == {}
+    assert (uow.adds, uow.saves, uow.commits) == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("display_name", "phone", "email"),
+    [
+        (" ", None, None),
+        ("New Name", "79991234567", "Next@example.com"),
+        ("New Name", "+1234567", "invalid address"),
+    ],
+)
+def test_invalid_profile_update_preserves_all_committed_fields(
+    service: IdentityService,
+    uow: ObservableUnitOfWork,
+    display_name: str,
+    phone: str | None,
+    email: str | None,
+) -> None:
+    registered = register(service)
+    profile = replace(registered, phone="+79991234567", email="User@example.com")
+    uow.committed[ACTOR.telegram_user_id] = profile
+
+    with pytest.raises(IdentityValidationError):
+        run(
+            service.update_profile(
+                actor=ACTOR, display_name=display_name, phone=phone, email=email
+            )
+        )
+
+    assert uow.committed == {ACTOR.telegram_user_id: profile}
+    assert (uow.adds, uow.saves, uow.commits) == (1, 0, 1)
+
+
+@pytest.mark.parametrize("operation", ["save", "commit"])
+def test_profile_persistence_failure_preserves_committed_profile(
+    service: IdentityService, uow: ObservableUnitOfWork, operation: str
+) -> None:
+    registered = register(service)
+    profile = replace(registered, phone="+79991234567", email="User@example.com")
+    uow.committed[ACTOR.telegram_user_id] = profile
+    setattr(uow, f"fail_on_{operation}", True)
+
+    with pytest.raises(RuntimeError, match=f"Injected {operation} failure"):
+        run(service.update_profile(actor=ACTOR, display_name="New Name", phone=None))
+
+    assert uow.committed == {ACTOR.telegram_user_id: profile}
+    assert run(service.enter(actor=ACTOR, required_versions=REQUIRED)) == EntryResult(
+        RegistrationState.REGISTERED_CURRENT, profile
+    )
+    assert uow.commits == 1
