@@ -1,0 +1,131 @@
+name: Marketplace CI
+
+on:
+  pull_request:
+    branches: [refactor/rebuild-marketplace]
+  push:
+    branches: [refactor/rebuild-marketplace]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUFF_NO_CACHE: "true"
+
+jobs:
+  marketplace-core:
+    name: Marketplace Core Quality Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install managed Python and sync dev dependencies
+        run: |
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/marketplace-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Ruff lint
+        run: '"$UV_PROJECT_ENVIRONMENT/bin/ruff" check services/marketplace'
+
+      - name: Ruff format check
+        run: '"$UV_PROJECT_ENVIRONMENT/bin/ruff" format --check services/marketplace'
+
+      - name: ty type check
+        run: '"$UV_PROJECT_ENVIRONMENT/bin/ty" check --python "$UV_PROJECT_ENVIRONMENT" services/marketplace'
+
+      - name: Unit tests and core line coverage
+        run: |
+          COVERAGE_FILE="$RUNNER_TEMP/.coverage.marketplace-line" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/marketplace/tests \
+            --cov --cov-config=pyproject.toml --cov-report=term-missing --cov-fail-under=90
+
+      - name: Verify isolated runtime wheel
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/marketplace-runtime
+        run: |
+          uv sync --locked --package marketplace --no-default-groups --no-editable
+          cd "$RUNNER_TEMP"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
+          from importlib.metadata import distributions
+          from pathlib import Path
+          from sysconfig import get_path
+
+          import marketplace
+          import marketplace.identity.domain
+
+          site_packages = Path(get_path("purelib")).resolve()
+          package = Path(marketplace.__file__).resolve()
+          domain = Path(marketplace.identity.domain.__file__).resolve()
+          assert package == site_packages / "marketplace" / "__init__.py", package
+          assert domain == site_packages / "marketplace" / "identity" / "domain.py", domain
+          assert {dist.metadata["Name"] for dist in distributions()} == {"marketplace"}
+          print(f"Verified Marketplace wheel imports from {site_packages}")
+          PY
+
+  marketplace-diagnostics:
+    name: Marketplace Core Diagnostics
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install managed Python and sync dev dependencies
+        id: sync
+        run: |
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/marketplace-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Core branch coverage
+        run: |
+          COVERAGE_FILE="$RUNNER_TEMP/.coverage.marketplace-branch" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/marketplace/tests \
+            --cov --cov-config=pyproject.toml --cov-branch --cov-report=term-missing \
+            -W error::pytest_cov.PytestCovWarning
+
+      - name: McCabe complexity (C901)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: |
+          printf '### McCabe complexity (C901)\n\n```text\n' >> "$GITHUB_STEP_SUMMARY"
+          "$UV_PROJECT_ENVIRONMENT/bin/ruff" check --select C901 --exit-zero services/marketplace \
+            2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '```\n' >> "$GITHUB_STEP_SUMMARY"
