@@ -38,3 +38,26 @@ include = [
 omit = ["**/__init__.py"]
 include_namespace_packages = true
 precision = 6
+
+[tool.ruff]
+target-version = "py314"
+line-length = 88
+src = ["services/marketplace/src"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "ANN", "PGH003"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ty.environment]
+python-version = "3.14"
+root = ["services/marketplace/src"]
+
+[tool.ty.src]
+include = ["services/marketplace"]
+
+[tool.ty.rules]
+missing-type-argument = "error"
+blanket-ignore-comment = "error"
+possibly-unresolved-reference = "warn"

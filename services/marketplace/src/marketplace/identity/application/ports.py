@@ -1,0 +1,88 @@
+"""Identity application ports, results, and errors."""
+
+from dataclasses import dataclass
+from types import TracebackType
+from typing import Protocol
+
+from marketplace.identity.domain.permissions import AdministrativeAccess
+from marketplace.identity.domain.user import RegisteredUser, RegistrationState
+from marketplace.identity.domain.values import TelegramUserId, UserId
+
+
+class UnregisteredUserError(LookupError):
+    """The trusted actor has no registered Marketplace user."""
+
+
+class ProfileAccessDeniedError(PermissionError):
+    """The requested profile does not belong to the trusted actor."""
+
+
+class ProtectedReadAccessDeniedError(PermissionError):
+    """The registered actor lacks current legal records or operation authorization."""
+
+
+class AuthorizationDeniedError(PermissionError):
+    """Current legal records or operation authority are missing."""
+
+
+class ConcurrentIdentityUpdateError(RuntimeError):
+    """An identity update conflicts with a concurrently committed update."""
+
+
+class IdentityRepository(Protocol):
+    """Access registered users within the active unit of work."""
+
+    async def get_by_telegram_user_id(
+        self, telegram_user_id: TelegramUserId
+    ) -> RegisteredUser | None: ...
+
+    async def add(self, user: RegisteredUser) -> None:
+        """Insert a user, raising DuplicateRegistrationError on a Telegram ID conflict."""
+        ...
+
+    async def save(self, user: RegisteredUser) -> None:
+        """Save an update based on the user read in this unit of work.
+
+        Serialize the read-modify-write sequence or reject a stale snapshot
+        with ConcurrentIdentityUpdateError here or at commit.
+        """
+        ...
+
+
+class AdministrativeAccessRepository(Protocol):
+    """Read current effective grants from authoritative storage."""
+
+    async def get_by_user_id(self, user_id: UserId) -> AdministrativeAccess | None: ...
+
+
+class IdentityUnitOfWork(Protocol):
+    """Atomically persist identity changes and enforce Telegram ID uniqueness."""
+
+    @property
+    def identities(self) -> IdentityRepository: ...
+
+    @property
+    def administrative_access(self) -> AdministrativeAccessRepository: ...
+
+    async def __aenter__(self) -> IdentityUnitOfWork: ...
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Roll back uncommitted work and propagate any exception."""
+        ...
+
+    async def commit(self) -> None:
+        """Commit atomically, raising DuplicateRegistrationError on an insert conflict."""
+        ...
+
+    async def rollback(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class EntryResult:
+    state: RegistrationState
+    user: RegisteredUser | None
