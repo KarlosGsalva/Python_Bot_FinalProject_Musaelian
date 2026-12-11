@@ -103,14 +103,14 @@ def require_record_tuple(
         raise IdentityValidationError(f"Invalid {description}")
 
 
-def _has_control_characters(value: str) -> bool:
+def has_control_characters(value: str) -> bool:
     return any(category(character) in {"Cc", "Zl", "Zp"} for character in value)
 
 
 def normalize_display_name(display_name: str) -> str:
     if not isinstance(display_name, str):
         raise IdentityValidationError("Display name must be a string")
-    if _has_control_characters(display_name):
+    if has_control_characters(display_name):
         raise IdentityValidationError("Display name has a control or line break")
     display_name = display_name.strip()
     if not 1 <= len(display_name) <= 100:
@@ -134,7 +134,7 @@ def normalize_phone(phone: str | None) -> str | None:
 def normalize_email(email: str | None) -> str | None:
     if email is None:
         return None
-    if not isinstance(email, str) or _has_control_characters(email):
+    if not isinstance(email, str) or has_control_characters(email):
         raise IdentityValidationError(
             "Email must be a string without control characters"
         )

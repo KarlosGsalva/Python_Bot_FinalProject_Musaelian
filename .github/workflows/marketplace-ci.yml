@@ -83,10 +83,12 @@ jobs:
               "marketplace.identity.domain.legal": "marketplace/identity/domain/legal.py",
               "marketplace.identity.domain.user": "marketplace/identity/domain/user.py",
               "marketplace.identity.domain.permissions": "marketplace/identity/domain/permissions.py",
+              "marketplace.identity.domain.grants": "marketplace/identity/domain/grants.py",
               "marketplace.identity.application.ports": "marketplace/identity/application/ports.py",
               "marketplace.identity.application.service": "marketplace/identity/application/service.py",
               "marketplace.identity.application.authorization": "marketplace/identity/application/authorization.py",
               "marketplace.identity.application.bootstrap": "marketplace/identity/application/bootstrap.py",
+              "marketplace.identity.application.grants": "marketplace/identity/application/grants.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
