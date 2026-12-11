@@ -18,18 +18,19 @@ from marketplace.identity.application import (
     ProtectedReadAccessDeniedError,
     UnregisteredUserError,
 )
-from marketplace.identity.domain import (
-    ActorMismatchError,
+from marketplace.identity.domain.legal import (
     DirectContactDisclosureAction,
+    PrivacyNoticeAcknowledgment,
+    RequiredLegalVersions,
+    TermsOfServiceAcceptance,
+)
+from marketplace.identity.domain.user import RegisteredUser, RegistrationState
+from marketplace.identity.domain.values import (
+    ActorMismatchError,
     DuplicateRegistrationError,
     IdentityValidationError,
-    PrivacyNoticeAcknowledgment,
-    RegisteredUser,
-    RegistrationState,
     RequiredLegalRecordsError,
-    RequiredLegalVersions,
     TelegramUserId,
-    TermsOfServiceAcceptance,
     TrustedTelegramIdentity,
     UserId,
 )

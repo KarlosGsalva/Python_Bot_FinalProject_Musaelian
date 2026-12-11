@@ -5,24 +5,28 @@ from uuid import UUID
 
 import pytest
 
-from marketplace.identity.domain import (
-    ActorMismatchError,
+from marketplace.identity.domain.legal import (
     DirectContactDisclosureAction,
     DirectContactDisclosureRecord,
-    DuplicateRegistrationError,
-    IdentityValidationError,
     PrivacyNoticeAcknowledgment,
+    RequiredLegalVersions,
+    TermsOfServiceAcceptance,
+)
+from marketplace.identity.domain.user import (
     RegisteredUser,
     RegistrationState,
-    RequiredLegalRecordsError,
-    RequiredLegalVersions,
-    TelegramUserId,
-    TermsOfServiceAcceptance,
-    TrustedTelegramIdentity,
-    UserId,
     protected_read_allowed,
     register_user,
     registration_state,
+)
+from marketplace.identity.domain.values import (
+    ActorMismatchError,
+    DuplicateRegistrationError,
+    IdentityValidationError,
+    RequiredLegalRecordsError,
+    TelegramUserId,
+    TrustedTelegramIdentity,
+    UserId,
 )
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)

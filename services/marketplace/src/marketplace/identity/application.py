@@ -6,21 +6,25 @@ from datetime import datetime
 from types import TracebackType
 from typing import Protocol
 
-from marketplace.identity.domain import (
-    UNSET,
+from marketplace.identity.domain.legal import (
     DirectContactDisclosureAction,
+    RequiredLegalVersions,
+    normalize_policy_version,
+    stamp_registration_legal_records,
+)
+from marketplace.identity.domain.user import (
     RegisteredUser,
     RegistrationState,
-    RequiredLegalVersions,
+    protected_read_allowed,
+    register_user,
+    registration_state,
+)
+from marketplace.identity.domain.values import (
+    UNSET,
     TelegramUserId,
     TrustedTelegramIdentity,
     Unset,
     UserId,
-    _policy_version,
-    protected_read_allowed,
-    register_user,
-    registration_state,
-    stamp_registration_legal_records,
 )
 
 
@@ -255,7 +259,7 @@ class IdentityService:
     ) -> bool:
         """Check consent eligibility for the actor's own contact information."""
         _assert_claimed_actor(actor, claimed_telegram_user_id)
-        required_version = _policy_version(required_disclosure_consent_version)
+        required_version = normalize_policy_version(required_disclosure_consent_version)
         async with self._uow_factory() as uow:
             user = await uow.identities.get_by_telegram_user_id(actor.telegram_user_id)
             if user is None:

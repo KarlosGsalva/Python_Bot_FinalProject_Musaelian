@@ -7,9 +7,9 @@ from marketplace.identity.application import (
     IdentityRepository,
     IdentityUnitOfWork,
 )
-from marketplace.identity.domain import (
+from marketplace.identity.domain.user import RegisteredUser
+from marketplace.identity.domain.values import (
     DuplicateRegistrationError,
-    RegisteredUser,
     TelegramUserId,
 )
 
