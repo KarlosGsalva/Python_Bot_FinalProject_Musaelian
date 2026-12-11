@@ -3,7 +3,20 @@
 from dataclasses import dataclass
 from enum import Enum, auto
 
-from marketplace.identity.domain.values import IdentityValidationError, UserId
+from marketplace.identity.domain.user import RegisteredUser
+from marketplace.identity.domain.values import (
+    IdentityValidationError,
+    TelegramUserId,
+    UserId,
+)
+
+
+class SuperModeratorAlreadyExistsError(ValueError):
+    """Another user already holds the sole supermoderator role."""
+
+
+class ProtectedSuperModeratorTargetError(PermissionError):
+    """The supermoderator is protected against administrative revocation or sanctions."""
 
 
 class AdminPermission(Enum):
@@ -115,3 +128,50 @@ def has_administrative_permission(
     if not isinstance(access, AdministrativeAccess):
         raise IdentityValidationError("Validated administrative access is required")
     return access.user_id == actor_user_id and access.has_permission(permission)
+
+
+def bootstrap_super_moderator(
+    *,
+    owner_user: RegisteredUser,
+    configured_owner_telegram_user_id: TelegramUserId,
+    existing_super_moderator: AdministrativeAccess | None,
+) -> AdministrativeAccess:
+    """Provision or return the sole supermoderator bound to the configured owner."""
+    if not isinstance(owner_user, RegisteredUser):
+        raise IdentityValidationError("A registered owner is required")
+    if not isinstance(configured_owner_telegram_user_id, TelegramUserId):
+        raise IdentityValidationError("A validated owner Telegram ID is required")
+    if existing_super_moderator is not None and not isinstance(
+        existing_super_moderator, AdministrativeAccess
+    ):
+        raise IdentityValidationError("Validated administrative access is required")
+    owner_user.telegram_identity.assert_actor_id(
+        configured_owner_telegram_user_id.value
+    )
+    if existing_super_moderator is None:
+        return AdministrativeAccess(
+            user_id=owner_user.user_id,
+            is_super_moderator=True,
+            permissions=ALL_ADMIN_PERMISSIONS,
+        )
+    if existing_super_moderator.is_super_moderator is not True:
+        raise IdentityValidationError("Existing supermoderator access is required")
+    if existing_super_moderator.user_id != owner_user.user_id:
+        raise SuperModeratorAlreadyExistsError("A supermoderator already exists")
+    return existing_super_moderator
+
+
+def assert_not_protected_super_moderator_target(
+    target_access: AdministrativeAccess | None,
+) -> None:
+    """Guard administrative revocations, restrictions, and sanctions."""
+    if target_access is None:
+        return
+    if not isinstance(target_access, AdministrativeAccess):
+        raise IdentityValidationError(
+            "Validated target administrative access is required"
+        )
+    if target_access.is_super_moderator:
+        raise ProtectedSuperModeratorTargetError(
+            "The supermoderator is a protected target"
+        )
