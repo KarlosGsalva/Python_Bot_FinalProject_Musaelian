@@ -1,4 +1,4 @@
-"""Marketplace identity entry, registration, and profile use cases."""
+"""Marketplace identity, consent, and access use cases."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -8,17 +8,19 @@ from typing import Protocol
 
 from marketplace.identity.domain import (
     UNSET,
-    PrivacyNoticeAcknowledgment,
+    DirectContactDisclosureAction,
     RegisteredUser,
     RegistrationState,
     RequiredLegalVersions,
     TelegramUserId,
-    TermsOfServiceAcceptance,
     TrustedTelegramIdentity,
     Unset,
     UserId,
+    _policy_version,
+    protected_read_allowed,
     register_user,
     registration_state,
+    stamp_registration_legal_records,
 )
 
 
@@ -28,6 +30,14 @@ class UnregisteredUserError(LookupError):
 
 class ProfileAccessDeniedError(PermissionError):
     """The requested profile does not belong to the trusted actor."""
+
+
+class ProtectedReadAccessDeniedError(PermissionError):
+    """The registered actor lacks current legal records or operation authorization."""
+
+
+class ConcurrentIdentityUpdateError(RuntimeError):
+    """An identity update conflicts with a concurrently committed update."""
 
 
 class IdentityRepository(Protocol):
@@ -42,7 +52,11 @@ class IdentityRepository(Protocol):
         ...
 
     async def save(self, user: RegisteredUser) -> None:
-        """Persist updates to an existing user."""
+        """Save an update based on the user read in this unit of work.
+
+        Serialize the read-modify-write sequence or reject a stale snapshot
+        with ConcurrentIdentityUpdateError here or at commit.
+        """
         ...
 
 
@@ -76,6 +90,13 @@ class EntryResult:
     user: RegisteredUser | None
 
 
+def _assert_claimed_actor(
+    actor: TrustedTelegramIdentity, claimed_id: int | None
+) -> None:
+    if claimed_id is not None:
+        actor.assert_actor_id(claimed_id)
+
+
 class IdentityService:
     """Manage identity use cases with one unit of work per operation."""
 
@@ -97,9 +118,7 @@ class IdentityService:
         required_versions: RequiredLegalVersions,
         claimed_telegram_user_id: int | None = None,
     ) -> EntryResult:
-        if claimed_telegram_user_id is not None:
-            actor.assert_actor_id(claimed_telegram_user_id)
-
+        _assert_claimed_actor(actor, claimed_telegram_user_id)
         async with self._uow_factory() as uow:
             existing = await uow.identities.get_by_telegram_user_id(
                 actor.telegram_user_id
@@ -124,13 +143,13 @@ class IdentityService:
         required_versions: RequiredLegalVersions,
         claimed_telegram_user_id: int | None = None,
     ) -> RegisteredUser:
+        _assert_claimed_actor(actor, claimed_telegram_user_id)
         async with self._uow_factory() as uow:
-            if claimed_telegram_user_id is not None:
-                actor.assert_actor_id(claimed_telegram_user_id)
             identities = uow.identities
             existing = await identities.get_by_telegram_user_id(actor.telegram_user_id)
-            terms, privacy = self._stamp_legal_records(
-                accepted_terms_version, acknowledged_privacy_notice_version
+            recorded_at = self._clock()
+            terms, privacy = stamp_registration_legal_records(
+                accepted_terms_version, acknowledged_privacy_notice_version, recorded_at
             )
             user = register_user(
                 actor=actor,
@@ -155,43 +174,117 @@ class IdentityService:
         phone: str | None | Unset = UNSET,
         email: str | None | Unset = UNSET,
     ) -> RegisteredUser:
-        if claimed_telegram_user_id is not None:
-            actor.assert_actor_id(claimed_telegram_user_id)
+        return await self._update_own_user(
+            actor,
+            target_user_id,
+            claimed_telegram_user_id,
+            lambda user: user.update_profile(
+                actor=actor, display_name=display_name, phone=phone, email=email
+            ),
+            unregistered_message="Profile maintenance requires registration",
+        )
 
+    async def record_direct_contact_disclosure(
+        self,
+        *,
+        actor: TrustedTelegramIdentity,
+        action: DirectContactDisclosureAction,
+        version: str,
+        target_user_id: UserId | None = None,
+        claimed_telegram_user_id: int | None = None,
+    ) -> RegisteredUser:
+        return await self._update_own_user(
+            actor,
+            target_user_id,
+            claimed_telegram_user_id,
+            lambda user: user.record_direct_contact_disclosure(
+                actor=actor, action=action, version=version, recorded_at=self._clock()
+            ),
+        )
+
+    async def update_legal_records(
+        self,
+        *,
+        actor: TrustedTelegramIdentity,
+        accepted_terms_version: str | None | Unset = UNSET,
+        acknowledged_privacy_notice_version: str | None | Unset = UNSET,
+        target_user_id: UserId | None = None,
+        claimed_telegram_user_id: int | None = None,
+    ) -> RegisteredUser:
+        """Record supplied versions, clearing effective records for explicit None."""
+        return await self._update_own_user(
+            actor,
+            target_user_id,
+            claimed_telegram_user_id,
+            lambda user: user.update_legal_records(
+                actor=actor,
+                recorded_at=self._clock(),
+                accepted_terms_version=accepted_terms_version,
+                acknowledged_privacy_notice_version=acknowledged_privacy_notice_version,
+            ),
+        )
+
+    async def authorize_protected_read(
+        self,
+        *,
+        actor: TrustedTelegramIdentity,
+        required_versions: RequiredLegalVersions,
+        operation_authorized: bool,
+        claimed_telegram_user_id: int | None = None,
+    ) -> None:
+        """Require the caller's current trusted decision for this actor and operation."""
+        _assert_claimed_actor(actor, claimed_telegram_user_id)
+        async with self._uow_factory() as uow:
+            user = await uow.identities.get_by_telegram_user_id(actor.telegram_user_id)
+            if user is None:
+                raise UnregisteredUserError("Protected reads require registration")
+            if not protected_read_allowed(
+                actor,
+                user,
+                required_versions,
+                operation_authorized=operation_authorized,
+            ):
+                raise ProtectedReadAccessDeniedError("Protected read access denied")
+
+    async def can_disclose_direct_contact(
+        self,
+        *,
+        actor: TrustedTelegramIdentity,
+        required_disclosure_consent_version: str,
+        claimed_telegram_user_id: int | None = None,
+    ) -> bool:
+        """Check consent eligibility for the actor's own contact information."""
+        _assert_claimed_actor(actor, claimed_telegram_user_id)
+        required_version = _policy_version(required_disclosure_consent_version)
+        async with self._uow_factory() as uow:
+            user = await uow.identities.get_by_telegram_user_id(actor.telegram_user_id)
+            if user is None:
+                return False
+            actor.assert_actor_id(user.telegram_identity.telegram_user_id.value)
+            return user.has_current_direct_contact_disclosure(required_version)
+
+    async def _update_own_user(
+        self,
+        actor: TrustedTelegramIdentity,
+        target_user_id: UserId | None,
+        claimed_telegram_user_id: int | None,
+        update: Callable[[RegisteredUser], RegisteredUser],
+        *,
+        unregistered_message: str = "Identity maintenance requires registration",
+    ) -> RegisteredUser:
+        _assert_claimed_actor(actor, claimed_telegram_user_id)
         async with self._uow_factory() as uow:
             identities = uow.identities
             existing = await identities.get_by_telegram_user_id(actor.telegram_user_id)
             if existing is None:
-                raise UnregisteredUserError("Profile maintenance requires registration")
+                raise UnregisteredUserError(unregistered_message)
             if target_user_id is not None and target_user_id != existing.user_id:
                 raise ProfileAccessDeniedError(
                     "Only the acting user's profile may be updated"
                 )
 
-            updated = existing.update_profile(
-                actor=actor, display_name=display_name, phone=phone, email=email
-            )
+            updated = update(existing)
             if updated != existing:
                 await identities.save(updated)
                 await uow.commit()
             return updated
-
-    def _stamp_legal_records(
-        self,
-        accepted_terms_version: str | None,
-        acknowledged_privacy_notice_version: str | None,
-    ) -> tuple[TermsOfServiceAcceptance | None, PrivacyNoticeAcknowledgment | None]:
-        recorded_at = self._clock()
-        terms = (
-            TermsOfServiceAcceptance(accepted_terms_version, recorded_at)
-            if accepted_terms_version is not None
-            else None
-        )
-        privacy = (
-            PrivacyNoticeAcknowledgment(
-                acknowledged_privacy_notice_version, recorded_at
-            )
-            if acknowledged_privacy_notice_version is not None
-            else None
-        )
-        return terms, privacy

@@ -7,6 +7,8 @@ import pytest
 
 from marketplace.identity.domain import (
     ActorMismatchError,
+    DirectContactDisclosureAction,
+    DirectContactDisclosureRecord,
     DuplicateRegistrationError,
     IdentityValidationError,
     PrivacyNoticeAcknowledgment,
@@ -18,6 +20,7 @@ from marketplace.identity.domain import (
     TermsOfServiceAcceptance,
     TrustedTelegramIdentity,
     UserId,
+    protected_read_allowed,
     register_user,
     registration_state,
 )
@@ -326,6 +329,20 @@ def test_duplicate_registration_is_rejected_by_telegram_id() -> None:
         (ACTOR.telegram_user_id, "value", 54321),
         (TERMS, "version", "another-version"),
         (PRIVACY, "version", "another-version"),
+        (
+            DirectContactDisclosureRecord(
+                DirectContactDisclosureAction.GRANTED, "v1", NOW
+            ),
+            "version",
+            "another-version",
+        ),
+        (
+            DirectContactDisclosureRecord(
+                DirectContactDisclosureAction.GRANTED, "v1", NOW
+            ),
+            "purpose",
+            "other-purpose",
+        ),
     ],
 )
 def test_identity_and_legal_records_are_read_only(
@@ -471,3 +488,147 @@ def test_private_profile_contacts_are_excluded_from_repr() -> None:
 
     assert "+79991234567" not in representation
     assert "User@example.com" not in representation
+
+
+def test_stored_contacts_do_not_grant_direct_contact_disclosure() -> None:
+    user = register().update_profile(
+        actor=ACTOR, phone="+1234567", email="User@example.com"
+    )
+
+    assert user.direct_contact_disclosure_history == ()
+    assert not user.has_current_direct_contact_disclosure("disclosure-v1")
+
+
+@pytest.mark.parametrize("version", ["", " \t ", None, 2])
+def test_direct_contact_disclosure_requires_a_valid_policy_version(
+    version: object,
+) -> None:
+    user = register()
+    with pytest.raises(IdentityValidationError, match="Policy version"):
+        user.has_current_direct_contact_disclosure(cast(str, version))
+
+
+def test_legal_record_update_clears_effective_record_and_preserves_history() -> None:
+    user = register().update_legal_records(
+        actor=ACTOR, recorded_at=NOW, accepted_terms_version=None
+    )
+
+    assert user.terms_acceptance is None
+    assert user.privacy_notice_acknowledgment is PRIVACY
+    assert user.past_terms_acceptances == (TERMS,)
+    assert registration_state(ACTOR, user, REQUIRED) is (
+        RegistrationState.REGISTERED_REQUIRES_LEGAL_RECORDS
+    )
+
+
+def test_direct_contact_disclosure_history_is_immutable_and_ordered() -> None:
+    user = register()
+    granted = user.record_direct_contact_disclosure(
+        actor=ACTOR,
+        action=DirectContactDisclosureAction.GRANTED,
+        version=" v1 ",
+        recorded_at=NOW,
+    )
+    renewed = granted.record_direct_contact_disclosure(
+        actor=ACTOR,
+        action=DirectContactDisclosureAction.GRANTED,
+        version="v2",
+        recorded_at=NOW,
+    )
+    withdrawn = renewed.record_direct_contact_disclosure(
+        actor=ACTOR,
+        action=DirectContactDisclosureAction.WITHDRAWN,
+        version="v2",
+        recorded_at=NOW,
+    )
+
+    first, second, third = withdrawn.direct_contact_disclosure_history
+    assert first.purpose == "DIRECT_CONTACT_DISCLOSURE"
+    assert first == DirectContactDisclosureRecord(
+        DirectContactDisclosureAction.GRANTED, "v1", NOW
+    )
+    assert second == DirectContactDisclosureRecord(
+        DirectContactDisclosureAction.GRANTED, "v2", NOW
+    )
+    assert third == DirectContactDisclosureRecord(
+        DirectContactDisclosureAction.WITHDRAWN, "v2", NOW
+    )
+    assert user.direct_contact_disclosure_history == ()
+    assert granted.direct_contact_disclosure_history == (first,)
+    assert renewed.direct_contact_disclosure_history == (first, second)
+    assert granted.has_current_direct_contact_disclosure("v1")
+    assert not granted.has_current_direct_contact_disclosure("v2")
+    assert renewed.has_current_direct_contact_disclosure("v2")
+    assert renewed.has_current_direct_contact_disclosure(" v2 ")
+    assert not renewed.has_current_direct_contact_disclosure("v1")
+    assert not withdrawn.has_current_direct_contact_disclosure("v2")
+
+
+def test_direct_contact_disclosure_rejects_malformed_action_and_history() -> None:
+    with pytest.raises(IdentityValidationError):
+        DirectContactDisclosureRecord(
+            cast(DirectContactDisclosureAction, "GRANTED"), "v1", NOW
+        )
+    valid = DirectContactDisclosureRecord(
+        DirectContactDisclosureAction.GRANTED, "v1", NOW
+    )
+    for history in ([valid], (None,)):
+        with pytest.raises(IdentityValidationError):
+            replace(
+                register(),
+                direct_contact_disclosure_history=cast(
+                    tuple[DirectContactDisclosureRecord, ...], history
+                ),
+            )
+
+
+def test_legal_record_histories_cannot_be_mutable_or_interchanged() -> None:
+    user = register()
+    with pytest.raises(IdentityValidationError):
+        replace(
+            user,
+            past_terms_acceptances=cast(tuple[TermsOfServiceAcceptance, ...], [TERMS]),
+        )
+    with pytest.raises(IdentityValidationError):
+        replace(
+            user,
+            past_privacy_notice_acknowledgments=cast(
+                tuple[PrivacyNoticeAcknowledgment, ...], (TERMS,)
+            ),
+        )
+
+
+def test_legal_record_withdrawal_rejects_a_naive_timestamp() -> None:
+    user = register()
+    with pytest.raises(IdentityValidationError, match="UTC-aware"):
+        user.update_legal_records(
+            actor=ACTOR,
+            recorded_at=NOW.replace(tzinfo=None),
+            acknowledged_privacy_notice_version=None,
+        )
+    assert user.privacy_notice_acknowledgment is PRIVACY
+
+
+def test_consent_and_legal_changes_require_the_same_trusted_actor() -> None:
+    user = register()
+    foreign_actor = replace(ACTOR, telegram_user_id=TelegramUserId(54321))
+
+    with pytest.raises(ActorMismatchError):
+        user.record_direct_contact_disclosure(
+            actor=foreign_actor,
+            action=DirectContactDisclosureAction.GRANTED,
+            version="v1",
+            recorded_at=NOW,
+        )
+    with pytest.raises(ActorMismatchError):
+        user.update_legal_records(
+            actor=foreign_actor, recorded_at=NOW, accepted_terms_version=None
+        )
+    with pytest.raises(ActorMismatchError):
+        protected_read_allowed(foreign_actor, user, REQUIRED, operation_authorized=True)
+
+
+def test_protected_read_does_not_accept_a_truthy_permission_value() -> None:
+    assert not protected_read_allowed(
+        ACTOR, register(), REQUIRED, operation_authorized=cast(bool, "denied")
+    )

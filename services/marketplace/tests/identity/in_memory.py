@@ -2,7 +2,11 @@
 
 from types import TracebackType
 
-from marketplace.identity.application import IdentityRepository, IdentityUnitOfWork
+from marketplace.identity.application import (
+    ConcurrentIdentityUpdateError,
+    IdentityRepository,
+    IdentityUnitOfWork,
+)
 from marketplace.identity.domain import (
     DuplicateRegistrationError,
     RegisteredUser,
@@ -28,6 +32,7 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
         self.saves = 0
         self.commits = 0
         self._staged: dict[TelegramUserId, RegisteredUser] = {}
+        self._observed: dict[TelegramUserId, RegisteredUser | None] = {}
         self._insertions: set[TelegramUserId] = set()
         self._active = False
 
@@ -55,7 +60,10 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
     ) -> RegisteredUser | None:
         self._require_active()
         self.lookups.append(telegram_user_id)
-        return self._staged.get(telegram_user_id, self.committed.get(telegram_user_id))
+        observed = self._observed.setdefault(
+            telegram_user_id, self.committed.get(telegram_user_id)
+        )
+        return self._staged.get(telegram_user_id, observed)
 
     async def add(self, user: RegisteredUser) -> None:
         self._require_active()
@@ -72,9 +80,10 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
         self._require_active()
         self.saves += 1
         telegram_user_id = user.telegram_identity.telegram_user_id
-        existing = self._staged.get(
+        observed = self._observed.setdefault(
             telegram_user_id, self.committed.get(telegram_user_id)
         )
+        existing = self._staged.get(telegram_user_id, observed)
         if existing is None or existing.user_id != user.user_id:
             raise LookupError("Cannot save an unknown registered user")
         self._staged[telegram_user_id] = user
@@ -88,14 +97,24 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
         # Another unit of work can commit an insertion after this one stages it.
         if not self._insertions.isdisjoint(self.committed):
             raise DuplicateRegistrationError("Telegram user ID is already registered")
+        for telegram_user_id in self._staged.keys() - self._insertions:
+            if (
+                self.committed.get(telegram_user_id)
+                is not self._observed[telegram_user_id]
+            ):
+                raise ConcurrentIdentityUpdateError(
+                    "Registered user changed during update"
+                )
         self.committed.update(self._staged)
         self._staged.clear()
+        self._observed.clear()
         self._insertions.clear()
         self.commits += 1
 
     async def rollback(self) -> None:
         self._require_active()
         self._staged.clear()
+        self._observed.clear()
         self._insertions.clear()
 
     def _require_active(self) -> None:

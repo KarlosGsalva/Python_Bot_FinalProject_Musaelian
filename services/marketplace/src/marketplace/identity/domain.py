@@ -1,9 +1,11 @@
-"""Trusted Telegram identity, registration, and private profile rules."""
+"""Trusted identity, registration, consent, and identity access policies."""
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
+from typing import Literal
 from unicodedata import category
 from uuid import UUID
 
@@ -78,18 +80,18 @@ class TrustedTelegramIdentity:
             raise ActorMismatchError("Claimed Telegram user ID does not match actor")
 
 
-def _legal_version(version: str) -> str:
+def _policy_version(version: str) -> str:
     if not isinstance(version, str):
-        raise IdentityValidationError("Legal document version must be a string")
+        raise IdentityValidationError("Policy version must be a string")
     version = version.strip()
     if not version:
-        raise IdentityValidationError("Legal document version must not be blank")
+        raise IdentityValidationError("Policy version must not be blank")
     return version
 
 
 def _utc_timestamp(timestamp: datetime) -> datetime:
     if not isinstance(timestamp, datetime) or timestamp.utcoffset() != timedelta(0):
-        raise IdentityValidationError("Legal record timestamp must be UTC-aware")
+        raise IdentityValidationError("Record timestamp must be UTC-aware")
     return timestamp.astimezone(UTC)
 
 
@@ -99,7 +101,7 @@ class TermsOfServiceAcceptance:
     accepted_at: datetime
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "version", _legal_version(self.version))
+        object.__setattr__(self, "version", _policy_version(self.version))
         object.__setattr__(self, "accepted_at", _utc_timestamp(self.accepted_at))
 
 
@@ -109,7 +111,7 @@ class PrivacyNoticeAcknowledgment:
     acknowledged_at: datetime
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "version", _legal_version(self.version))
+        object.__setattr__(self, "version", _policy_version(self.version))
         object.__setattr__(
             self, "acknowledged_at", _utc_timestamp(self.acknowledged_at)
         )
@@ -121,9 +123,9 @@ class RequiredLegalVersions:
     privacy_notice_version: str
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "terms_version", _legal_version(self.terms_version))
+        object.__setattr__(self, "terms_version", _policy_version(self.terms_version))
         object.__setattr__(
-            self, "privacy_notice_version", _legal_version(self.privacy_notice_version)
+            self, "privacy_notice_version", _policy_version(self.privacy_notice_version)
         )
 
     def matches(
@@ -137,6 +139,41 @@ class RequiredLegalVersions:
             and isinstance(privacy_notice_acknowledgment, PrivacyNoticeAcknowledgment)
             and privacy_notice_acknowledgment.version == self.privacy_notice_version
         )
+
+
+class DirectContactDisclosureAction(Enum):
+    GRANTED = auto()
+    WITHDRAWN = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class DirectContactDisclosureRecord:
+    action: DirectContactDisclosureAction
+    version: str
+    recorded_at: datetime
+    purpose: Literal["DIRECT_CONTACT_DISCLOSURE"] = field(
+        default="DIRECT_CONTACT_DISCLOSURE", init=False
+    )
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.action, DirectContactDisclosureAction):
+            raise IdentityValidationError("Invalid direct contact disclosure action")
+        object.__setattr__(self, "version", _policy_version(self.version))
+        object.__setattr__(self, "recorded_at", _utc_timestamp(self.recorded_at))
+
+
+def _apply_legal_record_update[Record](
+    current: Record | None,
+    history: tuple[Record, ...],
+    version: str | None | Unset,
+    create_record: Callable[[str], Record],
+) -> tuple[Record | None, tuple[Record, ...]]:
+    if version is UNSET:
+        return current, history
+    updated = None if version is None else create_record(version)
+    if current is not None and current != updated:
+        history += (current,)
+    return updated, history
 
 
 def _has_control_characters(value: str) -> bool:
@@ -188,6 +225,15 @@ def _normalize_email(email: str | None) -> str | None:
     return f"{local}@{domain.lower()}"
 
 
+def _require_record_tuple(
+    records: tuple[object, ...], record_type: type[object], description: str
+) -> None:
+    if not isinstance(records, tuple) or not all(
+        isinstance(record, record_type) for record in records
+    ):
+        raise IdentityValidationError(f"Invalid {description}")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RegisteredUser:
     """A completed registration with effective legal records, if any.
@@ -203,26 +249,45 @@ class RegisteredUser:
     privacy_notice_acknowledgment: PrivacyNoticeAcknowledgment | None
     phone: str | None = field(default=None, repr=False)
     email: str | None = field(default=None, repr=False)
+    past_terms_acceptances: tuple[TermsOfServiceAcceptance, ...] = ()
+    past_privacy_notice_acknowledgments: tuple[PrivacyNoticeAcknowledgment, ...] = ()
+    direct_contact_disclosure_history: tuple[DirectContactDisclosureRecord, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.user_id, UserId):
             raise IdentityValidationError("A validated internal user ID is required")
         if not isinstance(self.telegram_identity, TrustedTelegramIdentity):
             raise IdentityValidationError("A trusted Telegram identity is required")
-        if self.terms_acceptance is not None and not isinstance(
-            self.terms_acceptance, TermsOfServiceAcceptance
-        ):
-            raise IdentityValidationError("Invalid Terms of Service acceptance record")
-        if self.privacy_notice_acknowledgment is not None and not isinstance(
-            self.privacy_notice_acknowledgment, PrivacyNoticeAcknowledgment
-        ):
-            raise IdentityValidationError(
-                "Invalid Privacy Notice acknowledgment record"
-            )
+        self._validate_records()
         display_name = _normalize_display_name(self.display_name)
         object.__setattr__(self, "display_name", display_name)
         object.__setattr__(self, "phone", _normalize_phone(self.phone))
         object.__setattr__(self, "email", _normalize_email(self.email))
+
+    def _validate_records(self) -> None:
+        if not isinstance(self.terms_acceptance, TermsOfServiceAcceptance | None):
+            raise IdentityValidationError("Invalid Terms of Service acceptance record")
+        if not isinstance(
+            self.privacy_notice_acknowledgment, PrivacyNoticeAcknowledgment | None
+        ):
+            raise IdentityValidationError(
+                "Invalid Privacy Notice acknowledgment record"
+            )
+        _require_record_tuple(
+            self.past_terms_acceptances,
+            TermsOfServiceAcceptance,
+            "Terms acceptance history",
+        )
+        _require_record_tuple(
+            self.past_privacy_notice_acknowledgments,
+            PrivacyNoticeAcknowledgment,
+            "Privacy Notice acknowledgment history",
+        )
+        _require_record_tuple(
+            self.direct_contact_disclosure_history,
+            DirectContactDisclosureRecord,
+            "direct contact disclosure history",
+        )
 
     def sync_telegram_username(self, actor: TrustedTelegramIdentity) -> RegisteredUser:
         actor.assert_actor_id(self.telegram_identity.telegram_user_id.value)
@@ -245,6 +310,65 @@ class RegisteredUser:
             email=self.email if email is UNSET else email,
         )
 
+    def update_legal_records(
+        self,
+        *,
+        actor: TrustedTelegramIdentity,
+        recorded_at: datetime,
+        accepted_terms_version: str | None | Unset = UNSET,
+        acknowledged_privacy_notice_version: str | None | Unset = UNSET,
+    ) -> RegisteredUser:
+        """Renew or clear effective legal records, archiving replaced records."""
+        actor.assert_actor_id(self.telegram_identity.telegram_user_id.value)
+        recorded_at = _utc_timestamp(recorded_at)
+        terms, past_terms = _apply_legal_record_update(
+            self.terms_acceptance,
+            self.past_terms_acceptances,
+            accepted_terms_version,
+            lambda version: TermsOfServiceAcceptance(version, recorded_at),
+        )
+        privacy, past_privacy = _apply_legal_record_update(
+            self.privacy_notice_acknowledgment,
+            self.past_privacy_notice_acknowledgments,
+            acknowledged_privacy_notice_version,
+            lambda version: PrivacyNoticeAcknowledgment(version, recorded_at),
+        )
+        return replace(
+            self,
+            terms_acceptance=terms,
+            privacy_notice_acknowledgment=privacy,
+            past_terms_acceptances=past_terms,
+            past_privacy_notice_acknowledgments=past_privacy,
+        )
+
+    def record_direct_contact_disclosure(
+        self,
+        *,
+        actor: TrustedTelegramIdentity,
+        action: DirectContactDisclosureAction,
+        version: str,
+        recorded_at: datetime,
+    ) -> RegisteredUser:
+        actor.assert_actor_id(self.telegram_identity.telegram_user_id.value)
+        record = DirectContactDisclosureRecord(action, version, recorded_at)
+        return replace(
+            self,
+            direct_contact_disclosure_history=self.direct_contact_disclosure_history
+            + (record,),
+        )
+
+    def has_current_direct_contact_disclosure(
+        self, required_disclosure_consent_version: str
+    ) -> bool:
+        required_version = _policy_version(required_disclosure_consent_version)
+        if not self.direct_contact_disclosure_history:
+            return False
+        latest = self.direct_contact_disclosure_history[-1]
+        return (
+            latest.action is DirectContactDisclosureAction.GRANTED
+            and latest.version == required_version
+        )
+
 
 class RegistrationState(Enum):
     UNREGISTERED = auto()
@@ -265,6 +389,34 @@ def registration_state(
     ):
         return RegistrationState.REGISTERED_CURRENT
     return RegistrationState.REGISTERED_REQUIRES_LEGAL_RECORDS
+
+
+def protected_read_allowed(
+    actor: TrustedTelegramIdentity,
+    user: RegisteredUser | None,
+    required_versions: RequiredLegalVersions,
+    *,
+    operation_authorized: bool,
+) -> bool:
+    state = registration_state(actor, user, required_versions)
+    return (
+        state is RegistrationState.REGISTERED_CURRENT and operation_authorized is True
+    )
+
+
+def stamp_registration_legal_records(
+    accepted_terms_version: str | None,
+    acknowledged_privacy_notice_version: str | None,
+    recorded_at: datetime,
+) -> tuple[TermsOfServiceAcceptance | None, PrivacyNoticeAcknowledgment | None]:
+    return (
+        TermsOfServiceAcceptance(accepted_terms_version, recorded_at)
+        if accepted_terms_version is not None
+        else None,
+        PrivacyNoticeAcknowledgment(acknowledged_privacy_notice_version, recorded_at)
+        if acknowledged_privacy_notice_version is not None
+        else None,
+    )
 
 
 def register_user(
