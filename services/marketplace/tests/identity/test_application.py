@@ -9,15 +9,15 @@ from uuid import UUID
 
 import pytest
 
-from marketplace.identity.application import (
+from marketplace.identity.application.ports import (
     ConcurrentIdentityUpdateError,
     EntryResult,
-    IdentityService,
     IdentityUnitOfWork,
     ProfileAccessDeniedError,
     ProtectedReadAccessDeniedError,
     UnregisteredUserError,
 )
+from marketplace.identity.application.service import IdentityService
 from marketplace.identity.domain.legal import (
     DirectContactDisclosureAction,
     PrivacyNoticeAcknowledgment,

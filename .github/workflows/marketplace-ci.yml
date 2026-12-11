@@ -82,7 +82,10 @@ jobs:
               "marketplace.identity.domain.values": "marketplace/identity/domain/values.py",
               "marketplace.identity.domain.legal": "marketplace/identity/domain/legal.py",
               "marketplace.identity.domain.user": "marketplace/identity/domain/user.py",
-              "marketplace.identity.application": "marketplace/identity/application.py",
+              "marketplace.identity.domain.permissions": "marketplace/identity/domain/permissions.py",
+              "marketplace.identity.application.ports": "marketplace/identity/application/ports.py",
+              "marketplace.identity.application.service": "marketplace/identity/application/service.py",
+              "marketplace.identity.application.authorization": "marketplace/identity/application/authorization.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()

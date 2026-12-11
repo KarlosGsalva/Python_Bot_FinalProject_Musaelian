@@ -2,15 +2,18 @@
 
 from types import TracebackType
 
-from marketplace.identity.application import (
+from marketplace.identity.application.ports import (
+    AdministrativeAccessRepository,
     ConcurrentIdentityUpdateError,
     IdentityRepository,
     IdentityUnitOfWork,
 )
+from marketplace.identity.domain.permissions import AdministrativeAccess
 from marketplace.identity.domain.user import RegisteredUser
 from marketplace.identity.domain.values import (
     DuplicateRegistrationError,
     TelegramUserId,
+    UserId,
 )
 
 
@@ -19,15 +22,20 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
         self,
         committed: dict[TelegramUserId, RegisteredUser] | None = None,
         *,
+        administrative_access: dict[UserId, AdministrativeAccess] | None = None,
         fail_on_add: bool = False,
         fail_on_save: bool = False,
         fail_on_commit: bool = False,
     ) -> None:
         self.committed = committed if committed is not None else {}
+        self.committed_administrative_access = (
+            administrative_access if administrative_access is not None else {}
+        )
         self.fail_on_add = fail_on_add
         self.fail_on_save = fail_on_save
         self.fail_on_commit = fail_on_commit
         self.lookups: list[TelegramUserId] = []
+        self.administrative_access_lookups: list[UserId] = []
         self.adds = 0
         self.saves = 0
         self.commits = 0
@@ -38,6 +46,10 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
 
     @property
     def identities(self) -> IdentityRepository:
+        return self
+
+    @property
+    def administrative_access(self) -> AdministrativeAccessRepository:
         return self
 
     async def __aenter__(self) -> InMemoryIdentityUnitOfWork:
@@ -75,6 +87,11 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
         self._insertions.add(telegram_user_id)
         if self.fail_on_add:
             raise RuntimeError("Injected add failure")
+
+    async def get_by_user_id(self, user_id: UserId) -> AdministrativeAccess | None:
+        self._require_active()
+        self.administrative_access_lookups.append(user_id)
+        return self.committed_administrative_access.get(user_id)
 
     async def save(self, user: RegisteredUser) -> None:
         self._require_active()
