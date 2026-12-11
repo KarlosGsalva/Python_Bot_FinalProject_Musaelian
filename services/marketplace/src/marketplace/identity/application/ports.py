@@ -50,13 +50,23 @@ class IdentityRepository(Protocol):
 
 
 class AdministrativeAccessRepository(Protocol):
-    """Read current effective grants from authoritative storage."""
+    """Access current effective grants within the active unit of work."""
 
     async def get_by_user_id(self, user_id: UserId) -> AdministrativeAccess | None: ...
 
+    async def get_super_moderator(self) -> AdministrativeAccess | None: ...
+
+    async def save(self, access: AdministrativeAccess) -> None:
+        """Persist a grant change with sole-supermoderator and stale-write checks.
+
+        Raise SuperModeratorAlreadyExistsError for a competing appointment or
+        ConcurrentIdentityUpdateError for a stale update here or at commit.
+        """
+        ...
+
 
 class IdentityUnitOfWork(Protocol):
-    """Atomically persist identity changes and enforce Telegram ID uniqueness."""
+    """Atomically persist identity and administrative access changes."""
 
     @property
     def identities(self) -> IdentityRepository: ...

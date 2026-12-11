@@ -86,6 +86,7 @@ jobs:
               "marketplace.identity.application.ports": "marketplace/identity/application/ports.py",
               "marketplace.identity.application.service": "marketplace/identity/application/service.py",
               "marketplace.identity.application.authorization": "marketplace/identity/application/authorization.py",
+              "marketplace.identity.application.bootstrap": "marketplace/identity/application/bootstrap.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
