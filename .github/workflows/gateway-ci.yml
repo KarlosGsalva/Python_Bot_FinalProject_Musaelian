@@ -80,6 +80,7 @@ jobs:
           site_packages = Path(get_path("purelib")).resolve()
           module_paths = {
               "telegram_gateway": "telegram_gateway/__init__.py",
+              "telegram_gateway.logging": "telegram_gateway/logging.py",
               "telegram_gateway.bot.settings": "telegram_gateway/bot/settings.py",
               "telegram_gateway.bot.fsm": "telegram_gateway/bot/fsm.py",
               "telegram_gateway.bot.rendering": "telegram_gateway/bot/rendering.py",

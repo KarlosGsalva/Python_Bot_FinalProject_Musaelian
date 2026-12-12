@@ -13,6 +13,7 @@ from telegram_gateway.identity.contract import GatewayTelegramActor as Actor
 from telegram_gateway.identity.domain.navigation import EntryNavigationView
 from telegram_gateway.identity.domain.navigation import NavigationAction as Action
 from telegram_gateway.identity.domain.navigation import NavigationScreen as Screen
+from telegram_gateway.logging import active_correlation_id
 
 
 class RegistrationStates(StatesGroup):
@@ -62,7 +63,9 @@ class _EntryHandlers:
         self, actor: Actor, state: FSMContext, link: str | None
     ) -> EntryNavigationView:
         await state.clear()
-        view = await self.service.handle_start(actor, pending_deep_link=link)
+        view = await self.service.handle_start(
+            actor, pending_deep_link=link, correlation_id=active_correlation_id()
+        )
         if view.pending_deep_link:
             await state.set_data({"pending_deep_link": view.pending_deep_link})
         return view
@@ -114,7 +117,9 @@ class _EntryHandlers:
         await ui.ask_name(message, suggested)
 
     async def protected(self, message: Message, actor: Actor, action: Action) -> None:
-        view = await self.service.handle_start(actor)
+        view = await self.service.handle_start(
+            actor, correlation_id=active_correlation_id()
+        )
         if view.screen != Screen.MAIN_MENU:
             await ui.show_view(message, view)
         elif action not in {option.action for option in view.options}:
@@ -182,6 +187,7 @@ class _EntryHandlers:
             accepted_terms_version=self.settings.terms_version,
             acknowledged_privacy_notice_version=self.settings.privacy_notice_version,
             pending_deep_link=data.get("pending_deep_link"),
+            correlation_id=active_correlation_id(),
         )
         await state.clear()
         await ui.show_view(message, view)

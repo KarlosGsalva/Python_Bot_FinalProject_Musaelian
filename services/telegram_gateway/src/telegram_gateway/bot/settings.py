@@ -1,3 +1,4 @@
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -5,6 +6,7 @@ from typing import Literal, Self
 from unicodedata import category
 
 from telegram_gateway.identity.infrastructure.settings import MarketplaceClientSettings
+from telegram_gateway.logging import parse_log_level
 from telegram_gateway.redis.settings import GatewayRedisSettings
 
 _TOKEN = "TELEGRAM_BOT_TOKEN"
@@ -29,6 +31,7 @@ class GatewayRuntimeSettings:
     terms_version: str
     privacy_notice_version: str
     update_mode: Literal["polling"] = "polling"
+    log_level: int = logging.INFO
 
     def __post_init__(self) -> None:
         if (
@@ -57,4 +60,5 @@ class GatewayRuntimeSettings:
             terms_version=environ.get(_TERMS, ""),
             privacy_notice_version=environ.get(_PRIVACY, ""),
             update_mode=mode,
+            log_level=parse_log_level(environ.get("GATEWAY_LOG_LEVEL")),
         )
