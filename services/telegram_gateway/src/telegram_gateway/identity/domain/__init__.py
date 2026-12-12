@@ -1,0 +1,1 @@
+"""Pure Gateway identity navigation."""
