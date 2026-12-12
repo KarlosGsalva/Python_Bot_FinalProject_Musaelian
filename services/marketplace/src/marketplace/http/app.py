@@ -19,6 +19,7 @@ from marketplace.db.engine import (
 from marketplace.db.settings import DatabaseSettings
 from marketplace.http.identity import IdentityEndpoints
 from marketplace.http.logging import configure_http_logging
+from marketplace.http.profile import ProfileEndpoints
 from marketplace.http.security import error_response, install_security
 from marketplace.http.settings import MarketplaceHttpSettings
 from marketplace.identity.application.ports import IdentityUnitOfWork
@@ -50,6 +51,11 @@ def create_app(
     identity = IdentityEndpoints(settings, identity_service, uow_factory)
     app.post("/api/v1/identity/enter")(identity.enter)
     app.post("/api/v1/identity/register", status_code=201)(identity.register)
+    profile = ProfileEndpoints(settings, identity_service, uow_factory)
+    app.get("/api/v1/identity/me")(profile.me)
+    app.patch("/api/v1/identity/me/profile")(profile.update_profile)
+    app.put("/api/v1/identity/me/legal-records")(profile.update_legal_records)
+    app.post("/api/v1/identity/me/direct-contact-disclosure")(profile.record_disclosure)
 
     _install_probes(app, readiness_check)
     return app

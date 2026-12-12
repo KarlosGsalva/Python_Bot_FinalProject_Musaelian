@@ -216,7 +216,7 @@ async def test_probes(client: httpx.AsyncClient, scenario: Scenario) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["/docs", "/redoc", "/openapi.json", "/api/v1/identity/me"]
+    "path", ["/docs", "/redoc", "/openapi.json", "/api/v1/identity/unknown"]
 )
 async def test_missing_routes(client: httpx.AsyncClient, path: str) -> None:
     response = await client.get(path, headers=HEADERS)

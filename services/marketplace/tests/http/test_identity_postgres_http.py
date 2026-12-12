@@ -32,12 +32,50 @@ from marketplace.identity.infrastructure.uow import PostgresIdentityUnitOfWork
 pytestmark = pytest.mark.postgres
 ENTER = "/api/v1/identity/enter"
 REGISTER = "/api/v1/identity/register"
+ME = "/api/v1/identity/me"
 USERNAME = "X-Actor-Telegram-Username"
 BODY = {
     "display_name": "Ada",
     "accepted_terms_version": "terms",
     "acknowledged_privacy_notice_version": "privacy",
 }
+
+
+async def exercise_profile(client: httpx.AsyncClient) -> None:
+    expected: dict[str, object] = BODY | {
+        "user_id": str(UUID(int=1)),
+        "telegram_username": "updated",
+        "phone": None,
+        "email": None,
+        "registration_state": "REGISTERED_CURRENT",
+        "direct_contact_disclosure": None,
+    }
+    initial = await client.get(ME)
+    assert initial.status_code == 200 and initial.json() == expected
+
+    async def verify(response: httpx.Response) -> None:
+        assert response.status_code == 200 and response.json() == expected
+        fresh = await client.get(ME)
+        assert fresh.status_code == 200 and fresh.json() == expected
+
+    changes = {
+        "display_name": "New",
+        "phone": "+12025550123",
+        "email": "a@example.test",
+    }
+    expected.update(changes)
+    await verify(await client.patch(f"{ME}/profile", json=changes))
+    for action in ("GRANTED", "WITHDRAWN"):
+        event = {"action": action, "version": "v1"}
+        expected["direct_contact_disclosure"] = event
+        await verify(await client.post(f"{ME}/direct-contact-disclosure", json=event))
+    for version, state in [
+        (None, "REGISTERED_REQUIRES_LEGAL_RECORDS"),
+        ("terms", "REGISTERED_CURRENT"),
+    ]:
+        record = {"accepted_terms_version": version}
+        expected.update(record, registration_state=state)
+        await verify(await client.put(f"{ME}/legal-records", json=record))
 
 
 async def exercise(engine: AsyncEngine) -> None:
@@ -93,9 +131,15 @@ async def exercise(engine: AsyncEngine) -> None:
                 "permissions": sorted(p.name for p in ALL_ADMIN_PERMISSIONS),
             },
         }
+        await exercise_profile(client)
         async with factory() as uow:
             saved = await uow.identities.get_by_telegram_user_id(TelegramUserId(42))
             assert saved and saved.telegram_identity.telegram_username == "updated"
+            assert [r.version for r in saved.past_terms_acceptances] == ["terms"]
+            assert [r.action.name for r in saved.direct_contact_disclosure_history] == [
+                "GRANTED",
+                "WITHDRAWN",
+            ]
 
 
 async def run_database(settings: DatabaseSettings) -> None:
