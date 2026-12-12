@@ -80,6 +80,7 @@ jobs:
           module_paths = {
               "marketplace": "marketplace/__init__.py",
               "marketplace.http.settings": "marketplace/http/settings.py",
+              "marketplace.http.logging": "marketplace/http/logging.py",
               "marketplace.http.security": "marketplace/http/security.py",
               "marketplace.http.identity": "marketplace/http/identity.py",
               "marketplace.http.app": "marketplace/http/app.py",

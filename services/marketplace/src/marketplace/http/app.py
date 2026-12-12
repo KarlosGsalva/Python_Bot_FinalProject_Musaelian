@@ -18,6 +18,7 @@ from marketplace.db.engine import (
 )
 from marketplace.db.settings import DatabaseSettings
 from marketplace.http.identity import IdentityEndpoints
+from marketplace.http.logging import configure_http_logging
 from marketplace.http.security import error_response, install_security
 from marketplace.http.settings import MarketplaceHttpSettings
 from marketplace.identity.application.ports import IdentityUnitOfWork
@@ -65,7 +66,8 @@ def _install_probes(
     async def ready(request: Request) -> Response:
         try:
             await readiness_check()
-        except Exception:
+        except Exception as exc:
+            request.state.failure_type = type(exc).__name__
             return error_response(request, 503, "UNAVAILABLE", "Service not ready")
         return JSONResponse({"status": "ready"})
 
@@ -75,6 +77,7 @@ def create_runtime_app(environ: Mapping[str, str] | None = None) -> FastAPI:
     settings = MarketplaceHttpSettings.from_env(env)
     database = DatabaseSettings.from_env(env)
     cache = RedisSettings.from_env(env)
+    configure_http_logging(level=settings.log_level)
     engine = create_database_engine(database)
     factory = partial(PostgresIdentityUnitOfWork, create_session_factory(engine))
     redis = create_redis_client(cache)

@@ -1,8 +1,10 @@
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Self
 
+from marketplace.http.logging import parse_log_level
 from marketplace.identity.domain.legal import (
     RequiredLegalVersions,
     normalize_policy_version,
@@ -23,6 +25,7 @@ def _version(environ: Mapping[str, str], key: str) -> str:
 class MarketplaceHttpSettings:
     gateway_service_token: str = field(repr=False)
     required_legal_versions: RequiredLegalVersions
+    log_level: int = logging.INFO
 
     def __post_init__(self) -> None:
         token = self.gateway_service_token
@@ -37,4 +40,5 @@ class MarketplaceHttpSettings:
                 _version(environ, "MARKETPLACE_REQUIRED_TERMS_VERSION"),
                 _version(environ, "MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION"),
             ),
+            log_level=parse_log_level(environ.get("MARKETPLACE_LOG_LEVEL")),
         )

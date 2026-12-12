@@ -2,6 +2,7 @@
 
 import hmac
 import re
+import time
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
@@ -11,6 +12,11 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
+from marketplace.http.logging import (
+    bind_correlation_id,
+    log_http_outcome,
+    reset_correlation_id,
+)
 from marketplace.http.settings import MarketplaceHttpSettings
 from marketplace.identity.application import ports, rate_limits
 from marketplace.identity.domain import permissions, values
@@ -68,6 +74,7 @@ def trusted_actor(headers: Headers) -> values.TrustedTelegramIdentity:
 def error_response(
     request: Request, status: int, code: str, message: str
 ) -> JSONResponse:
+    request.state.error_code = code
     error = {
         "code": code,
         "message": message,
@@ -92,6 +99,8 @@ async def _failure(request: Request, exc: Exception) -> JSONResponse:
         else code.replace("_", " ").capitalize()
     )
     response = error_response(request, status, code, message)
+    if status in (500, 503):
+        request.state.failure_type = type(exc).__name__
     if isinstance(exc, rate_limits.RateLimitExceededError):
         response.headers["Retry-After"] = str(exc.retry_after_seconds)
     if status == 401:
@@ -102,6 +111,24 @@ async def _failure(request: Request, exc: Exception) -> JSONResponse:
     return response
 
 
+async def _dispatch(
+    request: Request,
+    call_next: RequestResponseEndpoint,
+    settings: MarketplaceHttpSettings,
+) -> Response:
+    try:
+        path = request.scope["path"]
+        root = request.scope.get("root_path", "")
+        if path.startswith(root + "/"):
+            path = path.removeprefix(root)
+        if path.startswith("/api/v1/"):
+            request.state.caller = authenticate(request.headers, settings)
+        return await call_next(request)
+    except Exception as exc:
+        # Handle unexpected failures here so the server never logs a raw traceback.
+        return await _failure(request, exc)
+
+
 def install_security(app: FastAPI, settings: MarketplaceHttpSettings) -> None:
     app.add_exception_handler(HTTPException, _failure)
     app.add_exception_handler(RequestValidationError, _failure)
@@ -110,19 +137,23 @@ def install_security(app: FastAPI, settings: MarketplaceHttpSettings) -> None:
     async def gateway_boundary(
         request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
+        started = time.monotonic()
         traces = request.headers.getlist(_TRACE)
         trace = resolve_correlation_id(traces[0] if len(traces) == 1 else None)
         request.state.correlation_id = trace
+        token = bind_correlation_id(trace)
         try:
-            path = request.scope["path"]
-            root = request.scope.get("root_path", "")
-            if path.startswith(root + "/"):
-                path = path.removeprefix(root)
-            if path.startswith("/api/v1/"):
-                request.state.caller = authenticate(request.headers, settings)
-            response = await call_next(request)
-        except Exception as exc:
-            # Handle unexpected failures here so the server never logs a raw traceback.
-            response = await _failure(request, exc)
-        response.headers[_TRACE] = trace
-        return response
+            response = await _dispatch(request, call_next, settings)
+            response.headers[_TRACE] = trace
+            log_http_outcome(
+                method=request.method,
+                route=getattr(request.scope.get("route"), "path", "unmatched"),
+                status_code=response.status_code,
+                caller=getattr(request.state, "caller", "anonymous"),
+                error_code=getattr(request.state, "error_code", None),
+                duration_ms=(time.monotonic() - started) * 1000,
+                failure_type=getattr(request.state, "failure_type", None),
+            )
+            return response
+        finally:
+            reset_correlation_id(token)
