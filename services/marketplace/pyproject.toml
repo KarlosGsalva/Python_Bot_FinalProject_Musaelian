@@ -2,7 +2,11 @@
 name = "marketplace"
 version = "0.1.0"
 requires-python = ">=3.14,<3.15"
-dependencies = []
+dependencies = [
+    "alembic==1.20.1",
+    "psycopg[binary]==3.3.10",
+    "sqlalchemy[asyncio]==2.1.10",
+]
 
 [build-system]
 requires = ["uv_build==0.13.13"]
