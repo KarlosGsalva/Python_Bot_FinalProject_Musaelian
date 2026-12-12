@@ -5,13 +5,15 @@ import subprocess
 import sys
 from asyncio import run
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from aiogram import Bot
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.fsm.storage.base import DefaultKeyBuilder
 from aiogram.fsm.storage.redis import RedisStorage
+from aiogram.methods import SendMessage
 from redis.asyncio import Redis
 from redis.exceptions import AuthenticationError
 
@@ -34,6 +36,8 @@ ENV = {
     "GATEWAY_MARKETPLACE_SERVICE_TOKEN": "test-service-token",
     "GATEWAY_REDIS_URL": "redis://gateway_fsm:disposable@127.0.0.1:6380/0",
     "GATEWAY_FSM_TTL_SECONDS": "120",
+    "GATEWAY_TERMS_VERSION": " terms-v1 ",
+    "GATEWAY_PRIVACY_NOTICE_VERSION": " privacy-v1 ",
 }
 
 
@@ -41,6 +45,8 @@ def test_settings_use_only_supplied_mapping(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("GATEWAY_UPDATE_MODE", "webhook")
     settings = GatewayRuntimeSettings.from_env(ENV)
     assert settings.bot_token == TOKEN
+    assert settings.terms_version == "terms-v1"
+    assert settings.privacy_notice_version == "privacy-v1"
     assert settings.update_mode == "polling"
     assert settings == GatewayRuntimeSettings.from_env(
         ENV | {"GATEWAY_UPDATE_MODE": "polling"}
@@ -111,6 +117,23 @@ def test_invalid_environment(name: str, value: str) -> None:
     assert error.value.args == (name,)
 
 
+@pytest.mark.parametrize(
+    "key", ["GATEWAY_TERMS_VERSION", "GATEWAY_PRIVACY_NOTICE_VERSION"]
+)
+@pytest.mark.parametrize(
+    "value", [None, "", "  ", "x\t", "a\x00b", "v\u2028x", "v\x85"]
+)
+def test_invalid_policy_version(key: str, value: str | None) -> None:
+    env = ENV.copy()
+    if value is None:
+        del env[key]
+    else:
+        env[key] = value
+    with pytest.raises(ValueError) as error:
+        GatewayRuntimeSettings.from_env(env)
+    assert error.value.args == (key,)
+
+
 def test_lazy_runtime() -> None:
     settings = GatewayRuntimeSettings.from_env(ENV)
     with (
@@ -126,6 +149,10 @@ def test_lazy_runtime() -> None:
         assert runtime.bot.default.parse_mode == ParseMode.HTML
         assert isinstance(runtime.storage, RedisStorage)
         assert runtime.dispatcher.storage is runtime.storage
+        assert runtime.dispatcher.resolve_used_update_types() == [
+            "callback_query",
+            "message",
+        ]
         assert runtime.storage.redis is runtime.redis
         assert isinstance(runtime.storage.key_builder, DefaultKeyBuilder)
         assert runtime.storage.key_builder.prefix == "gateway:fsm"
@@ -223,3 +250,44 @@ def test_identity_core_imports(layer: str) -> None:
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imports.add(node.module.split(".")[0])
         assert imports.isdisjoint({"aiogram", "redis", "httpx", "marketplace"}), path
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "succeeds", "attempts", "sleeps"),
+    [
+        (3, True, 2, [3, 1]),
+        (10, True, 2, [10, 1]),
+        (-1, True, 2, [0, 1]),
+        (3, False, 2, [3]),
+        (11, False, 1, []),
+    ],
+)
+def test_interactive_reply_pacing_and_bounded_retry(
+    retry_after: int, succeeds: bool, attempts: int, sleeps: list[int]
+) -> None:
+    async def exercise() -> None:
+        runtime = create_gateway_runtime(GatewayRuntimeSettings.from_env(ENV))
+        send = SendMessage(chat_id=123, text="Проверка")
+        limited = TelegramRetryAfter(
+            method=send, message="limited", retry_after=retry_after
+        )
+        try:
+            with (
+                patch.object(
+                    runtime.bot.session, "make_request", new_callable=AsyncMock
+                ) as request,
+                patch("asyncio.sleep", new_callable=AsyncMock) as delay,
+            ):
+                if succeeds:
+                    request.side_effect = [limited, True]
+                    await runtime.bot(send)
+                else:
+                    request.side_effect = limited
+                    with pytest.raises(TelegramRetryAfter):
+                        await runtime.bot(send)
+                assert request.await_count == attempts
+                assert delay.await_args_list == [call(seconds) for seconds in sleeps]
+        finally:
+            await runtime.aclose()
+
+    run(exercise())
