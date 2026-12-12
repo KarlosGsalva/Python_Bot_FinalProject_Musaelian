@@ -19,9 +19,11 @@ from marketplace.db.engine import (
 from marketplace.db.settings import DatabaseSettings
 from marketplace.http.identity import IdentityEndpoints
 from marketplace.http.logging import configure_http_logging
+from marketplace.http.moderators import ModeratorEndpoints
 from marketplace.http.profile import ProfileEndpoints
 from marketplace.http.security import error_response, install_security
 from marketplace.http.settings import MarketplaceHttpSettings
+from marketplace.identity.application.grants import ModeratorGrantService
 from marketplace.identity.application.ports import IdentityUnitOfWork
 from marketplace.identity.application.rate_limits import PreventiveRateLimitService
 from marketplace.identity.application.service import IdentityService
@@ -38,6 +40,7 @@ def create_app(
     identity_service: IdentityService,
     uow_factory: Callable[[], IdentityUnitOfWork],
     readiness_check: Callable[[], Awaitable[None]],
+    moderator_grant_service: ModeratorGrantService | None = None,
     lifespan: Lifespan[FastAPI] | None = None,
 ) -> FastAPI:
     app = FastAPI(
@@ -48,6 +51,24 @@ def create_app(
         redirect_slashes=False,
     )
     install_security(app, settings)
+    if moderator_grant_service is None:
+        moderator_grant_service = ModeratorGrantService(
+            uow_factory, clock=lambda: datetime.now(UTC)
+        )
+    _install_identity_routes(
+        app, settings, identity_service, uow_factory, moderator_grant_service
+    )
+    _install_probes(app, readiness_check)
+    return app
+
+
+def _install_identity_routes(
+    app: FastAPI,
+    settings: MarketplaceHttpSettings,
+    identity_service: IdentityService,
+    uow_factory: Callable[[], IdentityUnitOfWork],
+    moderator_grant_service: ModeratorGrantService,
+) -> None:
     identity = IdentityEndpoints(settings, identity_service, uow_factory)
     app.post("/api/v1/identity/enter")(identity.enter)
     app.post("/api/v1/identity/register", status_code=201)(identity.register)
@@ -57,8 +78,11 @@ def create_app(
     app.put("/api/v1/identity/me/legal-records")(profile.update_legal_records)
     app.post("/api/v1/identity/me/direct-contact-disclosure")(profile.record_disclosure)
 
-    _install_probes(app, readiness_check)
-    return app
+    moderators = ModeratorEndpoints(settings, moderator_grant_service)
+    app.post("/api/v1/identity/moderators/{target_user_id}/grants")(moderators.grant)
+    app.post("/api/v1/identity/moderators/{target_user_id}/revocations")(
+        moderators.revoke
+    )
 
 
 def _install_probes(

@@ -27,6 +27,7 @@ _ERRORS = {
     RequestValidationError: (422, "VALIDATION_ERROR"),
     values.ActorMismatchError: (403, "ACTOR_MISMATCH"),
     values.RequiredLegalRecordsError: (403, "LEGAL_RECORDS_REQUIRED"),
+    PermissionError: (403, "FORBIDDEN"),
     ports.AuthorizationDeniedError: (403, "FORBIDDEN"),
     ports.ProfileAccessDeniedError: (403, "FORBIDDEN"),
     ports.ProtectedReadAccessDeniedError: (403, "FORBIDDEN"),
