@@ -1,0 +1,33 @@
+x-redis: &redis
+  image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+  user: redis
+  entrypoint: ["/bin/sh", "/usr/local/bin/marketplace-redis-entrypoint.sh"]
+  volumes:
+    - ./redis/entrypoint.sh:/usr/local/bin/marketplace-redis-entrypoint.sh:ro
+  tmpfs:
+    - /tmp
+    - /data
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - REDISCLI_AUTH="$${MARKETPLACE_REDIS_PASSWORD}" redis-cli -h 127.0.0.1 --user marketplace_rl PING | grep -qx PONG
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+services:
+  redis-dev:
+    <<: *redis
+    ports:
+      - "127.0.0.1:${REDIS_DEV_PORT:-6379}:6379"
+    environment:
+      MARKETPLACE_REDIS_PASSWORD: ${MARKETPLACE_REDIS_PASSWORD:?Set a local Marketplace password}
+      GATEWAY_REDIS_PASSWORD: ${GATEWAY_REDIS_PASSWORD:?Set a local Gateway password}
+
+  redis-test:
+    <<: *redis
+    ports:
+      - "127.0.0.1:${REDIS_TEST_PORT:-6380}:6379"
+    environment:
+      MARKETPLACE_REDIS_PASSWORD: ${MARKETPLACE_TEST_REDIS_PASSWORD:?Set a test Marketplace password}
+      GATEWAY_REDIS_PASSWORD: ${GATEWAY_TEST_REDIS_PASSWORD:?Set a test Gateway password}

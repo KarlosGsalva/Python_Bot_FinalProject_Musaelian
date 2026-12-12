@@ -60,7 +60,7 @@ jobs:
       - name: Unit tests and core line coverage
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.marketplace-line" \
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres and not redis" \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/marketplace/tests \
             --cov --cov-config=pyproject.toml --cov-report=term-missing --cov-fail-under=90
 
@@ -81,6 +81,8 @@ jobs:
               "marketplace": "marketplace/__init__.py",
               "marketplace.db.settings": "marketplace/db/settings.py",
               "marketplace.db.engine": "marketplace/db/engine.py",
+              "marketplace.redis.settings": "marketplace/redis/settings.py",
+              "marketplace.redis.client": "marketplace/redis/client.py",
               "marketplace.identity.infrastructure.tables": "marketplace/identity/infrastructure/tables.py",
               "marketplace.identity.infrastructure.mapping": "marketplace/identity/infrastructure/mapping.py",
               "marketplace.identity.infrastructure.repository": "marketplace/identity/infrastructure/repository.py",
@@ -104,11 +106,11 @@ jobs:
               installed_path = Path(import_module(module_name).__file__).resolve()
               assert installed_path == site_packages / relative_path, installed_path
           installed = {dist.metadata["Name"].lower().replace("_", "-") for dist in distributions()}
-          required = {"marketplace", "sqlalchemy", "psycopg", "psycopg-binary", "alembic", "greenlet"}
+          required = {"marketplace", "sqlalchemy", "psycopg", "psycopg-binary", "alembic", "greenlet", "redis"}
           dev = {"pytest", "pytest-cov", "coverage", "ruff", "ty"}
           assert required <= installed, required - installed
           assert installed.isdisjoint(dev), installed & dev
-          for module in ("sqlalchemy", "psycopg", "alembic", "greenlet"):
+          for module in ("sqlalchemy", "psycopg", "alembic", "greenlet", "redis.asyncio"):
               import_module(module)
           print(f"Verified Marketplace wheel imports from {site_packages}")
           PY
@@ -143,7 +145,7 @@ jobs:
       - name: Core branch coverage
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.marketplace-branch" \
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres and not redis" \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/marketplace/tests \
             --cov --cov-config=pyproject.toml --cov-branch --cov-report=term-missing \
             -W error::pytest_cov.PytestCovWarning
