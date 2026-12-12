@@ -1,0 +1,136 @@
+name: Gateway CI
+
+on:
+  pull_request:
+    branches: [refactor/rebuild-marketplace]
+  push:
+    branches: [refactor/rebuild-marketplace]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUFF_NO_CACHE: "true"
+
+jobs:
+  gateway-core:
+    name: Gateway Core Quality Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install managed Python and sync dev dependencies
+        run: |
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/gateway-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Ruff lint
+        run: '"$UV_PROJECT_ENVIRONMENT/bin/ruff" check services/telegram_gateway'
+
+      - name: Ruff format check
+        run: '"$UV_PROJECT_ENVIRONMENT/bin/ruff" format --check services/telegram_gateway'
+
+      - name: ty type check
+        run: '"$UV_PROJECT_ENVIRONMENT/bin/ty" check --python "$UV_PROJECT_ENVIRONMENT" services/telegram_gateway'
+
+      - name: Unit tests and core line coverage
+        run: |
+          COVERAGE_FILE="$RUNNER_TEMP/.coverage.gateway-line" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/telegram_gateway/tests \
+            --cov --cov-config=services/telegram_gateway/pyproject.toml \
+            --cov-report=term-missing --cov-fail-under=90
+
+      - name: Verify isolated runtime wheel
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/gateway-runtime
+        run: |
+          uv sync --locked --package telegram-gateway --no-default-groups --no-editable
+          cd "$RUNNER_TEMP"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
+          from importlib import import_module
+          from importlib.metadata import distributions
+          from pathlib import Path
+          from sysconfig import get_path
+
+          site_packages = Path(get_path("purelib")).resolve()
+          module_paths = {
+              "telegram_gateway": "telegram_gateway/__init__.py",
+              "telegram_gateway.identity.contract": "telegram_gateway/identity/contract.py",
+              "telegram_gateway.identity.domain.navigation": "telegram_gateway/identity/domain/navigation.py",
+              "telegram_gateway.identity.application.entry": "telegram_gateway/identity/application/entry.py",
+          }
+          for module_name, relative_path in module_paths.items():
+              installed_path = Path(import_module(module_name).__file__).resolve()
+              assert installed_path == site_packages / relative_path, installed_path
+          installed = [dist.name for dist in distributions()]
+          assert installed == ["telegram-gateway"], installed
+          print(f"Verified Gateway wheel imports from {site_packages}")
+          PY
+
+  gateway-diagnostics:
+    name: Gateway Core Diagnostics
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install managed Python and sync dev dependencies
+        id: sync
+        run: |
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/gateway-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Core branch coverage
+        run: |
+          COVERAGE_FILE="$RUNNER_TEMP/.coverage.gateway-branch" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/telegram_gateway/tests \
+            --cov --cov-config=services/telegram_gateway/pyproject.toml \
+            --cov-branch --cov-report=term-missing -W error::pytest_cov.PytestCovWarning
+
+      - name: McCabe complexity (C901)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: |
+          printf '### McCabe complexity (C901)\n\n```text\n' >> "$GITHUB_STEP_SUMMARY"
+          "$UV_PROJECT_ENVIRONMENT/bin/ruff" check --select C901 --exit-zero services/telegram_gateway \
+            2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '```\n' >> "$GITHUB_STEP_SUMMARY"
