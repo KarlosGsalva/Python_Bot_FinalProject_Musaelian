@@ -60,7 +60,7 @@ jobs:
       - name: Unit tests and core line coverage
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.marketplace-line" \
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres" \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/marketplace/tests \
             --cov --cov-config=pyproject.toml --cov-report=term-missing --cov-fail-under=90
 
@@ -138,7 +138,7 @@ jobs:
       - name: Core branch coverage
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.marketplace-branch" \
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres" \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/marketplace/tests \
             --cov --cov-config=pyproject.toml --cov-branch --cov-report=term-missing \
             -W error::pytest_cov.PytestCovWarning
@@ -150,3 +150,104 @@ jobs:
           "$UV_PROJECT_ENVIRONMENT/bin/ruff" check --select C901 --exit-zero services/marketplace \
             2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+
+  marketplace-postgres-integration:
+    name: Marketplace PostgreSQL Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install managed Python and sync dev dependencies
+        run: |
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/marketplace-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Start disposable PostgreSQL
+        env:
+          MARKETPLACE_DB_PORT: "55479"
+        run: |
+          POSTGRES_PASSWORD=$(openssl rand -hex 32)
+          MARKETPLACE_MIGRATOR_PASSWORD=$(openssl rand -hex 32)
+          MARKETPLACE_APP_PASSWORD=$(openssl rand -hex 32)
+          printf '::add-mask::%s\n' "$POSTGRES_PASSWORD" "$MARKETPLACE_MIGRATOR_PASSWORD" "$MARKETPLACE_APP_PASSWORD"
+          export POSTGRES_PASSWORD MARKETPLACE_MIGRATOR_PASSWORD MARKETPLACE_APP_PASSWORD
+          docker compose --env-file /dev/null -p ci-marketplace-db -f docker/marketplace-db.compose.yml \
+            up -d --wait --wait-timeout 90
+
+          host="127.0.0.1:$MARKETPLACE_DB_PORT"
+          app_url="postgresql+psycopg://marketplace_app:$MARKETPLACE_APP_PASSWORD@$host/marketplace_test"
+          migration_url="postgresql+psycopg://marketplace_migrator:$MARKETPLACE_MIGRATOR_PASSWORD@$host/marketplace_test"
+          printf '::add-mask::%s\n' "$app_url" "$migration_url"
+          printf 'MARKETPLACE_TEST_DATABASE_URL=%s\nMARKETPLACE_TEST_MIGRATION_DATABASE_URL=%s\n' \
+            "$app_url" "$migration_url" >> "$GITHUB_ENV"
+
+      - name: Verify Alembic round trip
+        run: |
+          export MARKETPLACE_MIGRATION_DATABASE_URL="$MARKETPLACE_TEST_MIGRATION_DATABASE_URL"
+          unset MARKETPLACE_TEST_DATABASE_URL MARKETPLACE_TEST_MIGRATION_DATABASE_URL
+          alembic=("$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m alembic -c services/marketplace/alembic.ini)
+          "${alembic[@]}" upgrade head
+          "${alembic[@]}" current
+          "${alembic[@]}" downgrade base
+          "${alembic[@]}" upgrade head
+          "${alembic[@]}" current
+
+      - name: Run PostgreSQL tests and reject skipped or empty suites
+        run: |
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m postgres services/marketplace/tests \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/postgres-junit.xml"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/postgres-junit.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          suites = ET.parse(sys.argv[1]).findall("testsuite")
+          counts = {
+              key: sum(int(suite.attrib[key]) for suite in suites)
+              for key in ("tests", "skipped", "failures", "errors")
+          }
+          print(counts)
+          if counts["tests"] <= 0 or counts["skipped"] or counts["failures"] or counts["errors"]:
+              sys.exit("Expected a nonempty PostgreSQL suite with all tests passing")
+          PY
+
+      - name: Verify the development database stayed empty
+        run: |
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
+          import os
+          from urllib.parse import urlsplit
+
+          import psycopg
+
+          app = urlsplit(os.environ["MARKETPLACE_TEST_DATABASE_URL"])
+          with psycopg.connect(
+              host=app.hostname, port=app.port, user=app.username, password=app.password, dbname="marketplace"
+          ) as connection:
+              count, = connection.execute(
+                  "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'marketplace'"
+              ).fetchone()
+              print(f"Development database has {count} tables in schema marketplace")
+              assert count == 0
+          PY
+
+      - name: Remove disposable PostgreSQL and its volume
+        if: always()
+        env:
+          POSTGRES_PASSWORD: teardown
+          MARKETPLACE_MIGRATOR_PASSWORD: teardown
+          MARKETPLACE_APP_PASSWORD: teardown
+        run: docker compose --env-file /dev/null -p ci-marketplace-db -f docker/marketplace-db.compose.yml down -v
