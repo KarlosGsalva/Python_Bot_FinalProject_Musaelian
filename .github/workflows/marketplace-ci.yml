@@ -84,6 +84,7 @@ jobs:
               "marketplace.http.security": "marketplace/http/security.py",
               "marketplace.http.identity": "marketplace/http/identity.py",
               "marketplace.http.profile": "marketplace/http/profile.py",
+              "marketplace.http.moderators": "marketplace/http/moderators.py",
               "marketplace.http.app": "marketplace/http/app.py",
               "marketplace.db.settings": "marketplace/db/settings.py",
               "marketplace.db.engine": "marketplace/db/engine.py",

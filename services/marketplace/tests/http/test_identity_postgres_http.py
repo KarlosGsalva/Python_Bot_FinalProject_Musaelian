@@ -1,9 +1,11 @@
-"""Identity entry against the disposable Marketplace database, independent of Redis."""
+"""Identity HTTP operations against disposable PostgreSQL, independent of Redis."""
 
 import os
 from asyncio import run
+from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
+from itertools import count
 from pathlib import Path
 from uuid import UUID
 
@@ -33,6 +35,11 @@ pytestmark = pytest.mark.postgres
 ENTER = "/api/v1/identity/enter"
 REGISTER = "/api/v1/identity/register"
 ME = "/api/v1/identity/me"
+MODERATORS = "/api/v1/identity/moderators"
+MODERATOR_HEADERS = {"X-Actor-Telegram-User-Id": "43"}
+LISTINGS = "MODERATE_LISTINGS"
+REVIEWS = "MODERATE_REVIEWS"
+OWNER = UUID(int=1)
 USERNAME = "X-Actor-Telegram-Username"
 BODY = {
     "display_name": "Ada",
@@ -41,15 +48,19 @@ BODY = {
 }
 
 
-async def exercise_profile(client: httpx.AsyncClient) -> None:
-    expected: dict[str, object] = BODY | {
-        "user_id": str(UUID(int=1)),
+def initial_owner_profile() -> dict[str, object]:
+    return BODY | {
+        "user_id": str(OWNER),
         "telegram_username": "updated",
         "phone": None,
         "email": None,
         "registration_state": "REGISTERED_CURRENT",
         "direct_contact_disclosure": None,
     }
+
+
+async def exercise_profile(client: httpx.AsyncClient) -> None:
+    expected = initial_owner_profile()
     initial = await client.get(ME)
     assert initial.status_code == 200 and initial.json() == expected
 
@@ -78,11 +89,75 @@ async def exercise_profile(client: httpx.AsyncClient) -> None:
         await verify(await client.put(f"{ME}/legal-records", json=record))
 
 
-async def exercise(engine: AsyncEngine) -> None:
-    factory = partial(PostgresIdentityUnitOfWork, create_session_factory(engine))
+async def verify_denials(client: httpx.AsyncClient) -> None:
+    revoke = {"permissions": [REVIEWS], "reason": "Reduce scope"}
+    for headers, target in (
+        (MODERATOR_HEADERS, UUID(int=99)),
+        (MODERATOR_HEADERS, OWNER),
+        ({}, OWNER),
+    ):
+        denied = await client.post(
+            f"{MODERATORS}/{target}/revocations", headers=headers, json=revoke
+        )
+        assert denied.status_code == 403
+        assert denied.json()["error"]["code"] == "FORBIDDEN"
+    assert (await client.post(ENTER)).json()["user"]["permissions"] == sorted(
+        p.name for p in ALL_ADMIN_PERMISSIONS
+    )
+
+
+async def verify_permission_audits(engine: AsyncEngine, target: UUID) -> None:
+    async with engine.connect() as connection:
+        rows = await connection.execute(
+            text(
+                "SELECT actor_user_id, target_user_id, action, permissions, reason "
+                "FROM marketplace.permission_audit_records ORDER BY id"
+            )
+        )
+        assert rows.all() == [
+            (OWNER, target, "GRANT", [LISTINGS, REVIEWS], "Assign queues"),
+            (OWNER, target, "REVOKE", [REVIEWS], "Reduce scope"),
+            (OWNER, target, "REVOKE", [LISTINGS], "End assignment"),
+        ]
+
+
+async def exercise_moderators(client: httpx.AsyncClient, engine: AsyncEngine) -> None:
+    registered = await client.post(REGISTER, headers=MODERATOR_HEADERS, json=BODY)
+    assert registered.status_code == 201
+    target = UUID(registered.json()["user_id"])
+    path = f"{MODERATORS}/{target}"
+    grant = {"permissions": [REVIEWS, LISTINGS], "reason": " Assign queues "}
+    for changed in (True, False):
+        response = await client.post(f"{path}/grants", json=grant)
+        assert response.status_code == 200
+        assert response.json()["changed"] is changed
+        assert response.json()["permissions"] == [LISTINGS, REVIEWS]
+
+    for permission, reason, remaining in (
+        (REVIEWS, "Reduce scope", [LISTINGS]),
+        (LISTINGS, "End assignment", []),
+    ):
+        revoke = {"permissions": [permission], "reason": reason}
+        result = await client.post(f"{path}/revocations", json=revoke)
+        assert result.status_code == 200
+        assert result.json()["permissions"] == remaining
+        assert result.json()["changed_permissions"] == [permission]
+        assert result.json()["role"] == ("MODERATOR" if remaining else "NONE")
+        moderator = await client.post(ENTER, headers=MODERATOR_HEADERS)
+        assert moderator.status_code == 200
+        assert moderator.json()["user"]["permissions"] == remaining
+        if remaining:
+            await verify_denials(client)
+    await verify_permission_audits(engine, target)
+
+
+def identity_client(
+    engine: AsyncEngine, factory: Callable[[], PostgresIdentityUnitOfWork]
+) -> httpx.AsyncClient:
+    ids = count(1)
     service = IdentityService(
         factory,
-        user_id_factory=lambda: UserId(UUID(int=1)),
+        user_id_factory=lambda: UserId(UUID(int=next(ids))),
         clock=lambda: datetime(2026, 1, 1, tzinfo=UTC),
     )
     app = create_app(
@@ -93,30 +168,40 @@ async def exercise(engine: AsyncEngine) -> None:
         uow_factory=factory,
         readiness_check=lambda: check_database_connection(engine),
     )
-    async with httpx.AsyncClient(
+    return httpx.AsyncClient(
         base_url="http://test",
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
         headers={"Authorization": "Bearer test", "X-Actor-Telegram-User-Id": "42"},
-    ) as client:
-        ready = await client.get("/readyz")
-        assert ready.status_code == 200 and ready.json() == {"status": "ready"}
-        assert (await client.post(ENTER)).json() == {
-            "state": "UNREGISTERED",
-            "user": None,
-        }
-        result = await client.post(REGISTER, json=BODY)
-        assert result.status_code == 201
-        summary = result.json()
-        assert summary == {
-            "display_name": "Ada",
-            "user_id": str(UUID(int=1)),
-            "telegram_username": None,
-            "is_super_moderator": False,
-            "permissions": [],
-        }
-        duplicate = await client.post(REGISTER, json=BODY)
-        assert duplicate.status_code == 409
-        assert duplicate.json()["error"]["code"] == "DUPLICATE_REGISTRATION"
+    )
+
+
+async def register_owner(client: httpx.AsyncClient) -> dict[str, object]:
+    ready = await client.get("/readyz")
+    assert ready.status_code == 200 and ready.json() == {"status": "ready"}
+    assert (await client.post(ENTER)).json() == {
+        "state": "UNREGISTERED",
+        "user": None,
+    }
+    result = await client.post(REGISTER, json=BODY)
+    assert result.status_code == 201
+    summary = result.json()
+    assert summary == {
+        "display_name": "Ada",
+        "user_id": str(OWNER),
+        "telegram_username": None,
+        "is_super_moderator": False,
+        "permissions": [],
+    }
+    duplicate = await client.post(REGISTER, json=BODY)
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "DUPLICATE_REGISTRATION"
+    return summary
+
+
+async def exercise(engine: AsyncEngine) -> None:
+    factory = partial(PostgresIdentityUnitOfWork, create_session_factory(engine))
+    async with identity_client(engine, factory) as client:
+        summary = await register_owner(client)
         await SuperModeratorBootstrapService(
             factory, owner_telegram_user_id=TelegramUserId(42)
         ).bootstrap()
@@ -140,6 +225,7 @@ async def exercise(engine: AsyncEngine) -> None:
                 "GRANTED",
                 "WITHDRAWN",
             ]
+        await exercise_moderators(client, engine)
 
 
 async def run_database(settings: DatabaseSettings) -> None:
