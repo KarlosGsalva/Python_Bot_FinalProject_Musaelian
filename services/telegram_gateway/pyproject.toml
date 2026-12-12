@@ -7,3 +7,18 @@ dependencies = []
 [build-system]
 requires = ["uv_build==0.13.13"]
 build-backend = "uv_build"
+
+[tool.coverage.run]
+branch = false
+source_dirs = ["services/telegram_gateway/src/telegram_gateway"]
+
+[tool.coverage.report]
+include = [
+    "services/telegram_gateway/src/telegram_gateway/**/domain.py",
+    "services/telegram_gateway/src/telegram_gateway/**/domain/**",
+    "services/telegram_gateway/src/telegram_gateway/**/application.py",
+    "services/telegram_gateway/src/telegram_gateway/**/application/**",
+]
+omit = ["**/__init__.py"]
+include_namespace_packages = true
+precision = 6
