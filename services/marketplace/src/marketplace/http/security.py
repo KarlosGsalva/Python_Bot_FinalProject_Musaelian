@@ -1,0 +1,128 @@
+"""Gateway authentication, trusted actor headers and sanitized HTTP failures."""
+
+import hmac
+import re
+from uuid import uuid4
+
+from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException
+from starlette.middleware.base import RequestResponseEndpoint
+
+from marketplace.http.settings import MarketplaceHttpSettings
+from marketplace.identity.application import ports, rate_limits
+from marketplace.identity.domain import permissions, values
+
+_TRACE = "X-Correlation-Id"
+_ERRORS = {
+    values.IdentityValidationError: (400, "VALIDATION_ERROR"),
+    RequestValidationError: (422, "VALIDATION_ERROR"),
+    values.ActorMismatchError: (403, "ACTOR_MISMATCH"),
+    values.RequiredLegalRecordsError: (403, "LEGAL_RECORDS_REQUIRED"),
+    ports.AuthorizationDeniedError: (403, "FORBIDDEN"),
+    ports.ProfileAccessDeniedError: (403, "FORBIDDEN"),
+    ports.ProtectedReadAccessDeniedError: (403, "FORBIDDEN"),
+    permissions.ProtectedSuperModeratorTargetError: (403, "FORBIDDEN"),
+    ports.UnregisteredUserError: (404, "UNREGISTERED"),
+    values.DuplicateRegistrationError: (409, "DUPLICATE_REGISTRATION"),
+    ports.ConcurrentIdentityUpdateError: (409, "CONFLICT"),
+    permissions.SuperModeratorAlreadyExistsError: (409, "CONFLICT"),
+    rate_limits.RateLimitExceededError: (429, "RATE_LIMITED"),
+    rate_limits.RateLimiterUnavailableError: (503, "UNAVAILABLE"),
+}
+
+
+def resolve_correlation_id(raw: str | None) -> str:
+    if raw and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", raw):
+        return raw
+    return str(uuid4())
+
+
+def authenticate(headers: Headers, settings: MarketplaceHttpSettings) -> str:
+    credentials = headers.getlist("authorization")
+    if len(credentials) == 1 and credentials[0].startswith("Bearer "):
+        token = credentials[0].removeprefix("Bearer ")
+        if token.isascii() and hmac.compare_digest(
+            token, settings.gateway_service_token
+        ):
+            return "telegram_gateway"
+    raise HTTPException(401)
+
+
+def trusted_actor(headers: Headers) -> values.TrustedTelegramIdentity:
+    ids = headers.getlist("x-actor-telegram-user-id")
+    names = headers.getlist("x-actor-telegram-username")
+    if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,18}", ids[0]):
+        raise values.IdentityValidationError
+    actor_id = int(ids[0])
+    if actor_id >= 2**63 or len(names) > 1:
+        raise values.IdentityValidationError
+    username = names[0] if names else None
+    if username is not None and not re.fullmatch(r"@?[A-Za-z0-9_]+", username):
+        raise values.IdentityValidationError
+    return values.TrustedTelegramIdentity(values.TelegramUserId(actor_id), username)
+
+
+def error_response(
+    request: Request, status: int, code: str, message: str
+) -> JSONResponse:
+    error = {
+        "code": code,
+        "message": message,
+        "correlation_id": request.state.correlation_id,
+    }
+    return JSONResponse({"error": error}, status_code=status)
+
+
+async def _failure(request: Request, exc: Exception) -> JSONResponse:
+    if isinstance(exc, HTTPException):
+        status = exc.status_code
+        code = {401: "UNAUTHORIZED_SERVICE", 403: "FORBIDDEN"}.get(
+            status, "VALIDATION_ERROR"
+        )
+        if status >= 500:
+            code = "UNAVAILABLE"
+    else:
+        status, code = _ERRORS.get(type(exc), (500, "UNAVAILABLE"))
+    message = (
+        "Internal service error"
+        if status == 500
+        else code.replace("_", " ").capitalize()
+    )
+    response = error_response(request, status, code, message)
+    if isinstance(exc, rate_limits.RateLimitExceededError):
+        response.headers["Retry-After"] = str(exc.retry_after_seconds)
+    if status == 401:
+        response.headers["WWW-Authenticate"] = "Bearer"
+    if isinstance(exc, HTTPException) and status == 405 and exc.headers:
+        if "Allow" in exc.headers:
+            response.headers["Allow"] = exc.headers["Allow"]
+    return response
+
+
+def install_security(app: FastAPI, settings: MarketplaceHttpSettings) -> None:
+    app.add_exception_handler(HTTPException, _failure)
+    app.add_exception_handler(RequestValidationError, _failure)
+
+    @app.middleware("http")
+    async def gateway_boundary(
+        request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        traces = request.headers.getlist(_TRACE)
+        trace = resolve_correlation_id(traces[0] if len(traces) == 1 else None)
+        request.state.correlation_id = trace
+        try:
+            path = request.scope["path"]
+            root = request.scope.get("root_path", "")
+            if path.startswith(root + "/"):
+                path = path.removeprefix(root)
+            if path.startswith("/api/v1/"):
+                request.state.caller = authenticate(request.headers, settings)
+            response = await call_next(request)
+        except Exception as exc:
+            # Handle unexpected failures here so the server never logs a raw traceback.
+            response = await _failure(request, exc)
+        response.headers[_TRACE] = trace
+        return response
