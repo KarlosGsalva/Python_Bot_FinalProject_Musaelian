@@ -83,12 +83,19 @@ jobs:
               "telegram_gateway.identity.contract": "telegram_gateway/identity/contract.py",
               "telegram_gateway.identity.domain.navigation": "telegram_gateway/identity/domain/navigation.py",
               "telegram_gateway.identity.application.entry": "telegram_gateway/identity/application/entry.py",
+              "telegram_gateway.identity.infrastructure.settings": "telegram_gateway/identity/infrastructure/settings.py",
+              "telegram_gateway.identity.infrastructure.parsing": "telegram_gateway/identity/infrastructure/parsing.py",
+              "telegram_gateway.identity.infrastructure.http_client": "telegram_gateway/identity/infrastructure/http_client.py",
+              "httpx": "httpx/__init__.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
               assert installed_path == site_packages / relative_path, installed_path
-          installed = [dist.name for dist in distributions()]
-          assert installed == ["telegram-gateway"], installed
+          installed = {dist.name for dist in distributions()}
+          assert {"telegram-gateway", "httpx"} <= installed, installed
+          assert installed.isdisjoint({
+              "marketplace", "aiogram", "redis", "pytest", "pytest-cov", "coverage", "ruff", "ty"
+          }), installed
           print(f"Verified Gateway wheel imports from {site_packages}")
           PY
 
