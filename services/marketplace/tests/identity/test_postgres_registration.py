@@ -43,6 +43,8 @@ from marketplace.identity.domain.values import (
 )
 from marketplace.identity.infrastructure.uow import PostgresIdentityUnitOfWork
 
+pytestmark = pytest.mark.postgres
+
 NOW = datetime(2026, 1, 1, 12, tzinfo=UTC)
 LATER = NOW + timedelta(hours=1)
 ACTOR = TrustedTelegramIdentity(TelegramUserId(12345), "@First_Name")
