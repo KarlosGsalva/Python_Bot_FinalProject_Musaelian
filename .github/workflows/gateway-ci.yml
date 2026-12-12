@@ -80,6 +80,9 @@ jobs:
           site_packages = Path(get_path("purelib")).resolve()
           module_paths = {
               "telegram_gateway": "telegram_gateway/__init__.py",
+              "telegram_gateway.bot.settings": "telegram_gateway/bot/settings.py",
+              "telegram_gateway.bot.fsm": "telegram_gateway/bot/fsm.py",
+              "telegram_gateway.bot.app": "telegram_gateway/bot/app.py",
               "telegram_gateway.identity.contract": "telegram_gateway/identity/contract.py",
               "telegram_gateway.identity.domain.navigation": "telegram_gateway/identity/domain/navigation.py",
               "telegram_gateway.identity.application.entry": "telegram_gateway/identity/application/entry.py",
@@ -88,6 +91,8 @@ jobs:
               "telegram_gateway.identity.infrastructure.http_client": "telegram_gateway/identity/infrastructure/http_client.py",
               "telegram_gateway.redis.settings": "telegram_gateway/redis/settings.py",
               "telegram_gateway.redis.client": "telegram_gateway/redis/client.py",
+              "aiogram": "aiogram/__init__.py",
+              "aiogram.fsm.storage.redis": "aiogram/fsm/storage/redis.py",
               "httpx": "httpx/__init__.py",
               "redis.asyncio": "redis/asyncio/__init__.py",
           }
@@ -95,9 +100,9 @@ jobs:
               installed_path = Path(import_module(module_name).__file__).resolve()
               assert installed_path == site_packages / relative_path, installed_path
           installed = {dist.name.lower().replace("_", "-") for dist in distributions()}
-          assert {"telegram-gateway", "httpx", "redis"} <= installed, installed
+          assert {"telegram-gateway", "httpx", "redis", "aiogram"} <= installed, installed
           assert installed.isdisjoint({
-              "marketplace", "aiogram", "fastapi", "sqlalchemy",
+              "marketplace", "aiogram-dialog", "fastapi", "sqlalchemy", "structlog", "loguru",
               "pytest", "pytest-cov", "coverage", "ruff", "ty"
           }), installed
           print(f"Verified Gateway wheel imports from {site_packages}")
