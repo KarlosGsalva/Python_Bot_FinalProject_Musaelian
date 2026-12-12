@@ -79,6 +79,10 @@ jobs:
           site_packages = Path(get_path("purelib")).resolve()
           module_paths = {
               "marketplace": "marketplace/__init__.py",
+              "marketplace.http.settings": "marketplace/http/settings.py",
+              "marketplace.http.security": "marketplace/http/security.py",
+              "marketplace.http.identity": "marketplace/http/identity.py",
+              "marketplace.http.app": "marketplace/http/app.py",
               "marketplace.db.settings": "marketplace/db/settings.py",
               "marketplace.db.engine": "marketplace/db/engine.py",
               "marketplace.redis.settings": "marketplace/redis/settings.py",
@@ -108,10 +112,11 @@ jobs:
               assert installed_path == site_packages / relative_path, installed_path
           installed = {dist.metadata["Name"].lower().replace("_", "-") for dist in distributions()}
           required = {"marketplace", "sqlalchemy", "psycopg", "psycopg-binary", "alembic", "greenlet", "redis"}
-          dev = {"pytest", "pytest-cov", "coverage", "ruff", "ty"}
+          required.update({"fastapi", "pydantic", "uvicorn"})
+          dev = {"httpx", "pytest", "pytest-cov", "coverage", "ruff", "ty"}
           assert required <= installed, required - installed
           assert installed.isdisjoint(dev), installed & dev
-          for module in ("sqlalchemy", "psycopg", "alembic", "greenlet", "redis.asyncio"):
+          for module in ("sqlalchemy", "psycopg", "alembic", "greenlet", "redis.asyncio", "fastapi", "pydantic", "uvicorn"):
               import_module(module)
           print(f"Verified Marketplace wheel imports from {site_packages}")
           PY

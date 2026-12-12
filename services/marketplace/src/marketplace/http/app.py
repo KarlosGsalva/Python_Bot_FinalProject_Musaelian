@@ -1,0 +1,101 @@
+"""Marketplace HTTP composition and process lifecycle."""
+
+import os
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import UTC, datetime
+from functools import partial
+from uuid import uuid4
+
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from starlette.types import Lifespan
+
+from marketplace.db.engine import (
+    check_database_connection,
+    create_database_engine,
+    create_session_factory,
+)
+from marketplace.db.settings import DatabaseSettings
+from marketplace.http.identity import IdentityEndpoints
+from marketplace.http.security import error_response, install_security
+from marketplace.http.settings import MarketplaceHttpSettings
+from marketplace.identity.application.ports import IdentityUnitOfWork
+from marketplace.identity.application.rate_limits import PreventiveRateLimitService
+from marketplace.identity.application.service import IdentityService
+from marketplace.identity.domain.values import UserId
+from marketplace.identity.infrastructure.rate_limits import RedisRateLimitStore
+from marketplace.identity.infrastructure.uow import PostgresIdentityUnitOfWork
+from marketplace.redis.client import create_redis_client
+from marketplace.redis.settings import RedisSettings
+
+
+def create_app(
+    *,
+    settings: MarketplaceHttpSettings,
+    identity_service: IdentityService,
+    uow_factory: Callable[[], IdentityUnitOfWork],
+    readiness_check: Callable[[], Awaitable[None]],
+    lifespan: Lifespan[FastAPI] | None = None,
+) -> FastAPI:
+    app = FastAPI(
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+        redirect_slashes=False,
+    )
+    install_security(app, settings)
+    identity = IdentityEndpoints(settings, identity_service, uow_factory)
+    app.post("/api/v1/identity/enter")(identity.enter)
+    app.post("/api/v1/identity/register", status_code=201)(identity.register)
+
+    _install_probes(app, readiness_check)
+    return app
+
+
+def _install_probes(
+    app: FastAPI, readiness_check: Callable[[], Awaitable[None]]
+) -> None:
+    @app.get("/healthz")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/readyz")
+    async def ready(request: Request) -> Response:
+        try:
+            await readiness_check()
+        except Exception:
+            return error_response(request, 503, "UNAVAILABLE", "Service not ready")
+        return JSONResponse({"status": "ready"})
+
+
+def create_runtime_app(environ: Mapping[str, str] | None = None) -> FastAPI:
+    env = os.environ if environ is None else environ
+    settings = MarketplaceHttpSettings.from_env(env)
+    database = DatabaseSettings.from_env(env)
+    cache = RedisSettings.from_env(env)
+    engine = create_database_engine(database)
+    factory = partial(PostgresIdentityUnitOfWork, create_session_factory(engine))
+    redis = create_redis_client(cache)
+    service = IdentityService(
+        factory,
+        user_id_factory=lambda: UserId(uuid4()),
+        clock=lambda: datetime.now(UTC),
+        rate_limiter=PreventiveRateLimitService(RedisRateLimitStore(redis)),
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(engine.dispose)
+            cleanup.push_async_callback(redis.aclose)
+            yield
+
+    return create_app(
+        settings=settings,
+        identity_service=service,
+        uow_factory=factory,
+        readiness_check=lambda: check_database_connection(engine),
+        lifespan=lifespan,
+    )
