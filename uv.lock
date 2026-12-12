@@ -577,10 +577,14 @@ version = "0.1.0"
 source = { editable = "services/telegram_gateway" }
 dependencies = [
     { name = "httpx" },
+    { name = "redis" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "httpx", specifier = "==0.28.1" }]
+requires-dist = [
+    { name = "httpx", specifier = "==0.28.1" },
+    { name = "redis", specifier = "==8.2.0" },
+]
 
 [[package]]
 name = "ty"

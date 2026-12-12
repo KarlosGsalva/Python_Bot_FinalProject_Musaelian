@@ -61,7 +61,7 @@ jobs:
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.gateway-line" \
             "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest \
-            -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/telegram_gateway/tests \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" -m "not redis" services/telegram_gateway/tests \
             --cov --cov-config=services/telegram_gateway/pyproject.toml \
             --cov-report=term-missing --cov-fail-under=90
 
@@ -86,15 +86,19 @@ jobs:
               "telegram_gateway.identity.infrastructure.settings": "telegram_gateway/identity/infrastructure/settings.py",
               "telegram_gateway.identity.infrastructure.parsing": "telegram_gateway/identity/infrastructure/parsing.py",
               "telegram_gateway.identity.infrastructure.http_client": "telegram_gateway/identity/infrastructure/http_client.py",
+              "telegram_gateway.redis.settings": "telegram_gateway/redis/settings.py",
+              "telegram_gateway.redis.client": "telegram_gateway/redis/client.py",
               "httpx": "httpx/__init__.py",
+              "redis.asyncio": "redis/asyncio/__init__.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
               assert installed_path == site_packages / relative_path, installed_path
-          installed = {dist.name for dist in distributions()}
-          assert {"telegram-gateway", "httpx"} <= installed, installed
+          installed = {dist.name.lower().replace("_", "-") for dist in distributions()}
+          assert {"telegram-gateway", "httpx", "redis"} <= installed, installed
           assert installed.isdisjoint({
-              "marketplace", "aiogram", "redis", "pytest", "pytest-cov", "coverage", "ruff", "ty"
+              "marketplace", "aiogram", "fastapi", "sqlalchemy",
+              "pytest", "pytest-cov", "coverage", "ruff", "ty"
           }), installed
           print(f"Verified Gateway wheel imports from {site_packages}")
           PY
@@ -130,7 +134,7 @@ jobs:
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.gateway-branch" \
             "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest \
-            -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/telegram_gateway/tests \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" -m "not redis" services/telegram_gateway/tests \
             --cov --cov-config=services/telegram_gateway/pyproject.toml \
             --cov-branch --cov-report=term-missing -W error::pytest_cov.PytestCovWarning
 
