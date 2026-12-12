@@ -11,6 +11,7 @@ from telegram_gateway.identity import contract
 from telegram_gateway.identity.contract import GatewayContractErrorCode as Code
 from telegram_gateway.identity.infrastructure import parsing
 from telegram_gateway.identity.infrastructure.settings import MarketplaceClientSettings
+from telegram_gateway.logging import log_client_error
 
 type _Input = contract.GatewayTelegramActor | contract.GatewayRegistrationRequest
 
@@ -70,7 +71,11 @@ class HttpIdentityGatewayClient(contract.IdentityGatewayPort):
     ) -> contract.GatewayEntryResponse:
         trace = parsing.safe_correlation(correlation_id) or str(uuid4())
         response = await self._post("enter", actor, {}, trace)
-        return parsing.parse_response(response, 200, parsing.parse_entry, trace)
+        try:
+            return parsing.parse_response(response, 200, parsing.parse_entry, trace)
+        except contract.GatewayContractError as error:
+            log_client_error(operation="enter", error_code=error.code.value)
+            raise
 
     async def register(
         self,
@@ -83,7 +88,11 @@ class HttpIdentityGatewayClient(contract.IdentityGatewayPort):
         if not _valid(request, contract.GatewayRegistrationRequest):
             raise contract.GatewayContractError(Code.VALIDATION_ERROR, trace)
         response = await self._post("register", actor, asdict(request), trace)
-        return parsing.parse_response(response, 201, parsing.parse_user, trace)
+        try:
+            return parsing.parse_response(response, 201, parsing.parse_user, trace)
+        except contract.GatewayContractError as error:
+            log_client_error(operation="register", error_code=error.code.value)
+            raise
 
     async def _post(
         self,
@@ -104,8 +113,13 @@ class HttpIdentityGatewayClient(contract.IdentityGatewayPort):
             return await self._client.post(
                 f"/api/v1/identity/{operation}", headers=headers, json=body
             )
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
             code = Code.UNAVAILABLE
-        except UnicodeEncodeError:
+            failure = type(exc).__name__
+        except UnicodeEncodeError as exc:
             code = Code.VALIDATION_ERROR
+            failure = type(exc).__name__
+        log_client_error(
+            operation=operation, error_code=code.value, failure_type=failure
+        )
         raise contract.GatewayContractError(code, trace)
