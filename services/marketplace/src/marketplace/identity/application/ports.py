@@ -4,13 +4,14 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import Protocol
 
+from marketplace.identity.domain.grants import PermissionAuditRecord
 from marketplace.identity.domain.permissions import AdministrativeAccess
 from marketplace.identity.domain.user import RegisteredUser, RegistrationState
 from marketplace.identity.domain.values import TelegramUserId, UserId
 
 
 class UnregisteredUserError(LookupError):
-    """The trusted actor has no registered Marketplace user."""
+    """A required Marketplace user is not registered."""
 
 
 class ProfileAccessDeniedError(PermissionError):
@@ -31,6 +32,8 @@ class ConcurrentIdentityUpdateError(RuntimeError):
 
 class IdentityRepository(Protocol):
     """Access registered users within the active unit of work."""
+
+    async def get_by_user_id(self, user_id: UserId) -> RegisteredUser | None: ...
 
     async def get_by_telegram_user_id(
         self, telegram_user_id: TelegramUserId
@@ -65,14 +68,23 @@ class AdministrativeAccessRepository(Protocol):
         ...
 
 
+class PermissionAuditRepository(Protocol):
+    """Append immutable permission changes in the active transaction."""
+
+    async def add(self, record: PermissionAuditRecord) -> None: ...
+
+
 class IdentityUnitOfWork(Protocol):
-    """Atomically persist identity and administrative access changes."""
+    """Atomically persist identity, administrative access and audit changes."""
 
     @property
     def identities(self) -> IdentityRepository: ...
 
     @property
     def administrative_access(self) -> AdministrativeAccessRepository: ...
+
+    @property
+    def permission_audits(self) -> PermissionAuditRepository: ...
 
     async def __aenter__(self) -> IdentityUnitOfWork: ...
 

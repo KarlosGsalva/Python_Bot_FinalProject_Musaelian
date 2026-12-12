@@ -8,7 +8,9 @@ from marketplace.identity.application.ports import (
     ConcurrentIdentityUpdateError,
     IdentityRepository,
     IdentityUnitOfWork,
+    PermissionAuditRepository,
 )
+from marketplace.identity.domain.grants import PermissionAuditRecord
 from marketplace.identity.domain.permissions import (
     AdministrativeAccess,
     SuperModeratorAlreadyExistsError,
@@ -91,21 +93,49 @@ class InMemoryAdministrativeAccessRepository(AdministrativeAccessRepository):
         _sole_super_moderator(self.committed | changes)
 
 
+class InMemoryPermissionAuditRepository(PermissionAuditRepository):
+    def __init__(
+        self,
+        committed: list[PermissionAuditRecord],
+        *,
+        require_active: Callable[[], None],
+        fail_on_audit_add: bool,
+    ) -> None:
+        self.committed = committed
+        self.adds = 0
+        self._require_active = require_active
+        self._fail_on_audit_add = fail_on_audit_add
+        self._staged: list[PermissionAuditRecord] = []
+
+    async def add(self, record: PermissionAuditRecord) -> None:
+        self._require_active()
+        self.adds += 1
+        self._staged.append(record)
+        if self._fail_on_audit_add:
+            raise RuntimeError("Injected permission audit add failure")
+
+    def commit(self) -> None:
+        self.committed.extend(self._staged)
+        self.rollback()
+
+    def rollback(self) -> None:
+        self._staged.clear()
+
+
 class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
     def __init__(
         self,
         committed: dict[TelegramUserId, RegisteredUser] | None = None,
         *,
         administrative_access: dict[UserId, AdministrativeAccess] | None = None,
+        permission_audits: list[PermissionAuditRecord] | None = None,
         fail_on_add: bool = False,
         fail_on_save: bool = False,
         fail_on_access_save: bool = False,
+        fail_on_audit_add: bool = False,
         fail_on_commit: bool = False,
     ) -> None:
         self.committed = committed if committed is not None else {}
-        self.committed_administrative_access = (
-            administrative_access if administrative_access is not None else {}
-        )
         self.fail_on_add = fail_on_add
         self.fail_on_save = fail_on_save
         self.fail_on_commit = fail_on_commit
@@ -117,12 +147,38 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
         self._observed: dict[TelegramUserId, RegisteredUser | None] = {}
         self._insertions: set[TelegramUserId] = set()
         self._active = False
+        self._configure_administration(
+            administrative_access,
+            permission_audits,
+            fail_on_access_save,
+            fail_on_audit_add,
+        )
+
+    def _configure_administration(
+        self,
+        administrative_access: dict[UserId, AdministrativeAccess] | None,
+        permission_audits: list[PermissionAuditRecord] | None,
+        fail_on_access_save: bool,
+        fail_on_audit_add: bool,
+    ) -> None:
+        self.committed_administrative_access = (
+            administrative_access if administrative_access is not None else {}
+        )
         self._administrative_access = InMemoryAdministrativeAccessRepository(
             self.committed_administrative_access,
             require_active=self._require_active,
             fail_on_save=fail_on_access_save,
         )
         self.administrative_access_lookups = self._administrative_access.lookups
+        self._permission_audits = InMemoryPermissionAuditRepository(
+            permission_audits if permission_audits is not None else [],
+            require_active=self._require_active,
+            fail_on_audit_add=fail_on_audit_add,
+        )
+
+    @property
+    def permission_audits(self) -> InMemoryPermissionAuditRepository:
+        return self._permission_audits
 
     @property
     def identities(self) -> IdentityRepository:
@@ -160,6 +216,13 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
             telegram_user_id, self.committed.get(telegram_user_id)
         )
         return self._staged.get(telegram_user_id, observed)
+
+    async def get_by_user_id(self, user_id: UserId) -> RegisteredUser | None:
+        self._require_active()
+        for telegram_id, user in (self.committed | self._staged).items():
+            if user.user_id == user_id:
+                return await self.get_by_telegram_user_id(telegram_id)
+        return None
 
     async def add(self, user: RegisteredUser) -> None:
         self._require_active()
@@ -202,6 +265,7 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
                     "Registered user changed during update"
                 )
         self._administrative_access.commit()
+        self._permission_audits.commit()
         self.committed.update(self._staged)
         self._staged.clear()
         self._observed.clear()
@@ -214,6 +278,7 @@ class InMemoryIdentityUnitOfWork(IdentityUnitOfWork):
         self._observed.clear()
         self._insertions.clear()
         self._administrative_access.rollback()
+        self._permission_audits.rollback()
 
     def _require_active(self) -> None:
         if not self._active:
