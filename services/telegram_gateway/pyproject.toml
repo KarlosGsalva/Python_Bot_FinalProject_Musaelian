@@ -2,7 +2,7 @@
 name = "telegram-gateway"
 version = "0.1.0"
 requires-python = ">=3.14,<3.15"
-dependencies = ["httpx==0.28.1"]
+dependencies = ["httpx==0.28.1", "redis==8.2.0"]
 
 [build-system]
 requires = ["uv_build==0.13.13"]
