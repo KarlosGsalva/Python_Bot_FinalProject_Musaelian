@@ -1,6 +1,5 @@
 """Server-enforced permissions on the disposable Marketplace test instance."""
 
-import os
 from asyncio import run
 from socket import socket
 from urllib.parse import urlsplit
@@ -16,24 +15,6 @@ from marketplace.redis.client import check_redis_connection, create_redis_client
 from marketplace.redis.settings import RedisSettings
 
 pytestmark = pytest.mark.redis
-
-
-@pytest.fixture(scope="module", autouse=True)
-def settings() -> RedisSettings:
-    url = os.environ.get("MARKETPLACE_TEST_REDIS_URL")
-    if url is None:
-        pytest.skip("MARKETPLACE_TEST_REDIS_URL is unset")
-    try:
-        config = RedisSettings(url)
-    except ValueError:
-        pytest.fail("Invalid MARKETPLACE_TEST_REDIS_URL", pytrace=False)
-    parsed = urlsplit(url)
-    if (
-        parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
-        or parsed.username != "marketplace_rl"
-    ):
-        pytest.fail("Expected a loopback Marketplace Redis test URL", pytrace=False)
-    return config
 
 
 def test_preventive_commands(settings: RedisSettings) -> None:
@@ -96,6 +77,7 @@ def test_unauthenticated_connection_is_rejected(settings: RedisSettings) -> None
     run(exercise())
 
 
+@pytest.mark.usefixtures("settings")
 def test_unreachable_server_raises_connection_error() -> None:
     async def exercise() -> None:
         # Reserve a loopback port without opening a listening socket.
