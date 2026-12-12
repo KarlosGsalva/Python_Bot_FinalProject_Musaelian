@@ -120,7 +120,10 @@ def execute_as_migrator(statement: str) -> None:
 @pytest.fixture
 def db(database_settings: DatabaseSettings) -> Iterator[Database]:
     command.upgrade(Config(Path(__file__).resolve().parents[2] / "alembic.ini"), "head")
-    cleanup = "TRUNCATE marketplace.user_legal_record_events, marketplace.users"
+    cleanup = (
+        "TRUNCATE marketplace.direct_contact_disclosure_events, "
+        "marketplace.user_legal_record_events, marketplace.users"
+    )
     execute_as_migrator(cleanup)
     engine = create_database_engine(database_settings)
     with asyncio.Runner() as runner:

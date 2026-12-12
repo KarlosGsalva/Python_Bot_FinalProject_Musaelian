@@ -1,4 +1,4 @@
-"""SQLAlchemy Core mappings for registration queries. Alembic owns DDL."""
+"""SQLAlchemy Core mappings for identity queries. Alembic owns DDL."""
 
 import sqlalchemy as sa
 
@@ -26,6 +26,15 @@ events = sa.Table(
     sa.Column("id", sa.BigInteger, primary_key=True),
     sa.Column("user_id", sa.Uuid, nullable=False),
     sa.Column("record_type", sa.String(32), nullable=False),
+    sa.Column("version", sa.String(64), nullable=False),
+    sa.Column("recorded_at", sa.DateTime(timezone=True), nullable=False),
+)
+disclosure_events = sa.Table(
+    "direct_contact_disclosure_events",
+    metadata,
+    sa.Column("id", sa.BigInteger, primary_key=True),
+    sa.Column("user_id", sa.Uuid, nullable=False),
+    sa.Column("action", sa.String(16), nullable=False),
     sa.Column("version", sa.String(64), nullable=False),
     sa.Column("recorded_at", sa.DateTime(timezone=True), nullable=False),
 )
