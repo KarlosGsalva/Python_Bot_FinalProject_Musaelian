@@ -79,6 +79,8 @@ jobs:
           site_packages = Path(get_path("purelib")).resolve()
           module_paths = {
               "marketplace": "marketplace/__init__.py",
+              "marketplace.db.settings": "marketplace/db/settings.py",
+              "marketplace.db.engine": "marketplace/db/engine.py",
               "marketplace.identity.domain.values": "marketplace/identity/domain/values.py",
               "marketplace.identity.domain.legal": "marketplace/identity/domain/legal.py",
               "marketplace.identity.domain.user": "marketplace/identity/domain/user.py",
@@ -93,7 +95,13 @@ jobs:
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
               assert installed_path == site_packages / relative_path, installed_path
-          assert [dist.metadata["Name"] for dist in distributions()] == ["marketplace"]
+          installed = {dist.metadata["Name"].lower().replace("_", "-") for dist in distributions()}
+          required = {"marketplace", "sqlalchemy", "psycopg", "psycopg-binary", "alembic", "greenlet"}
+          dev = {"pytest", "pytest-cov", "coverage", "ruff", "ty"}
+          assert required <= installed, required - installed
+          assert installed.isdisjoint(dev), installed & dev
+          for module in ("sqlalchemy", "psycopg", "alembic", "greenlet"):
+              import_module(module)
           print(f"Verified Marketplace wheel imports from {site_packages}")
           PY
 
