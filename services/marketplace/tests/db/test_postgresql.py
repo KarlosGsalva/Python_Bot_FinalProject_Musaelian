@@ -51,12 +51,15 @@ async def read_schema() -> tuple[str | None, set[str]]:
 def test_migration_round_trip() -> None:
     config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
     head = ScriptDirectory.from_config(config).get_current_head()
-    assert head == "0003"
+    assert head == "0004"
     tables = {
         "alembic_version",
         "users",
         "user_legal_record_events",
         "direct_contact_disclosure_events",
+        "administrative_access",
+        "administrative_access_permissions",
+        "permission_audit_records",
     }
     command.upgrade(config, "head")
     assert asyncio.run(read_schema()) == (head, tables)

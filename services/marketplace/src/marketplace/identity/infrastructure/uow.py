@@ -1,4 +1,4 @@
-"""Explicit transaction boundary for Marketplace registration and repeat entry."""
+"""Explicit transaction boundary for Marketplace identity and permissions."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -7,7 +7,10 @@ from typing import Self
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from marketplace.identity.application import ports
+from marketplace.identity.infrastructure.permissions import (
+    PostgresAdministrativeAccessRepository,
+    PostgresPermissionAuditRepository,
+)
 from marketplace.identity.infrastructure.repository import PostgresIdentityRepository
 
 
@@ -21,14 +24,6 @@ class PostgresIdentityUnitOfWork:
         self._sessions = sessions
         self._clock = clock
 
-    @property
-    def administrative_access(self) -> ports.AdministrativeAccessRepository:
-        raise NotImplementedError("Administrative access requires IDN-15")
-
-    @property
-    def permission_audits(self) -> ports.PermissionAuditRepository:
-        raise NotImplementedError("Permission audits require IDN-15")
-
     async def __aenter__(self) -> Self:
         self._session = self._sessions(autobegin=False)
         try:
@@ -40,6 +35,10 @@ class PostgresIdentityUnitOfWork:
             await self._session.close()
             raise
         self.identities = PostgresIdentityRepository(self._session, self._clock)
+        self.administrative_access = PostgresAdministrativeAccessRepository(
+            self._session, self._clock
+        )
+        self.permission_audits = PostgresPermissionAuditRepository(self._session)
         return self
 
     async def commit(self) -> None:
