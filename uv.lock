@@ -6,6 +6,7 @@ requires-python = "==3.14.*"
 members = [
     "marketplace",
     "python-bot-finalproject-musaelian",
+    "telegram-gateway",
 ]
 
 [[package]]
@@ -358,6 +359,11 @@ wheels = [
 asyncio = [
     { name = "greenlet" },
 ]
+
+[[package]]
+name = "telegram-gateway"
+version = "0.1.0"
+source = { editable = "services/telegram_gateway" }
 
 [[package]]
 name = "ty"

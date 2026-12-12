@@ -1,0 +1,9 @@
+[project]
+name = "telegram-gateway"
+version = "0.1.0"
+requires-python = ">=3.14,<3.15"
+dependencies = []
+
+[build-system]
+requires = ["uv_build==0.13.13"]
+build-backend = "uv_build"
