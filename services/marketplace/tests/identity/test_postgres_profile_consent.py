@@ -125,7 +125,9 @@ def migrator(database_settings: DatabaseSettings) -> Iterator[Engine]:
     command.upgrade(Config(Path(__file__).resolve().parents[2] / "alembic.ini"), "head")
     engine = create_engine(migration_url_from_env(os.environ), hide_parameters=True)
     cleanup = text(
-        "TRUNCATE marketplace.direct_contact_disclosure_events, "
+        "TRUNCATE marketplace.permission_audit_records, "
+        "marketplace.administrative_access_permissions, marketplace.administrative_access, "
+        "marketplace.direct_contact_disclosure_events, "
         "marketplace.user_legal_record_events, marketplace.users"
     )
     try:

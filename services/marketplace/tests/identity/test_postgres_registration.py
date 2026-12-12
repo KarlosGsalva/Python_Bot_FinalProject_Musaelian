@@ -121,7 +121,9 @@ def execute_as_migrator(statement: str) -> None:
 def db(database_settings: DatabaseSettings) -> Iterator[Database]:
     command.upgrade(Config(Path(__file__).resolve().parents[2] / "alembic.ini"), "head")
     cleanup = (
-        "TRUNCATE marketplace.direct_contact_disclosure_events, "
+        "TRUNCATE marketplace.permission_audit_records, "
+        "marketplace.administrative_access_permissions, marketplace.administrative_access, "
+        "marketplace.direct_contact_disclosure_events, "
         "marketplace.user_legal_record_events, marketplace.users"
     )
     execute_as_migrator(cleanup)
@@ -288,14 +290,6 @@ def test_version_tracking_after_insert_and_save(db: Database) -> None:
     db.run(write())
     assert db.run(db.reload()) == updated
     assert db.execute("SELECT row_version FROM marketplace.users") == [(3,)]
-
-
-def test_administrative_ports_are_unavailable(db: Database) -> None:
-    uow = db.uow()
-    with pytest.raises(NotImplementedError):
-        _ = uow.administrative_access
-    with pytest.raises(NotImplementedError):
-        _ = uow.permission_audits
 
 
 def test_naive_clock_rejected(db: Database) -> None:
