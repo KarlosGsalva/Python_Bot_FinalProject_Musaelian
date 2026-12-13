@@ -12,6 +12,7 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
+from marketplace.discovery.domain import location
 from marketplace.http.logging import (
     bind_correlation_id,
     log_http_outcome,
@@ -20,10 +21,18 @@ from marketplace.http.logging import (
 from marketplace.http.settings import MarketplaceHttpSettings
 from marketplace.identity.application import ports, rate_limits
 from marketplace.identity.domain import permissions, values
+from marketplace.listings.application import ports as listing_ports
+from marketplace.listings.domain import money
+from marketplace.listings.domain.values import ListingValidationError
 
 _TRACE = "X-Correlation-Id"
 _ERRORS = {
     values.IdentityValidationError: (400, "VALIDATION_ERROR"),
+    ListingValidationError: (400, "VALIDATION_ERROR"),
+    money.MoneyValidationError: (400, "VALIDATION_ERROR"),
+    location.LocationValidationError: (400, "VALIDATION_ERROR"),
+    location.UnknownCityError: (400, "VALIDATION_ERROR"),
+    location.InactiveCityError: (400, "VALIDATION_ERROR"),
     RequestValidationError: (422, "VALIDATION_ERROR"),
     values.ActorMismatchError: (403, "ACTOR_MISMATCH"),
     values.RequiredLegalRecordsError: (403, "LEGAL_RECORDS_REQUIRED"),
@@ -31,10 +40,13 @@ _ERRORS = {
     ports.AuthorizationDeniedError: (403, "FORBIDDEN"),
     ports.ProfileAccessDeniedError: (403, "FORBIDDEN"),
     ports.ProtectedReadAccessDeniedError: (403, "FORBIDDEN"),
+    listing_ports.ListingAccessDeniedError: (403, "FORBIDDEN"),
     permissions.ProtectedSuperModeratorTargetError: (403, "FORBIDDEN"),
     ports.UnregisteredUserError: (404, "UNREGISTERED"),
+    listing_ports.ListingNotFoundError: (404, "NOT_FOUND"),
     values.DuplicateRegistrationError: (409, "DUPLICATE_REGISTRATION"),
     ports.ConcurrentIdentityUpdateError: (409, "CONFLICT"),
+    listing_ports.ConcurrentListingUpdateError: (409, "CONFLICT"),
     permissions.SuperModeratorAlreadyExistsError: (409, "CONFLICT"),
     rate_limits.RateLimitExceededError: (429, "RATE_LIMITED"),
     rate_limits.RateLimiterUnavailableError: (503, "UNAVAILABLE"),
