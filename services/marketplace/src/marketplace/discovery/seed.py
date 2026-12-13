@@ -147,6 +147,8 @@ async def seed_city_catalog(
     if now.utcoffset() is None:
         raise ValueError("The city seed timestamp must be timezone aware")
     now = now.astimezone(UTC)
+    lock = text("LOCK TABLE marketplace.city_catalog IN SHARE ROW EXCLUSIVE MODE")
+    await session.execute(lock)
     ordered = sorted(entries, key=lambda city: city.city_id.value)
     for merged in (False, True):
         # A single statement also lets newly merged rows reference each other.
