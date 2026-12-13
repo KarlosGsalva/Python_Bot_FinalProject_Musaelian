@@ -73,6 +73,7 @@ jobs:
           "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
           from importlib import import_module
           from importlib.metadata import distributions
+          from importlib.resources import files
           from pathlib import Path
           from sysconfig import get_path
 
@@ -116,10 +117,14 @@ jobs:
               "marketplace.listings.application.drafts": "marketplace/listings/application/drafts.py",
               "marketplace.discovery.domain.location": "marketplace/discovery/domain/location.py",
               "marketplace.discovery.application.catalog": "marketplace/discovery/application/catalog.py",
+              "marketplace.discovery.infrastructure.tables": "marketplace/discovery/infrastructure/tables.py",
+              "marketplace.discovery.infrastructure.repository": "marketplace/discovery/infrastructure/repository.py",
+              "marketplace.discovery.seed": "marketplace/discovery/seed.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
               assert installed_path == site_packages / relative_path, installed_path
+          assert files("marketplace.discovery.infrastructure").joinpath("city_seed.json").is_file()
           installed = {dist.metadata["Name"].lower().replace("_", "-") for dist in distributions()}
           required = {"marketplace", "sqlalchemy", "psycopg", "psycopg-binary", "alembic", "greenlet", "redis"}
           required.update({"fastapi", "pydantic", "uvicorn"})
