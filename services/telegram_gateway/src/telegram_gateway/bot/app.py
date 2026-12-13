@@ -21,10 +21,15 @@ from redis.asyncio import Redis
 from telegram_gateway import logging as gateway_logging
 from telegram_gateway.bot.entry_handlers import create_entry_router
 from telegram_gateway.bot.fsm import create_fsm_storage
+from telegram_gateway.bot.profile_handlers import create_profile_router
 from telegram_gateway.bot.settings import GatewayRuntimeSettings
 from telegram_gateway.identity.application.entry import EntryInteractionService
+from telegram_gateway.identity.application.profile import ProfileInteractionService
 from telegram_gateway.identity.infrastructure.http_client import (
     HttpIdentityGatewayClient,
+)
+from telegram_gateway.identity.infrastructure.profile_client import (
+    HttpProfileGatewayClient,
 )
 from telegram_gateway.redis.client import (
     check_gateway_redis_connection,
@@ -46,6 +51,8 @@ class GatewayRuntime:
     redis: Redis
     identity_client: HttpIdentityGatewayClient
     entry_service: EntryInteractionService
+    profile_client: HttpProfileGatewayClient
+    profile_service: ProfileInteractionService
 
     async def check_dependencies(self) -> None:
         await check_gateway_redis_connection(self.redis)
@@ -54,6 +61,7 @@ class GatewayRuntime:
         async with AsyncExitStack() as stack:
             stack.push_async_callback(self.bot.session.close)
             stack.push_async_callback(self.identity_client.aclose)
+            stack.push_async_callback(self.profile_client.aclose)
             stack.push_async_callback(self.storage.close)
 
     async def run_polling(self, *, allowed_updates: list[str] | None = None) -> None:
@@ -138,32 +146,51 @@ def _create_bot(settings: GatewayRuntimeSettings) -> Bot:
     return bot
 
 
+def _create_dispatcher(
+    storage: RedisStorage,
+    entry_service: EntryInteractionService,
+    profile_service: ProfileInteractionService,
+    settings: GatewayRuntimeSettings,
+) -> Dispatcher:
+    dispatcher = Dispatcher(storage=storage, events_isolation=SimpleEventIsolation())
+    # Wrap the initial state read as well as the handlers.
+    dispatcher.update.outer_middleware.unregister(dispatcher.fsm)
+    dispatcher.update.outer_middleware(_log_update)
+    dispatcher.update.outer_middleware(dispatcher.fsm)
+    dispatcher.include_router(
+        create_profile_router(profile_service, entry_service, settings)
+    )
+    dispatcher.include_router(create_entry_router(entry_service, settings))
+    return dispatcher
+
+
 def create_gateway_runtime(
     settings: GatewayRuntimeSettings,
     *,
     bot: Bot | None = None,
     redis: Redis | None = None,
     identity_client: HttpIdentityGatewayClient | None = None,
+    profile_client: HttpProfileGatewayClient | None = None,
 ) -> GatewayRuntime:
     """Build the Gateway without opening network connections."""
-    if redis is None:
-        redis = create_gateway_redis_client(settings.redis)
+    redis = redis if redis is not None else create_gateway_redis_client(settings.redis)
     storage = create_fsm_storage(redis, settings.redis)
     if identity_client is None:
         identity_client = HttpIdentityGatewayClient(settings.marketplace)
-    entry_service = EntryInteractionService(identity_client)
-    dispatcher = Dispatcher(storage=storage, events_isolation=SimpleEventIsolation())
-    # Wrap the initial state read as well as the handlers.
-    dispatcher.update.outer_middleware.unregister(dispatcher.fsm)
-    dispatcher.update.outer_middleware(_log_update)
-    dispatcher.update.outer_middleware(dispatcher.fsm)
-    dispatcher.include_router(create_entry_router(entry_service, settings))
+    if profile_client is None:
+        profile_client = HttpProfileGatewayClient(settings.marketplace)
+    entry = EntryInteractionService(identity_client)
+    profile = ProfileInteractionService(
+        profile_client, required_disclosure_version=settings.disclosure_consent_version
+    )
     return GatewayRuntime(
         settings=settings,
         bot=bot if bot is not None else _create_bot(settings),
-        dispatcher=dispatcher,
+        dispatcher=_create_dispatcher(storage, entry, profile, settings),
         storage=storage,
         redis=redis,
         identity_client=identity_client,
-        entry_service=entry_service,
+        entry_service=entry,
+        profile_client=profile_client,
+        profile_service=profile,
     )

@@ -13,6 +13,8 @@ _TOKEN = "TELEGRAM_BOT_TOKEN"
 _MODE = "GATEWAY_UPDATE_MODE"
 _TERMS = "GATEWAY_TERMS_VERSION"
 _PRIVACY = "GATEWAY_PRIVACY_NOTICE_VERSION"
+_DISCLOSURE = "GATEWAY_DISCLOSURE_CONSENT_VERSION"
+_DEFAULT_DISCLOSURE = "disclosure-v1"
 
 
 def _version(value: str, key: str) -> str:
@@ -32,6 +34,7 @@ class GatewayRuntimeSettings:
     privacy_notice_version: str
     update_mode: Literal["polling"] = "polling"
     log_level: int = logging.INFO
+    disclosure_consent_version: str = _DEFAULT_DISCLOSURE
 
     def __post_init__(self) -> None:
         if (
@@ -45,6 +48,8 @@ class GatewayRuntimeSettings:
         object.__setattr__(self, "terms_version", _version(self.terms_version, _TERMS))
         privacy = _version(self.privacy_notice_version, _PRIVACY)
         object.__setattr__(self, "privacy_notice_version", privacy)
+        disclosure = _version(self.disclosure_consent_version, _DISCLOSURE)
+        object.__setattr__(self, "disclosure_consent_version", disclosure)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> Self:
@@ -59,6 +64,7 @@ class GatewayRuntimeSettings:
             redis=GatewayRedisSettings.from_env(environ),
             terms_version=environ.get(_TERMS, ""),
             privacy_notice_version=environ.get(_PRIVACY, ""),
+            disclosure_consent_version=environ.get(_DISCLOSURE, _DEFAULT_DISCLOSURE),
             update_mode=mode,
             log_level=parse_log_level(environ.get("GATEWAY_LOG_LEVEL")),
         )

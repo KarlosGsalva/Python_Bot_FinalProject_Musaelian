@@ -28,6 +28,9 @@ from telegram_gateway.identity.contract import (
 from telegram_gateway.identity.infrastructure.http_client import (
     HttpIdentityGatewayClient,
 )
+from telegram_gateway.identity.infrastructure.profile_client import (
+    HttpProfileGatewayClient,
+)
 
 TOKEN = "42:" + "abCD_9-" * 4
 ENV = {
@@ -47,6 +50,11 @@ def test_settings_use_only_supplied_mapping(monkeypatch: pytest.MonkeyPatch) -> 
     assert settings.bot_token == TOKEN
     assert settings.terms_version == "terms-v1"
     assert settings.privacy_notice_version == "privacy-v1"
+    assert settings.disclosure_consent_version == "disclosure-v1"
+    override = GatewayRuntimeSettings.from_env(
+        ENV | {"GATEWAY_DISCLOSURE_CONSENT_VERSION": " disclosure-v2 "}
+    )
+    assert override.disclosure_consent_version == "disclosure-v2"
     assert settings.update_mode == "polling"
     assert settings == GatewayRuntimeSettings.from_env(
         ENV | {"GATEWAY_UPDATE_MODE": "polling"}
@@ -103,6 +111,9 @@ def test_reused_token() -> None:
 @pytest.mark.parametrize(
     ("name", "value"),
     [
+        ("GATEWAY_DISCLOSURE_CONSENT_VERSION", "  "),
+        ("GATEWAY_DISCLOSURE_CONSENT_VERSION", "secret\t"),
+        ("GATEWAY_DISCLOSURE_CONSENT_VERSION", "v\u2028x"),
         ("GATEWAY_UPDATE_MODE", "webhook"),
         ("GATEWAY_UPDATE_MODE", "POLLING"),
         ("GATEWAY_UPDATE_MODE", " polling"),
@@ -158,6 +169,7 @@ def test_lazy_runtime() -> None:
         assert runtime.storage.key_builder.prefix == "gateway:fsm"
         assert runtime.storage.state_ttl == runtime.storage.data_ttl == 120
         assert isinstance(runtime.identity_client, HttpIdentityGatewayClient)
+        assert isinstance(runtime.profile_client, HttpProfileGatewayClient)
         assert isinstance(runtime.entry_service, EntryInteractionService)
         actor = GatewayTelegramActor(42)
         response = GatewayEntryResponse(GatewayRegistrationState.UNREGISTERED, None)
@@ -177,11 +189,13 @@ def test_polling_lifecycle(failure: str | None) -> None:
     redis = MagicMock(spec=Redis)
     redis.ping = AsyncMock()
     client = MagicMock(spec=HttpIdentityGatewayClient)
+    profile = MagicMock(spec=HttpProfileGatewayClient)
     runtime = create_gateway_runtime(
         GatewayRuntimeSettings.from_env(ENV),
         bot=bot,
         redis=redis,
         identity_client=client,
+        profile_client=profile,
     )
     assert runtime.bot is bot
     assert runtime.redis is redis
@@ -214,6 +228,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
             start.assert_awaited_once_with(bot, allowed_updates=["message"])
         close.assert_awaited_once_with()
         client.aclose.assert_awaited_once_with()
+        profile.aclose.assert_awaited_once_with()
         bot.session.close.assert_awaited_once_with()
 
 
