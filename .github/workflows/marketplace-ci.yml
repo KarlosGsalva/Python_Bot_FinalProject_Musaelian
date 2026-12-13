@@ -110,6 +110,10 @@ jobs:
               "marketplace.identity.application.grants": "marketplace/identity/application/grants.py",
               "marketplace.identity.application.rate_limits": "marketplace/identity/application/rate_limits.py",
               "marketplace.listings.domain.money": "marketplace/listings/domain/money.py",
+              "marketplace.listings.domain.values": "marketplace/listings/domain/values.py",
+              "marketplace.listings.domain.draft": "marketplace/listings/domain/draft.py",
+              "marketplace.listings.application.ports": "marketplace/listings/application/ports.py",
+              "marketplace.listings.application.drafts": "marketplace/listings/application/drafts.py",
               "marketplace.discovery.domain.location": "marketplace/discovery/domain/location.py",
               "marketplace.discovery.application.catalog": "marketplace/discovery/application/catalog.py",
           }
