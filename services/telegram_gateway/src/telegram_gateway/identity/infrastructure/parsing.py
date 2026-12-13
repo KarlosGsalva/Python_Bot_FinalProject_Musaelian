@@ -2,15 +2,18 @@
 
 import re
 from collections.abc import Callable
+from dataclasses import fields
 from unicodedata import category
 from uuid import UUID
 
 import httpx
 
 from telegram_gateway.identity import contract
+from telegram_gateway.identity import profile_contract as profile
 from telegram_gateway.identity.contract import GatewayContractErrorCode as Code
 from telegram_gateway.identity.contract import GatewayRegistrationState as State
 
+_PROFILE_KEYS = {field.name for field in fields(profile.GatewayProfile)}
 _STATUS_CODES = {
     400: Code.VALIDATION_ERROR,
     401: Code.UNAUTHORIZED_SERVICE,
@@ -111,3 +114,56 @@ def parse_user(body: object) -> contract.GatewayUserSummary:
                 identifier, name, username, super_moderator, permissions
             )
     raise ValueError
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str) or any(category(c) == "Cs" for c in value):
+        raise ValueError
+    return profile.normalize_single_line(value)
+
+
+def _optional_text(value: object) -> str | None:
+    return None if value is None else _text(value)
+
+
+def _disclosure(value: object) -> profile.GatewayDirectContactDisclosure | None:
+    match value:
+        case None:
+            return None
+        case {"action": str(action), "version": version} if len(value) == 2:
+            return profile.GatewayDirectContactDisclosure(
+                profile.GatewayDisclosureAction(action), _text(version)
+            )
+    raise ValueError
+
+
+def parse_profile(body: object) -> profile.GatewayProfile:
+    if not isinstance(body, dict) or body.keys() != _PROFILE_KEYS:
+        raise ValueError
+    if not isinstance(raw_id := body["user_id"], str):
+        raise ValueError
+    identifier = UUID(raw_id)
+    if raw_id not in (str(identifier), identifier.hex):
+        raise ValueError
+    username = body["telegram_username"]
+    if username is not None and (
+        not isinstance(username, str) or not re.fullmatch(r"[A-Za-z0-9_]+", username)
+    ):
+        raise ValueError
+    state = body["registration_state"]
+    if state not in ("REGISTERED_CURRENT", "REGISTERED_REQUIRES_LEGAL_RECORDS"):
+        raise ValueError
+    edit = profile.GatewayProfileUpdateRequest(
+        body["display_name"], body["phone"], body["email"]
+    )
+    return profile.GatewayProfile(
+        identifier,
+        _text(edit.display_name),
+        username,
+        _optional_text(edit.phone),
+        _optional_text(edit.email),
+        State(state),
+        _optional_text(body["accepted_terms_version"]),
+        _optional_text(body["acknowledged_privacy_notice_version"]),
+        _disclosure(body["direct_contact_disclosure"]),
+    )

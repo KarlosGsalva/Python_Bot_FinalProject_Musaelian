@@ -95,6 +95,7 @@ jobs:
               "telegram_gateway.identity.infrastructure.settings": "telegram_gateway/identity/infrastructure/settings.py",
               "telegram_gateway.identity.infrastructure.parsing": "telegram_gateway/identity/infrastructure/parsing.py",
               "telegram_gateway.identity.infrastructure.http_client": "telegram_gateway/identity/infrastructure/http_client.py",
+              "telegram_gateway.identity.infrastructure.profile_client": "telegram_gateway/identity/infrastructure/profile_client.py",
               "telegram_gateway.redis.settings": "telegram_gateway/redis/settings.py",
               "telegram_gateway.redis.client": "telegram_gateway/redis/client.py",
               "aiogram": "aiogram/__init__.py",
