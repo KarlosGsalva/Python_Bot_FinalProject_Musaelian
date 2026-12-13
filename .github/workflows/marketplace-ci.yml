@@ -109,6 +109,9 @@ jobs:
               "marketplace.identity.application.bootstrap": "marketplace/identity/application/bootstrap.py",
               "marketplace.identity.application.grants": "marketplace/identity/application/grants.py",
               "marketplace.identity.application.rate_limits": "marketplace/identity/application/rate_limits.py",
+              "marketplace.listings.domain.money": "marketplace/listings/domain/money.py",
+              "marketplace.discovery.domain.location": "marketplace/discovery/domain/location.py",
+              "marketplace.discovery.application.catalog": "marketplace/discovery/application/catalog.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
