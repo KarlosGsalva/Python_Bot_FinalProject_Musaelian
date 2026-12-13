@@ -10,6 +10,7 @@ from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.fsm.storage.redis import RedisStorage
 from redis.asyncio import Redis
 
+from telegram_gateway.bot.draft_handlers import create_draft_router
 from telegram_gateway.bot.entry_handlers import create_entry_router
 from telegram_gateway.bot.fsm import create_fsm_storage
 from telegram_gateway.bot.middleware import log_update, pace_replies
@@ -30,6 +31,10 @@ from telegram_gateway.identity.infrastructure.moderator_client import (
 from telegram_gateway.identity.infrastructure.profile_client import (
     HttpProfileGatewayClient,
 )
+from telegram_gateway.listings.application.drafts import ListingDraftInteractionService
+from telegram_gateway.listings.infrastructure.draft_client import (
+    HttpListingDraftGatewayClient,
+)
 from telegram_gateway.redis.client import (
     check_gateway_redis_connection,
     create_gateway_redis_client,
@@ -47,10 +52,12 @@ class GatewayRuntime:
     identity_client: HttpIdentityGatewayClient
     profile_client: HttpProfileGatewayClient
     moderator_client: HttpModeratorAdminGatewayClient
+    draft_client: HttpListingDraftGatewayClient
     dispatcher: Dispatcher = field(init=False)
     entry_service: EntryInteractionService = field(init=False)
     profile_service: ProfileInteractionService = field(init=False)
     moderator_service: ModeratorAdminInteractionService = field(init=False)
+    draft_service: ListingDraftInteractionService = field(init=False)
 
     def __post_init__(self) -> None:
         self.entry_service = EntryInteractionService(self.identity_client)
@@ -61,11 +68,13 @@ class GatewayRuntime:
         self.moderator_service = ModeratorAdminInteractionService(
             self.identity_client, self.moderator_client
         )
+        self.draft_service = ListingDraftInteractionService(self.draft_client)
         self.dispatcher = _create_dispatcher(
             self.storage,
             self.entry_service,
             self.profile_service,
             self.moderator_service,
+            self.draft_service,
             self.settings,
         )
 
@@ -78,6 +87,7 @@ class GatewayRuntime:
             stack.push_async_callback(self.identity_client.aclose)
             stack.push_async_callback(self.profile_client.aclose)
             stack.push_async_callback(self.moderator_client.aclose)
+            stack.push_async_callback(self.draft_client.aclose)
             stack.push_async_callback(self.storage.close)
 
     async def run_polling(self, *, allowed_updates: list[str] | None = None) -> None:
@@ -104,6 +114,7 @@ def _create_dispatcher(
     entry_service: EntryInteractionService,
     profile_service: ProfileInteractionService,
     moderator_service: ModeratorAdminInteractionService,
+    draft_service: ListingDraftInteractionService,
     settings: GatewayRuntimeSettings,
 ) -> Dispatcher:
     dispatcher = Dispatcher(storage=storage, events_isolation=SimpleEventIsolation())
@@ -117,6 +128,7 @@ def _create_dispatcher(
     dispatcher.include_router(
         create_moderator_router(moderator_service, entry_service, settings)
     )
+    dispatcher.include_router(create_draft_router(draft_service, entry_service))
     dispatcher.include_router(create_entry_router(entry_service, settings))
     return dispatcher
 
@@ -129,6 +141,7 @@ def create_gateway_runtime(
     identity_client: HttpIdentityGatewayClient | None = None,
     profile_client: HttpProfileGatewayClient | None = None,
     moderator_client: HttpModeratorAdminGatewayClient | None = None,
+    draft_client: HttpListingDraftGatewayClient | None = None,
 ) -> GatewayRuntime:
     """Build the Gateway without opening network connections."""
     redis = redis if redis is not None else create_gateway_redis_client(settings.redis)
@@ -139,6 +152,7 @@ def create_gateway_runtime(
         profile_client = HttpProfileGatewayClient(settings.marketplace)
     if moderator_client is None:
         moderator_client = HttpModeratorAdminGatewayClient(settings.marketplace)
+    draft_client = draft_client or HttpListingDraftGatewayClient(settings.marketplace)
     return GatewayRuntime(
         settings=settings,
         bot=bot if bot is not None else _create_bot(settings),
@@ -147,4 +161,5 @@ def create_gateway_runtime(
         identity_client=identity_client,
         profile_client=profile_client,
         moderator_client=moderator_client,
+        draft_client=draft_client,
     )
