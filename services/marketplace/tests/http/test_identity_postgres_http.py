@@ -1,4 +1,4 @@
-"""Identity HTTP operations against disposable PostgreSQL, independent of Redis."""
+"""Marketplace HTTP operations against disposable PostgreSQL, independent of Redis."""
 
 import os
 from asyncio import run
@@ -30,12 +30,16 @@ from marketplace.identity.domain.legal import RequiredLegalVersions
 from marketplace.identity.domain.permissions import ALL_ADMIN_PERMISSIONS
 from marketplace.identity.domain.values import TelegramUserId, UserId
 from marketplace.identity.infrastructure.uow import PostgresIdentityUnitOfWork
+from marketplace.listings.infrastructure.uow import PostgresListingDraftUnitOfWork
 
 pytestmark = pytest.mark.postgres
 ENTER = "/api/v1/identity/enter"
 REGISTER = "/api/v1/identity/register"
 ME = "/api/v1/identity/me"
 MODERATORS = "/api/v1/identity/moderators"
+CITIES = "/api/v1/discovery/cities"
+DRAFTS = "/api/v1/listings/drafts"
+CITY = UUID(int=246)
 MODERATOR_HEADERS = {"X-Actor-Telegram-User-Id": "43"}
 LISTINGS = "MODERATE_LISTINGS"
 REVIEWS = "MODERATE_REVIEWS"
@@ -167,12 +171,69 @@ def identity_client(
         identity_service=service,
         uow_factory=factory,
         readiness_check=lambda: check_database_connection(engine),
+        listing_uow_factory=partial(
+            PostgresListingDraftUnitOfWork, create_session_factory(engine)
+        ),
     )
     return httpx.AsyncClient(
         base_url="http://test",
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
         headers={"Authorization": "Bearer test", "X-Actor-Telegram-User-Id": "42"},
     )
+
+
+async def exercise_drafts(client: httpx.AsyncClient) -> None:
+    cities = await client.get(CITIES, params={"country_code": "RU", "query": "город"})
+    assert cities.status_code == 200
+    assert cities.json() == {
+        "cities": [
+            {
+                "city_id": str(CITY),
+                "country_code": "RU",
+                "name_ru": "Город",
+                "region_name": "Регион",
+                "label": "Город",
+            }
+        ]
+    }
+
+    price = {"amount": "9999999999999999.99", "currency": "EUR", "period_unit": "WEEK"}
+    location = {"city_id": str(CITY), "has_coordinates": True}
+    created = await client.post(
+        DRAFTS,
+        json={
+            "title": "Camera kit",
+            "price": price,
+            "location": {
+                "city_id": str(CITY),
+                "coordinates": {"latitude": "52.339321", "longitude": "35.351123"},
+            },
+            "photos": ["photo-1", "photo-2"],
+        },
+    )
+    assert created.status_code == 201
+    draft = created.json()
+    assert draft["owner_user_id"] == str(OWNER)
+    assert draft["price"] == price and draft["location"] == location
+    path = f"{DRAFTS}/{draft['listing_id']}"
+    fetched = await client.get(path)
+    assert fetched.status_code == 200 and fetched.json() == draft
+    assert (await client.get(DRAFTS)).json() == {"drafts": [draft]}
+
+    changes = {"title": "Updated camera kit", "price": None, "photos": ["photo-2"]}
+    updated = await client.patch(path, json=changes)
+    assert updated.status_code == 200
+    assert updated.json() == draft | changes | {
+        "missing_submission_fields": [
+            "description",
+            "rental_terms",
+            "category",
+            "price",
+        ],
+        "updated_at": updated.json()["updated_at"],
+    }
+    assert (await client.get(path)).json() == updated.json()
+    assert (await client.get(DRAFTS)).json() == {"drafts": [updated.json()]}
 
 
 async def register_owner(client: httpx.AsyncClient) -> dict[str, object]:
@@ -226,6 +287,7 @@ async def exercise(engine: AsyncEngine) -> None:
                 "WITHDRAWN",
             ]
         await exercise_moderators(client, engine)
+        await exercise_drafts(client)
 
 
 async def run_database(settings: DatabaseSettings) -> None:
@@ -241,6 +303,7 @@ def test_postgres_entry(database_settings: DatabaseSettings) -> None:
     migrator = create_engine(migration_url_from_env(os.environ), hide_parameters=True)
     cleanup = text(
         "TRUNCATE marketplace.listing_photos, marketplace.listings, "
+        "marketplace.city_catalog, "
         "marketplace.permission_audit_records, "
         "marketplace.administrative_access_permissions, marketplace.administrative_access, "
         "marketplace.direct_contact_disclosure_events, "
@@ -249,6 +312,14 @@ def test_postgres_entry(database_settings: DatabaseSettings) -> None:
     try:
         with migrator.begin() as connection:
             connection.execute(cleanup)
+            connection.execute(
+                text(
+                    "INSERT INTO marketplace.city_catalog "
+                    "(city_id, country_code, name_ru, region_name, created_at, updated_at) "
+                    "VALUES (:city, 'RU', 'Город', 'Регион', now(), now())"
+                ),
+                {"city": CITY},
+            )
         try:
             run(run_database(database_settings))
         finally:
