@@ -106,6 +106,8 @@ jobs:
               "telegram_gateway.listings.domain.draft_navigation": "telegram_gateway/listings/domain/draft_navigation.py",
               "telegram_gateway.listings.application.draft_operations": "telegram_gateway/listings/application/draft_operations.py",
               "telegram_gateway.listings.application.drafts": "telegram_gateway/listings/application/drafts.py",
+              "telegram_gateway.listings.infrastructure.draft_parsing": "telegram_gateway/listings/infrastructure/draft_parsing.py",
+              "telegram_gateway.listings.infrastructure.draft_client": "telegram_gateway/listings/infrastructure/draft_client.py",
               "telegram_gateway.identity.infrastructure.settings": "telegram_gateway/identity/infrastructure/settings.py",
               "telegram_gateway.identity.infrastructure.parsing": "telegram_gateway/identity/infrastructure/parsing.py",
               "telegram_gateway.identity.infrastructure.http_client": "telegram_gateway/identity/infrastructure/http_client.py",

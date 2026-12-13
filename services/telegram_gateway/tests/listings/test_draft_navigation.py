@@ -65,32 +65,34 @@ def assert_correction(view: nav.DraftView, field: str, listing: UUID | None) -> 
     assert_russian(view.message)
 
 
-def test_listings_import_with_standard_library_and_gateway_only() -> None:
+def test_listing_core_imports_with_standard_library_and_gateway_only() -> None:
     src = Path(__file__).resolve().parents[2] / "src"
     names = (
         "telegram_gateway.listings.draft_values",
         "telegram_gateway.listings.draft_contract",
         "telegram_gateway.listings.draft_labels",
         "telegram_gateway.listings.domain.draft_navigation",
+        "telegram_gateway.listings.application.draft_operations",
+        "telegram_gateway.listings.application.drafts",
     )
     subprocess.run(
         [sys.executable, "-E", "-B", "-S", "-c", f"import {', '.join(names)}"],
         cwd=src,
         check=True,
     )
-    for path in (src / "telegram_gateway/listings").rglob("*.py"):
+    listings = src / "telegram_gateway/listings"
+    client = listings / "infrastructure/draft_client.py"
+    for path in listings.rglob("*.py"):
+        forbidden = {"aiogram", "redis", "marketplace"}
+        if path != client:
+            forbidden.add("httpx")
         for node in ast.walk(ast.parse(path.read_bytes())):
             if isinstance(node, ast.Import | ast.ImportFrom):
                 imports = [alias.name for alias in node.names]
                 if isinstance(node, ast.ImportFrom) and node.module:
                     imports.append(node.module)
                 for name in imports:
-                    assert not {
-                        "aiogram",
-                        "httpx",
-                        "redis",
-                        "marketplace",
-                    }.intersection(name.split(".")), path
+                    assert not forbidden.intersection(name.split(".")), path
 
 
 def test_closed_wire_enums_and_russian_label_coverage() -> None:

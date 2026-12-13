@@ -17,6 +17,11 @@ _CLIENT_OPERATIONS = {
     "update_profile",
     "update_legal_records",
     "record_direct_contact_disclosure",
+    "list_cities",
+    "create_draft",
+    "list_own_drafts",
+    "get_own_draft",
+    "edit_draft",
 }
 _TRACE = ContextVar[str | None]("correlation_id", default=None)
 _HANDLER = "telegram_gateway.operational"
