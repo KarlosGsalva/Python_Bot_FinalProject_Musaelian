@@ -85,6 +85,8 @@ jobs:
               "telegram_gateway.bot.fsm": "telegram_gateway/bot/fsm.py",
               "telegram_gateway.bot.rendering": "telegram_gateway/bot/rendering.py",
               "telegram_gateway.bot.entry_handlers": "telegram_gateway/bot/entry_handlers.py",
+              "telegram_gateway.bot.profile_rendering": "telegram_gateway/bot/profile_rendering.py",
+              "telegram_gateway.bot.profile_handlers": "telegram_gateway/bot/profile_handlers.py",
               "telegram_gateway.bot.app": "telegram_gateway/bot/app.py",
               "telegram_gateway.identity.contract": "telegram_gateway/identity/contract.py",
               "telegram_gateway.identity.profile_contract": "telegram_gateway/identity/profile_contract.py",
