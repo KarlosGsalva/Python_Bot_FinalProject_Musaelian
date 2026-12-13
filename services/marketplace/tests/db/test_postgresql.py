@@ -29,6 +29,11 @@ async def read_schema() -> tuple[str | None, set[str]]:
                 text("SELECT current_database(), current_user")
             )
             assert identity.one() == ("marketplace_test", "marketplace_migrator")
+            assert not await connection.scalar(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis')"
+                )
+            )
             owner = await connection.scalar(
                 text(
                     "SELECT relowner::regrole::text FROM pg_class "
@@ -51,7 +56,7 @@ async def read_schema() -> tuple[str | None, set[str]]:
 def test_migration_round_trip() -> None:
     config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
     head = ScriptDirectory.from_config(config).get_current_head()
-    assert head == "0005"
+    assert head == "0006"
     tables = {
         "alembic_version",
         "users",
@@ -61,6 +66,8 @@ def test_migration_round_trip() -> None:
         "administrative_access_permissions",
         "permission_audit_records",
         "city_catalog",
+        "listings",
+        "listing_photos",
     }
     command.upgrade(config, "head")
     assert asyncio.run(read_schema()) == (head, tables)
