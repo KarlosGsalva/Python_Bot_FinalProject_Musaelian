@@ -8,6 +8,14 @@ from uuid import uuid4
 
 from telegram_gateway.identity.contract import GatewayContractErrorCode as Code
 
+_CLIENT_OPERATIONS = {
+    "enter",
+    "register",
+    "get_profile",
+    "update_profile",
+    "update_legal_records",
+    "record_direct_contact_disclosure",
+}
 _TRACE = ContextVar[str | None]("correlation_id", default=None)
 _HANDLER = "telegram_gateway.operational"
 _CONTROLS = dict.fromkeys([*range(32), 127])
@@ -119,7 +127,7 @@ def log_update_outcome(
 def log_client_error(
     *, operation: str, error_code: str, failure_type: str | None = None
 ) -> None:
-    if operation not in {"enter", "register"} or error_code not in Code:
+    if operation not in _CLIENT_OPERATIONS or error_code not in Code:
         return
     error = error_code in {"UNAUTHORIZED_SERVICE", "INVALID_RESPONSE"}
     _emit(
