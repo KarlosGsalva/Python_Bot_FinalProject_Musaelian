@@ -10,6 +10,8 @@ from telegram_gateway.identity.contract import GatewayContractErrorCode as Code
 
 _CLIENT_OPERATIONS = {
     "enter",
+    "grant_permissions",
+    "revoke_permissions",
     "register",
     "get_profile",
     "update_profile",
