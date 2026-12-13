@@ -142,6 +142,7 @@ def test_v1_states_and_permissions() -> None:
         "FORBIDDEN",
         "UNREGISTERED",
         "DUPLICATE_REGISTRATION",
+        "NOT_FOUND",
         "CONFLICT",
         "RATE_LIMITED",
         "UNAVAILABLE",

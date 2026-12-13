@@ -118,6 +118,7 @@ _ERROR_MESSAGES = {
     ),
     GatewayContractErrorCode.FORBIDDEN: "У вас нет доступа к этому действию.",
     GatewayContractErrorCode.UNREGISTERED: "Повторите вход, чтобы зарегистрироваться.",
+    GatewayContractErrorCode.NOT_FOUND: "Запрошенные данные недоступны.",
     GatewayContractErrorCode.DUPLICATE_REGISTRATION: "Вы уже зарегистрированы. Повторите вход.",
     GatewayContractErrorCode.CONFLICT: "Данные изменились. Повторите вход.",
     GatewayContractErrorCode.RATE_LIMITED: "Слишком много попыток. Попробуйте позже.",
