@@ -34,6 +34,10 @@ from telegram_gateway.identity.infrastructure.moderator_client import (
 from telegram_gateway.identity.infrastructure.profile_client import (
     HttpProfileGatewayClient,
 )
+from telegram_gateway.listings.application.drafts import ListingDraftInteractionService
+from telegram_gateway.listings.infrastructure.draft_client import (
+    HttpListingDraftGatewayClient,
+)
 
 TOKEN = "42:" + "abCD_9-" * 4
 ENV = {
@@ -174,6 +178,8 @@ def test_lazy_runtime() -> None:
         assert isinstance(runtime.identity_client, HttpIdentityGatewayClient)
         assert isinstance(runtime.profile_client, HttpProfileGatewayClient)
         assert isinstance(runtime.moderator_client, HttpModeratorAdminGatewayClient)
+        assert isinstance(runtime.draft_client, HttpListingDraftGatewayClient)
+        assert isinstance(runtime.draft_service, ListingDraftInteractionService)
         assert isinstance(runtime.entry_service, EntryInteractionService)
         actor = GatewayTelegramActor(42)
         response = GatewayEntryResponse(GatewayRegistrationState.UNREGISTERED, None)
@@ -195,6 +201,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
     client = MagicMock(spec=HttpIdentityGatewayClient)
     profile = MagicMock(spec=HttpProfileGatewayClient)
     moderator = MagicMock(spec=HttpModeratorAdminGatewayClient)
+    draft = MagicMock(spec=HttpListingDraftGatewayClient)
     runtime = create_gateway_runtime(
         GatewayRuntimeSettings.from_env(ENV),
         bot=bot,
@@ -202,10 +209,12 @@ def test_polling_lifecycle(failure: str | None) -> None:
         identity_client=client,
         profile_client=profile,
         moderator_client=moderator,
+        draft_client=draft,
     )
     assert runtime.bot is bot
     assert runtime.redis is redis
     assert runtime.identity_client is client
+    assert runtime.draft_client is draft
     redis.ping.assert_not_called()
 
     async def poll(*args: object, **kwargs: object) -> None:
@@ -236,6 +245,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
         client.aclose.assert_awaited_once_with()
         profile.aclose.assert_awaited_once_with()
         moderator.aclose.assert_awaited_once_with()
+        draft.aclose.assert_awaited_once_with()
         bot.session.close.assert_awaited_once_with()
 
 
