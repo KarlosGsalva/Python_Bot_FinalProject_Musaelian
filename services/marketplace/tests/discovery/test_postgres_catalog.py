@@ -81,12 +81,13 @@ def migrator_sql(statement: str) -> list[tuple[object, ...]]:
 @pytest.fixture
 def catalog_database(database_settings: DatabaseSettings) -> Iterator[DatabaseSettings]:
     config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
-    command.upgrade(config, "0005")
-    migrator_sql("TRUNCATE marketplace.city_catalog")
+    command.upgrade(config, "head")
+    cleanup = "TRUNCATE marketplace.listing_photos, marketplace.listings, marketplace.city_catalog"
+    migrator_sql(cleanup)
     try:
         yield database_settings
     finally:
-        migrator_sql("TRUNCATE marketplace.city_catalog")
+        migrator_sql(cleanup)
 
 
 async def seed_entries(*entries: CityCatalogEntry, now: datetime = NOW) -> int:
