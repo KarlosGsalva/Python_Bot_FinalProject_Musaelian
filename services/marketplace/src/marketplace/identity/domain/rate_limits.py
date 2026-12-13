@@ -16,6 +16,7 @@ class RateLimitAction(Enum):
     IDENTITY_REGISTER = "identity_register"
     IDENTITY_PROFILE_UPDATE = "identity_profile_update"
     IDENTITY_CONSENT_UPDATE = "identity_consent_update"
+    LISTING_SUBMIT = "listing_submit"
 
 
 class RateLimitFailureMode(Enum):
@@ -72,6 +73,12 @@ IDENTITY_RATE_LIMIT_RULES: MappingProxyType[RateLimitAction, RateLimitRule] = (
                     RateLimitAction.IDENTITY_CONSENT_UPDATE,
                     10,
                     60,
+                    RateLimitFailureMode.FAIL_CLOSED,
+                ),
+                RateLimitRule(
+                    RateLimitAction.LISTING_SUBMIT,
+                    10,
+                    3600,
                     RateLimitFailureMode.FAIL_CLOSED,
                 ),
             )
