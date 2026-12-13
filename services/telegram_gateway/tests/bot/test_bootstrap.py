@@ -28,6 +28,9 @@ from telegram_gateway.identity.contract import (
 from telegram_gateway.identity.infrastructure.http_client import (
     HttpIdentityGatewayClient,
 )
+from telegram_gateway.identity.infrastructure.moderator_client import (
+    HttpModeratorAdminGatewayClient,
+)
 from telegram_gateway.identity.infrastructure.profile_client import (
     HttpProfileGatewayClient,
 )
@@ -170,6 +173,7 @@ def test_lazy_runtime() -> None:
         assert runtime.storage.state_ttl == runtime.storage.data_ttl == 120
         assert isinstance(runtime.identity_client, HttpIdentityGatewayClient)
         assert isinstance(runtime.profile_client, HttpProfileGatewayClient)
+        assert isinstance(runtime.moderator_client, HttpModeratorAdminGatewayClient)
         assert isinstance(runtime.entry_service, EntryInteractionService)
         actor = GatewayTelegramActor(42)
         response = GatewayEntryResponse(GatewayRegistrationState.UNREGISTERED, None)
@@ -190,12 +194,14 @@ def test_polling_lifecycle(failure: str | None) -> None:
     redis.ping = AsyncMock()
     client = MagicMock(spec=HttpIdentityGatewayClient)
     profile = MagicMock(spec=HttpProfileGatewayClient)
+    moderator = MagicMock(spec=HttpModeratorAdminGatewayClient)
     runtime = create_gateway_runtime(
         GatewayRuntimeSettings.from_env(ENV),
         bot=bot,
         redis=redis,
         identity_client=client,
         profile_client=profile,
+        moderator_client=moderator,
     )
     assert runtime.bot is bot
     assert runtime.redis is redis
@@ -229,6 +235,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
         close.assert_awaited_once_with()
         client.aclose.assert_awaited_once_with()
         profile.aclose.assert_awaited_once_with()
+        moderator.aclose.assert_awaited_once_with()
         bot.session.close.assert_awaited_once_with()
 
 
