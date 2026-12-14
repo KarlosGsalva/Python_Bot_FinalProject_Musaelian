@@ -1,10 +1,13 @@
 """Listing field values and validation."""
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from enum import Enum, auto
 from unicodedata import category
 from uuid import UUID
+
+from marketplace.identity.domain.values import UserId
 
 
 class ListingValidationError(ValueError):
@@ -115,3 +118,82 @@ def normalize_photos(raw: Collection[str]) -> tuple[str, ...]:
     if len(set(photos)) != len(photos):
         raise ListingValidationError("Listing photo IDs must be unique")
     return photos
+
+
+def require_listing_utc(timestamp: datetime) -> None:
+    if not isinstance(timestamp, datetime) or timestamp.tzinfo is not UTC:
+        raise ListingValidationError("Listing timestamps must use UTC")
+
+
+@dataclass(frozen=True, slots=True)
+class ModerationDecisionId:
+    value: UUID
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.value, UUID):
+            raise ListingValidationError("Moderation decision ID must be a UUID")
+
+
+class ListingRejectionReasonCode(Enum):
+    INCOMPLETE_OR_UNCLEAR = "INCOMPLETE_OR_UNCLEAR"
+    PROHIBITED_ITEM = "PROHIBITED_ITEM"
+    MISLEADING_OR_DUPLICATE = "MISLEADING_OR_DUPLICATE"
+    INVALID_PRICE_OR_LOCATION = "INVALID_PRICE_OR_LOCATION"
+    POLICY_VIOLATION = "POLICY_VIOLATION"
+    OTHER = "OTHER"
+
+
+@dataclass(frozen=True, slots=True)
+class SubmissionId:
+    value: UUID
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.value, UUID):
+            raise ListingValidationError("Submission ID must be a UUID")
+
+
+class ModerationDecisionOutcome(Enum):
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+@dataclass(frozen=True, slots=True)
+class ModerationDecisionRecord:
+    decision_id: ModerationDecisionId
+    submission_id: SubmissionId
+    listing_id: ListingId
+    content_version: int
+    moderator_user_id: UserId
+    outcome: ModerationDecisionOutcome
+    decided_at: datetime
+    reason_code: ListingRejectionReasonCode | None = None
+    reason_text: str | None = None
+    internal_note: str | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.decision_id, ModerationDecisionId)
+            or not isinstance(self.submission_id, SubmissionId)
+            or not isinstance(self.listing_id, ListingId)
+            or not isinstance(self.moderator_user_id, UserId)
+        ):
+            raise ListingValidationError("Validated moderation IDs are required")
+        if type(self.content_version) is not int or self.content_version < 1:
+            raise ListingValidationError("Content version must be a positive integer")
+        require_listing_utc(self.decided_at)
+        code, text = self.reason_code, self.reason_text
+        if self.outcome is ModerationDecisionOutcome.APPROVED:
+            if code is not None or text is not None:
+                raise ListingValidationError("Approval cannot carry a rejection reason")
+        elif self.outcome is ModerationDecisionOutcome.REJECTED:
+            if not isinstance(code, ListingRejectionReasonCode) or text is None:
+                raise ListingValidationError("Rejection requires code and text")
+            reason = _normalize_text(text, name="reason", minimum=3, maximum=500)
+            object.__setattr__(self, "reason_text", reason)
+        else:
+            raise ListingValidationError("Invalid moderation decision outcome")
+        if self.internal_note is not None:
+            note = _normalize_text(
+                self.internal_note, name="note", minimum=1, maximum=1000, multiline=True
+            )
+            object.__setattr__(self, "internal_note", note)

@@ -3,7 +3,6 @@
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
-from uuid import UUID
 
 from marketplace.discovery.domain.location import ListingLocation
 from marketplace.identity.domain.values import UserId
@@ -20,19 +19,13 @@ from marketplace.listings.domain.values import (
     ListingId,
     ListingValidationError,
 )
+from marketplace.listings.domain.values import (
+    SubmissionId as SubmissionId,
+)
 
 
 class ListingSubmissionStateError(RuntimeError):
     """The listing is not in a state that permits a new moderation submission."""
-
-
-@dataclass(frozen=True, slots=True)
-class SubmissionId:
-    value: UUID
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.value, UUID):
-            raise ListingValidationError("Submission ID must be a UUID")
 
 
 class SubmissionStatus(Enum):
