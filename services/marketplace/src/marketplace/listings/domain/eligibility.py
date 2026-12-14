@@ -1,9 +1,17 @@
-"""Authoritative LST-005 public listing eligibility policy."""
+"""Authoritative public eligibility and attributable visibility records."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
+from unicodedata import category
+from uuid import UUID
 
-from marketplace.listings.domain.values import ListingId, ListingValidationError
+from marketplace.identity.domain.values import UserId
+from marketplace.listings.domain.values import (
+    ListingId,
+    ListingValidationError,
+    require_listing_utc,
+)
 
 
 class ListingStatus(Enum):
@@ -95,3 +103,89 @@ def evaluate_public_eligibility(
 
 def is_publicly_eligible(state: ListingAvailabilityState | None) -> bool:
     return evaluate_public_eligibility(state).is_eligible
+
+
+@dataclass(frozen=True, slots=True)
+class ListingAdminActionId:
+    value: UUID
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.value, UUID):
+            raise ListingValidationError("Administrative action ID must be a UUID")
+
+
+class ListingAdminActionKind(Enum):
+    ADMIN_UNPUBLISHED = "ADMIN_UNPUBLISHED"
+    RESTRICTION_APPLIED = "RESTRICTION_APPLIED"
+    RESTRICTION_LIFTED = "RESTRICTION_LIFTED"
+
+
+class ListingLifecycleEventKind(Enum):
+    APPROVAL_INVALIDATED = "APPROVAL_INVALIDATED"
+    LISTING_UNPUBLISHED = "LISTING_UNPUBLISHED"
+    LISTING_REPUBLISHED = "LISTING_REPUBLISHED"
+    RESTRICTION_APPLIED = "RESTRICTION_APPLIED"
+    RESTRICTION_LIFTED = "RESTRICTION_LIFTED"
+
+
+def _require_ids(listing_id: ListingId, user_id: UserId) -> None:
+    if not isinstance(listing_id, ListingId) or not isinstance(user_id, UserId):
+        raise ListingValidationError("Validated listing and user IDs are required")
+
+
+@dataclass(frozen=True, slots=True)
+class ListingAdminAuditRecord:
+    audit_id: ListingAdminActionId
+    listing_id: ListingId
+    actor_user_id: UserId
+    action: ListingAdminActionKind
+    reason: str = field(repr=False)
+    recorded_at: datetime
+
+    def __post_init__(self) -> None:
+        _require_ids(self.listing_id, self.actor_user_id)
+        if not isinstance(self.audit_id, ListingAdminActionId):
+            raise ListingValidationError(
+                "A validated administrative action ID is required"
+            )
+        if not isinstance(self.action, ListingAdminActionKind):
+            raise ListingValidationError("A valid administrative action is required")
+        if not isinstance(self.reason, str) or any(
+            category(char) in {"Cc", "Zl", "Zp", "Cs"} for char in self.reason
+        ):
+            raise ListingValidationError(
+                "Administrative reason must be single-line text"
+            )
+        reason = self.reason.strip()
+        if not 1 <= len(reason) <= 500:
+            raise ListingValidationError(
+                "Administrative reason must have 1–500 characters"
+            )
+        object.__setattr__(self, "reason", reason)
+        require_listing_utc(self.recorded_at)
+
+
+@dataclass(frozen=True, slots=True)
+class ListingLifecycleEventIntent:
+    kind: ListingLifecycleEventKind
+    listing_id: ListingId
+    owner_user_id: UserId
+    content_version: int
+    is_public_eligible: bool
+    occurred_at: datetime
+    audit_id: ListingAdminActionId | None = None
+
+    def __post_init__(self) -> None:
+        _require_ids(self.listing_id, self.owner_user_id)
+        if not isinstance(self.kind, ListingLifecycleEventKind):
+            raise ListingValidationError("A valid lifecycle event kind is required")
+        _require_version(self.content_version, name="Content version")
+        if type(self.is_public_eligible) is not bool:
+            raise ListingValidationError("Public eligibility must be a boolean")
+        if self.audit_id is not None and not isinstance(
+            self.audit_id, ListingAdminActionId
+        ):
+            raise ListingValidationError(
+                "A validated administrative action ID is required"
+            )
+        require_listing_utc(self.occurred_at)
