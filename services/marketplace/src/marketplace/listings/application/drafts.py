@@ -4,7 +4,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from marketplace.discovery.application.catalog import CityCatalogService
+from marketplace.discovery.application import catalog
 from marketplace.discovery.domain.location import CityId, GeoPoint, ListingLocation
 from marketplace.identity.application import authorization
 from marketplace.identity.application.ports import AuthorizationDeniedError
@@ -65,15 +65,14 @@ async def _own_draft(
     return listing
 
 
-async def _location(
-    uow: ports.ListingDraftUnitOfWork,
-    selection: LocationDraftInput | None | ListingUnset,
+async def validate_location_input(
+    cities: catalog.CityCatalogPort, selection: LocationDraftInput | None | ListingUnset
 ) -> ListingLocation | None:
     if selection is None:
         return None
     if not isinstance(selection, LocationDraftInput):
         raise values.ListingValidationError("Validated location input is required")
-    return await CityCatalogService(uow.cities).validate_location(
+    return await catalog.CityCatalogService(cities).validate_location(
         selection.city_id, selection.coordinates
     )
 
@@ -192,7 +191,7 @@ class ListingDraftService:
                 persist = uow.drafts.add
             selected: ListingLocation | None | ListingUnset = LISTING_UNSET
             if initial_title is not LISTING_UNSET or location is not LISTING_UNSET:
-                selected = await _location(uow, location)
+                selected = await validate_location_input(uow.cities, location)
             updated = listing.with_updates(updated_at=now, location=selected, **changes)
             await persist(updated)
             await uow.commit()
