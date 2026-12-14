@@ -41,6 +41,29 @@ def _validate_actor(actor: TrustedTelegramIdentity, claimed_id: int | None) -> N
     assert_claimed_actor(actor, claimed_id)
 
 
+def validate_authorization_request(
+    actor: TrustedTelegramIdentity,
+    required_versions: RequiredLegalVersions,
+    claimed_telegram_user_id: int | None,
+) -> None:
+    if not isinstance(required_versions, RequiredLegalVersions):
+        raise IdentityValidationError("Validated legal versions are required")
+    _validate_actor(actor, claimed_telegram_user_id)
+
+
+async def require_current_actor(
+    identities: IdentityRepository,
+    actor: TrustedTelegramIdentity,
+    required_versions: RequiredLegalVersions,
+) -> RegisteredUser:
+    """Require registration and current legal records for protected access."""
+    user = await require_registered_user(
+        identities, actor, reason="Protected access requires registration"
+    )
+    _require_current_legal_records(actor, user, required_versions)
+    return user
+
+
 async def require_registered_user(
     identities: IdentityRepository,
     actor: TrustedTelegramIdentity,
@@ -61,11 +84,18 @@ async def _require_current_user(
     user = await require_registered_user(
         uow.identities, actor, reason="Authorization requires registration"
     )
-    if registration_state(actor, user, required_versions) is not (
-        RegistrationState.REGISTERED_CURRENT
-    ):
-        raise AuthorizationDeniedError("Current legal records are required")
+    _require_current_legal_records(actor, user, required_versions)
     return user
+
+
+def _require_current_legal_records(
+    actor: TrustedTelegramIdentity,
+    user: RegisteredUser,
+    required_versions: RequiredLegalVersions,
+) -> None:
+    state = registration_state(actor, user, required_versions)
+    if state is not RegistrationState.REGISTERED_CURRENT:
+        raise AuthorizationDeniedError("Current legal records are required")
 
 
 async def _require_admin_permission(
