@@ -22,7 +22,7 @@ from marketplace.http.settings import MarketplaceHttpSettings
 from marketplace.identity.application import ports, rate_limits
 from marketplace.identity.domain import permissions, values
 from marketplace.listings.application import ports as listing_ports
-from marketplace.listings.domain import money
+from marketplace.listings.domain import lifecycle, moderation, money, submission
 from marketplace.listings.domain.values import ListingValidationError
 
 _TRACE = "X-Correlation-Id"
@@ -37,6 +37,7 @@ _ERRORS = {
     values.ActorMismatchError: (403, "ACTOR_MISMATCH"),
     values.RequiredLegalRecordsError: (403, "LEGAL_RECORDS_REQUIRED"),
     PermissionError: (403, "FORBIDDEN"),
+    moderation.SelfModerationDeniedError: (403, "FORBIDDEN"),
     ports.AuthorizationDeniedError: (403, "FORBIDDEN"),
     ports.ProfileAccessDeniedError: (403, "FORBIDDEN"),
     ports.ProtectedReadAccessDeniedError: (403, "FORBIDDEN"),
@@ -44,10 +45,14 @@ _ERRORS = {
     permissions.ProtectedSuperModeratorTargetError: (403, "FORBIDDEN"),
     ports.UnregisteredUserError: (404, "UNREGISTERED"),
     listing_ports.ListingNotFoundError: (404, "NOT_FOUND"),
+    moderation.SubmissionNotFoundError: (404, "NOT_FOUND"),
     values.DuplicateRegistrationError: (409, "DUPLICATE_REGISTRATION"),
     ports.ConcurrentIdentityUpdateError: (409, "CONFLICT"),
     listing_ports.ConcurrentListingUpdateError: (409, "CONFLICT"),
     permissions.SuperModeratorAlreadyExistsError: (409, "CONFLICT"),
+    submission.ListingSubmissionStateError: (409, "CONFLICT"),
+    moderation.ModerationConflictError: (409, "CONFLICT"),
+    lifecycle.ListingLifecycleStateError: (409, "CONFLICT"),
     rate_limits.RateLimitExceededError: (429, "RATE_LIMITED"),
     rate_limits.RateLimiterUnavailableError: (503, "UNAVAILABLE"),
 }

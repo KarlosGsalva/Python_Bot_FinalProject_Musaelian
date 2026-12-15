@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from marketplace.discovery.domain.location import CityCatalogEntry, CityId, GeoPoint
+from marketplace.discovery.domain.location import CityId, GeoPoint, ListingLocation
 from marketplace.listings.application.drafts import LocationDraftInput
 from marketplace.listings.domain.money import Currency, RentalPeriodUnit, RentalPrice
 from marketplace.listings.domain.values import (
@@ -132,37 +132,30 @@ class EditDraftRequest(_DraftRequest):
         return value if field in self.model_fields_set else LISTING_UNSET
 
 
-class CityOptionResponse(BaseModel):
-    city_id: str
-    country_code: str
-    name_ru: str
-    region_name: str
-    label: str
-
-    @classmethod
-    def from_city(cls, city: CityCatalogEntry, label: str) -> Self:
-        return cls(
-            city_id=str(city.city_id.value),
-            country_code=city.country_code,
-            name_ru=city.name_ru,
-            region_name=city.region_name,
-            label=label,
-        )
-
-
-class CityCatalogResponse(BaseModel):
-    cities: list[CityOptionResponse]
-
-
 class PriceResponse(BaseModel):
     amount: str
     currency: str
     period_unit: str
 
+    @classmethod
+    def from_price(cls, price: RentalPrice) -> Self:
+        return cls(
+            amount=str(price.amount),
+            currency=price.currency.value,
+            period_unit=price.period_unit.value,
+        )
+
 
 class DraftLocationResponse(BaseModel):
     city_id: str
     has_coordinates: bool
+
+    @classmethod
+    def from_location(cls, location: ListingLocation) -> Self:
+        return cls(
+            city_id=str(location.city_id.value),
+            has_coordinates=location.has_coordinates,
+        )
 
 
 class ContactPreferencesResponse(BaseModel):
@@ -170,6 +163,15 @@ class ContactPreferencesResponse(BaseModel):
     share_telegram_username: bool
     share_phone: bool
     share_email: bool
+
+    @classmethod
+    def from_preferences(cls, preferences: ListingContactPreferences) -> Self:
+        return cls(
+            mode=preferences.mode.value,
+            share_telegram_username=preferences.share_telegram_username,
+            share_phone=preferences.share_phone,
+            share_email=preferences.share_email,
+        )
 
 
 class ListingDraftResponse(BaseModel):

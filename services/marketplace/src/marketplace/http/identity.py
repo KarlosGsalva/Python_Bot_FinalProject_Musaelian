@@ -2,13 +2,17 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict
 
+from marketplace.http.moderators import ModeratorEndpoints
+from marketplace.http.profile import ProfileEndpoints
 from marketplace.http.security import trusted_actor
 from marketplace.http.settings import MarketplaceHttpSettings
+from marketplace.identity.application.grants import ModeratorGrantService
 from marketplace.identity.application.ports import IdentityUnitOfWork
 from marketplace.identity.application.service import IdentityService
 from marketplace.identity.domain.permissions import AdministrativeAccess
@@ -89,3 +93,30 @@ class IdentityEndpoints:
             claimed_telegram_user_id=body.claimed_telegram_user_id,
         )
         return _summary(user)
+
+
+def install_identity_routes(
+    app: FastAPI,
+    settings: MarketplaceHttpSettings,
+    identity_service: IdentityService,
+    uow_factory: Callable[[], IdentityUnitOfWork],
+    moderator_grant_service: ModeratorGrantService | None,
+) -> None:
+    identity = IdentityEndpoints(settings, identity_service, uow_factory)
+    app.post("/api/v1/identity/enter")(identity.enter)
+    app.post("/api/v1/identity/register", status_code=201)(identity.register)
+    profile = ProfileEndpoints(settings, identity_service, uow_factory)
+    app.get("/api/v1/identity/me")(profile.me)
+    app.patch("/api/v1/identity/me/profile")(profile.update_profile)
+    app.put("/api/v1/identity/me/legal-records")(profile.update_legal_records)
+    app.post("/api/v1/identity/me/direct-contact-disclosure")(profile.record_disclosure)
+
+    if moderator_grant_service is None:
+        moderator_grant_service = ModeratorGrantService(
+            uow_factory, clock=lambda: datetime.now(UTC)
+        )
+    moderators = ModeratorEndpoints(settings, moderator_grant_service)
+    app.post("/api/v1/identity/moderators/{target_user_id}/grants")(moderators.grant)
+    app.post("/api/v1/identity/moderators/{target_user_id}/revocations")(
+        moderators.revoke
+    )
