@@ -19,6 +19,14 @@ _UNAVAILABLE = "Эта кнопка недоступна."
 _STALE = "Эта кнопка устарела или недоступна."
 
 
+def submission_confirmation_text(title: str) -> str:
+    return (
+        f"Отправить на модерацию <b>{escape(title)}</b>?\n\n"
+        "Объявление будет недоступно публично до одобрения. "
+        "Во время модерации его нельзя редактировать напрямую."
+    )
+
+
 async def start_submission(step: DraftStep, listing_id: UUID) -> None:
     view = await step.service.open_draft(
         step.actor, listing_id, correlation_id=active_correlation_id()
@@ -37,9 +45,7 @@ async def start_submission(step: DraftStep, listing_id: UUID) -> None:
     await step.state.set_state(DraftStates.confirming_submission)
     await ui.reply(
         step.message,
-        f"Отправить на модерацию <b>{escape(draft.title)}</b>?\n\n"
-        "Объявление будет недоступно публично до одобрения. "
-        "Во время модерации его нельзя редактировать напрямую.",
+        submission_confirmation_text(draft.title),
         ("Подтвердить отправку", f"drf:sub:ok:{token}"),
         ("Отменить", f"drf:sub:no:{token}"),
     )

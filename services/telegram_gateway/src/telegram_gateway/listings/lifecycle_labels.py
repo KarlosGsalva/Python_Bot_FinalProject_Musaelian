@@ -88,7 +88,7 @@ ERROR_MESSAGES = {
     ErrorCode.INVALID_RESPONSE: _UNCERTAIN,
 }
 
-_STATUS_LABELS = {
+STATUS_LABELS = {
     Status.DRAFT: "Черновик",
     Status.PENDING_MODERATION: "На модерации",
     Status.APPROVED: "Одобрено",
@@ -105,7 +105,7 @@ def draft_readiness(listing: GatewayEditableListing) -> str:
 
 
 def listing_summary(listing: State) -> str:
-    status = _STATUS_LABELS[listing.status]
+    status = STATUS_LABELS[listing.status]
     activity = "Объявление активно." if listing.is_active else "Объявление неактивно."
     restriction = "действует" if listing.is_restricted else "отсутствует"
     if listing.is_public_eligible:
