@@ -22,6 +22,9 @@ _CLIENT_OPERATIONS = {
     "list_own_drafts",
     "get_own_draft",
     "edit_draft",
+    "list_moderation_queue",
+    "approve_submission",
+    "reject_submission",
 }
 _TRACE = ContextVar[str | None]("correlation_id", default=None)
 _HANDLER = "telegram_gateway.operational"
