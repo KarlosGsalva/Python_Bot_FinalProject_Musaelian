@@ -7,12 +7,22 @@ from aiogram import Bot
 from aiogram.client.session.middlewares.base import NextRequestMiddlewareType
 from aiogram.dispatcher.event.bases import UNHANDLED, NextMiddlewareType
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramRetryAfter
-from aiogram.methods import AnswerCallbackQuery, Response, SendMessage, TelegramMethod
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
+from aiogram.methods import (
+    AnswerCallbackQuery,
+    Response,
+    SendMessage,
+    SendPhoto,
+    TelegramMethod,
+)
 from aiogram.types import Chat, TelegramObject, Update
 from aiogram.types.update import UpdateTypeLookupError
 
 from telegram_gateway import logging as gateway_logging
+from telegram_gateway.bot.listing_moderation_rendering import (
+    CALLBACK_PREFIX,
+    ENTRY_TOKEN,
+)
 
 _MAX_RETRY_AFTER_SECONDS = 10
 _UNAVAILABLE = "Сервис временно недоступен. Попробуйте позже."
@@ -21,7 +31,7 @@ _UNAVAILABLE = "Сервис временно недоступен. Попроб
 async def pace_replies[T](
     make_request: NextRequestMiddlewareType[T], bot: Bot, method: TelegramMethod[T]
 ) -> Response[T]:
-    if not isinstance(method, (SendMessage, AnswerCallbackQuery)):
+    if not isinstance(method, (SendMessage, SendPhoto, AnswerCallbackQuery)):
         return await make_request(bot, method)
     retried = False
     while True:
@@ -34,12 +44,22 @@ async def pace_replies[T](
             retried = True
         else:
             # The dispatcher holds this private chat's FSM lock until the reply returns.
-            if isinstance(method, SendMessage):
+            if isinstance(method, (SendMessage, SendPhoto)):
                 await asyncio.sleep(1)
             return response
 
 
-async def _fallback(bot: Bot | None, chat: object) -> None:
+def _moderation_delivery_failed(event: TelegramObject, error: Exception) -> bool:
+    if not isinstance(error, TelegramAPIError) or not isinstance(event, Update):
+        return False
+    token = event.callback_query.data if event.callback_query else None
+    return bool(token and (token == ENTRY_TOKEN or token.startswith(CALLBACK_PREFIX)))
+
+
+async def _fallback(event: TelegramObject, chat: object, error: Exception) -> None:
+    if _moderation_delivery_failed(event, error):
+        return
+    bot = event.bot
     if bot is None or not isinstance(chat, Chat) or chat.type != ChatType.PRIVATE:
         return
     try:
@@ -69,7 +89,7 @@ async def log_update(
             duration_ms=(time.monotonic() - start) * 1000,
             failure_type=type(exc).__name__,
         )
-        await _fallback(event.bot, data.get("event_chat"))
+        await _fallback(event, data.get("event_chat"), exc)
     else:
         gateway_logging.log_update_outcome(
             update_type=update_type,
