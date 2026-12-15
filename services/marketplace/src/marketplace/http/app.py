@@ -21,6 +21,7 @@ from marketplace.db.engine import (
 from marketplace.db.settings import DatabaseSettings
 from marketplace.http.drafts import DraftEndpoints
 from marketplace.http.identity import install_identity_routes
+from marketplace.http.lifecycle import install_lifecycle_routes
 from marketplace.http.logging import configure_http_logging, request_correlation_id
 from marketplace.http.moderation import install_moderation_routes
 from marketplace.http.security import error_response, install_security
@@ -33,14 +34,13 @@ from marketplace.identity.domain.values import UserId
 from marketplace.identity.infrastructure.rate_limits import RedisRateLimitStore
 from marketplace.identity.infrastructure.uow import PostgresIdentityUnitOfWork
 from marketplace.listings.application.drafts import ListingDraftService
+from marketplace.listings.application.lifecycle import ListingLifecycleService
 from marketplace.listings.application.moderation import ListingModerationService
 from marketplace.listings.application.ports import ListingDraftUnitOfWork
 from marketplace.listings.application.submission import ListingSubmissionService
-from marketplace.listings.domain.values import (
-    ListingId,
-    ModerationDecisionId,
-    SubmissionId,
-)
+from marketplace.listings.domain import values
+from marketplace.listings.domain.eligibility import ListingAdminActionId
+from marketplace.listings.infrastructure import lifecycle_repository
 from marketplace.listings.infrastructure.moderation_repository import (
     PostgresModerationUnitOfWork,
 )
@@ -64,6 +64,7 @@ def create_app(
     listing_uow_factory: Callable[[], ListingDraftUnitOfWork] | None = None,
     submission_service: ListingSubmissionService | None = None,
     moderation_service: ListingModerationService | None = None,
+    lifecycle_service: ListingLifecycleService | None = None,
 ) -> FastAPI:
     app = FastAPI(
         docs_url=None,
@@ -78,6 +79,7 @@ def create_app(
     )
     _install_listing_routes(app, settings, listing_uow_factory, listing_draft_service)
     install_moderation_routes(app, settings, submission_service, moderation_service)
+    install_lifecycle_routes(app, settings, lifecycle_service)
     _install_probes(app, readiness_check)
     return app
 
@@ -94,7 +96,7 @@ def _install_listing_routes(
         service = ListingDraftService(
             uow_factory,
             clock=lambda: datetime.now(UTC),
-            listing_id_factory=lambda: ListingId(uuid4()),
+            listing_id_factory=lambda: values.ListingId(uuid4()),
         )
     drafts = DraftEndpoints(settings, service, uow_factory)
     app.get("/api/v1/discovery/cities")(drafts.list_cities)
@@ -166,8 +168,9 @@ def _compose_runtime_app(
                 sessions, correlation_id=request_correlation_id()
             ),
             clock=lambda: datetime.now(UTC),
-            decision_id_factory=lambda: ModerationDecisionId(uuid4()),
+            decision_id_factory=lambda: values.ModerationDecisionId(uuid4()),
         ),
+        lifecycle_service=_runtime_lifecycle_service(sessions),
     )
 
 
@@ -177,6 +180,18 @@ def _runtime_submission_service(
     return ListingSubmissionService(
         partial(PostgresListingSubmissionUnitOfWork, sessions),
         clock=lambda: datetime.now(UTC),
-        submission_id_factory=lambda: SubmissionId(uuid4()),
+        submission_id_factory=lambda: values.SubmissionId(uuid4()),
         rate_limiter=rate_limiter,
+    )
+
+
+def _runtime_lifecycle_service(
+    sessions: async_sessionmaker[AsyncSession],
+) -> ListingLifecycleService:
+    return ListingLifecycleService(
+        lambda: lifecycle_repository.PostgresListingLifecycleUnitOfWork(
+            sessions, correlation_id=request_correlation_id()
+        ),
+        clock=lambda: datetime.now(UTC),
+        audit_id_factory=lambda: ListingAdminActionId(uuid4()),
     )
