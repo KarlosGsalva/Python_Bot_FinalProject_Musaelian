@@ -245,6 +245,56 @@ async def test_concurrent_probes_restore_outer_context(
     } == {"live": "/healthz", "ready": "/readyz", "single": "/healthz"}
 
 
+def test_request_correlation_id_outside_request() -> None:
+    assert http_logging.request_correlation_id() is None
+    assert http_logging.current_correlation_id() == "-"
+
+
+async def test_request_correlation_id_isolated_in_overlapping_requests(
+    client: httpx.AsyncClient, ready: AsyncMock
+) -> None:
+    entered: list[str | None] = []
+    both_entered = asyncio.Event()
+
+    async def observe_context() -> None:
+        trace = http_logging.request_correlation_id()
+        entered.append(trace)
+        if len(entered) == 2:
+            both_entered.set()
+        await asyncio.wait_for(both_entered.wait(), timeout=5)
+        assert http_logging.request_correlation_id() == trace
+        assert http_logging.current_correlation_id() == trace
+
+    ready.side_effect = observe_context
+    traces = ("-", "req.concurrent-2")
+    responses = await asyncio.gather(
+        *(client.get("/readyz", headers={TRACE: trace}) for trace in traces)
+    )
+    assert [response.status_code for response in responses] == [200, 200]
+    assert [response.headers[TRACE] for response in responses] == list(traces)
+    assert set(entered) == set(traces)
+    assert http_logging.request_correlation_id() is None
+
+
+@pytest.mark.parametrize("headers", [{}, {TRACE: "bad header with spaces"}])
+async def test_request_correlation_id_uses_generated_trace(
+    client: httpx.AsyncClient, ready: AsyncMock, headers: dict[str, str]
+) -> None:
+    observed: list[str | None] = []
+
+    async def observe_context() -> None:
+        observed.append(http_logging.request_correlation_id())
+
+    ready.side_effect = observe_context
+    responses = [await client.get("/readyz", headers=headers) for _ in range(2)]
+    assert [response.status_code for response in responses] == [200, 200]
+    traces = [response.headers[TRACE] for response in responses]
+    assert observed == traces
+    assert all(UUID(trace).version == 4 for trace in traces)
+    assert traces[0] != traces[1]
+    assert http_logging.request_correlation_id() is None
+
+
 async def test_unknown_method_is_not_reflected(
     client: httpx.AsyncClient, stream: StringIO, caplog: pytest.LogCaptureFixture
 ) -> None:

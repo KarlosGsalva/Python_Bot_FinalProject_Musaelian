@@ -10,16 +10,41 @@ from marketplace.http.draft_schemas import (
     DraftLocationResponse,
     PriceResponse,
 )
+from marketplace.listings.application.moderation_ports import ModerationDecisionResult
 from marketplace.listings.domain.submission import (
     ListingSubmission,
     ModerationListing,
     SubmittedListingContent,
+)
+from marketplace.listings.domain.values import (
+    ListingRejectionReasonCode,
+    ModerationDecisionRecord,
 )
 
 
 class SubmitListingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     claimed_telegram_user_id: int | None = None
+
+
+class ApproveSubmissionRequest(SubmitListingRequest):
+    internal_note: str | None = None
+
+
+class RejectSubmissionRequest(SubmitListingRequest):
+    reason_code: Literal[
+        "INCOMPLETE_OR_UNCLEAR",
+        "PROHIBITED_ITEM",
+        "MISLEADING_OR_DUPLICATE",
+        "INVALID_PRICE_OR_LOCATION",
+        "POLICY_VIOLATION",
+        "OTHER",
+    ]
+    reason_text: str
+    internal_note: str | None = None
+
+    def to_reason_code(self) -> ListingRejectionReasonCode:
+        return ListingRejectionReasonCode(self.reason_code)
 
 
 class _ModerationResponse(BaseModel):
@@ -110,6 +135,49 @@ class ModerationListingResponse(_ModerationResponse):
 class ListingSubmissionResultResponse(_ModerationResponse):
     listing: ModerationListingResponse
     submission: ListingSubmissionResponse
+
+
+class SubmissionWithdrawalResultResponse(ListingSubmissionResultResponse):
+    """Listing and submission state after the owner withdraws."""
+
+
+class ModerationDecisionResponse(_ModerationResponse):
+    decision_id: str
+    submission_id: str
+    listing_id: str
+    content_version: int
+    moderator_user_id: str
+    outcome: Literal["APPROVED", "REJECTED"]
+    reason_code: str | None
+    reason_text: str | None
+    decided_at: datetime
+
+    @classmethod
+    def from_decision(cls, decision: ModerationDecisionRecord) -> Self:
+        reason = decision.reason_code
+        return cls(
+            decision_id=str(decision.decision_id.value),
+            submission_id=str(decision.submission_id.value),
+            listing_id=str(decision.listing_id.value),
+            content_version=decision.content_version,
+            moderator_user_id=str(decision.moderator_user_id.value),
+            outcome=decision.outcome.value,
+            reason_code=reason.value if reason is not None else None,
+            reason_text=decision.reason_text,
+            decided_at=decision.decided_at,
+        )
+
+
+class ModerationDecisionResultResponse(ListingSubmissionResultResponse):
+    decision: ModerationDecisionResponse
+
+    @classmethod
+    def from_result(cls, result: ModerationDecisionResult) -> Self:
+        return cls(
+            listing=ModerationListingResponse.from_listing(result.listing),
+            submission=ListingSubmissionResponse.from_submission(result.submission),
+            decision=ModerationDecisionResponse.from_decision(result.decision),
+        )
 
 
 class ModerationQueueEntryResponse(_ModerationResponse):
