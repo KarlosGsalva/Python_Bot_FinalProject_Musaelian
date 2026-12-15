@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from marketplace.identity.application.ports import (
     AuthorizationDeniedError,
-    IdentityRepository,
+    IdentityLookup,
     IdentityUnitOfWork,
     UnregisteredUserError,
 )
@@ -52,7 +52,7 @@ def validate_authorization_request(
 
 
 async def require_current_actor(
-    identities: IdentityRepository,
+    identities: IdentityLookup,
     actor: TrustedTelegramIdentity,
     required_versions: RequiredLegalVersions,
 ) -> RegisteredUser:
@@ -65,7 +65,7 @@ async def require_current_actor(
 
 
 async def require_registered_user(
-    identities: IdentityRepository,
+    identities: IdentityLookup,
     actor: TrustedTelegramIdentity,
     *,
     reason: str,

@@ -80,6 +80,8 @@ jobs:
           site_packages = Path(get_path("purelib")).resolve()
           module_paths = {
               "marketplace": "marketplace/__init__.py",
+              "marketplace.http.runtime": "marketplace/http/runtime.py",
+              "marketplace.http.listing_reads": "marketplace/http/listing_reads.py",
               "marketplace.http.settings": "marketplace/http/settings.py",
               "marketplace.http.logging": "marketplace/http/logging.py",
               "marketplace.http.security": "marketplace/http/security.py",
@@ -123,6 +125,8 @@ jobs:
               "marketplace.listings.domain.lifecycle": "marketplace/listings/domain/lifecycle.py",
               "marketplace.listings.domain.submission": "marketplace/listings/domain/submission.py",
               "marketplace.listings.domain.moderation": "marketplace/listings/domain/moderation.py",
+              "marketplace.listings.application.reads": "marketplace/listings/application/reads.py",
+              "marketplace.listings.application.read_ports": "marketplace/listings/application/read_ports.py",
               "marketplace.listings.application.moderation_ports": "marketplace/listings/application/moderation_ports.py",
               "marketplace.listings.application.moderation": "marketplace/listings/application/moderation.py",
               "marketplace.listings.application.ports": "marketplace/listings/application/ports.py",
@@ -130,6 +134,7 @@ jobs:
               "marketplace.listings.application.lifecycle_ports": "marketplace/listings/application/lifecycle_ports.py",
               "marketplace.listings.application.lifecycle": "marketplace/listings/application/lifecycle.py",
               "marketplace.listings.application.submission": "marketplace/listings/application/submission.py",
+              "marketplace.listings.infrastructure.read_repository": "marketplace/listings/infrastructure/read_repository.py",
               "marketplace.listings.infrastructure.tables": "marketplace/listings/infrastructure/tables.py",
               "marketplace.listings.infrastructure.mapping": "marketplace/listings/infrastructure/mapping.py",
               "marketplace.listings.infrastructure.repository": "marketplace/listings/infrastructure/repository.py",

@@ -30,14 +30,16 @@ class ConcurrentIdentityUpdateError(RuntimeError):
     """An identity update conflicts with a concurrently committed update."""
 
 
-class IdentityRepository(Protocol):
+class IdentityLookup(Protocol):
+    async def get_by_telegram_user_id(
+        self, telegram_user_id: TelegramUserId, /
+    ) -> RegisteredUser | None: ...
+
+
+class IdentityRepository(IdentityLookup, Protocol):
     """Access registered users within the active unit of work."""
 
     async def get_by_user_id(self, user_id: UserId) -> RegisteredUser | None: ...
-
-    async def get_by_telegram_user_id(
-        self, telegram_user_id: TelegramUserId
-    ) -> RegisteredUser | None: ...
 
     async def add(self, user: RegisteredUser) -> None:
         """Insert a user, raising DuplicateRegistrationError on a Telegram ID conflict."""
