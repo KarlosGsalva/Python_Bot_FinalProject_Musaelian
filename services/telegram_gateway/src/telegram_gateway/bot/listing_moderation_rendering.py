@@ -3,7 +3,6 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
 from html import escape
-from uuid import UUID
 
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Message
@@ -127,29 +126,19 @@ def _delivery_summary(delivery: InspectionDelivery) -> str:
     return "Материалы заявки показаны полностью."
 
 
-def _inspection_buttons(
-    view: ModerationView, submission_id: UUID, decisions_enabled: bool
-) -> list[Button]:
-    buttons = _navigation(view)
-    if decisions_enabled:
-        buttons[:0] = [
-            (
-                action.value,
-                f"{CALLBACK_PREFIX}{action.name.lower()}:{submission_id.hex}",
-            )
-            for action in view.options
-            if action in (Action.APPROVE, Action.REJECT)
-        ]
-    return buttons
+def _inspection_buttons(view: ModerationView, token: str | None) -> list[Button]:
+    decisions = [
+        (action.value, f"{CALLBACK_PREFIX}{action.name.lower()}:{token}")
+        for action in view.options
+        if token is not None and action in (Action.APPROVE, Action.REJECT)
+    ]
+    return decisions + _navigation(view)
 
 
-async def show_inspection(
-    message: Message, view: ModerationView, *, decisions_enabled: bool = False
-) -> InspectionDelivery:
+async def show_inspection(message: Message, view: ModerationView) -> InspectionDelivery:
     if view.entry is None:
         raise ValueError("Submission inspection requires an entry")
-    submission = view.entry.submission
-    content = submission.content
+    content = view.entry.submission.content
     location = (
         "Точные координаты скрыты."
         if content.location.has_coordinates
@@ -165,18 +154,45 @@ async def show_inspection(
     ):
         for chunk in _field_chunks(heading, text):
             await ui.reply(message, chunk)
-    delivery = await _deliver_photos(message, content.photos)
-    buttons = _inspection_buttons(
-        view, submission.submission_id, decisions_enabled and delivery.is_complete
-    )
+    return await _deliver_photos(message, content.photos)
+
+
+async def show_inspection_summary(
+    message: Message,
+    view: ModerationView,
+    delivery: InspectionDelivery,
+    token: str | None,
+) -> None:
+    buttons = _inspection_buttons(view, token if delivery.is_complete else None)
     await ui.reply(message, _delivery_summary(delivery), *buttons)
-    return delivery
 
 
 async def show_read_view(message: Message, view: ModerationView, page: int = 1) -> None:
     if view.screen is Screen.QUEUE:
         await show_queue(message, view, page)
     elif view.screen is Screen.SUBMISSION_DETAIL:
-        await show_inspection(message, view)
+        delivery = await show_inspection(message, view)
+        await show_inspection_summary(message, view, delivery, None)
     else:
         await show_notice(message, view)
+
+
+def cancel_button(token: str) -> Button:
+    return Action.CANCEL.value, f"{CALLBACK_PREFIX}cancel:{token}"
+
+
+async def ask_note(message: Message, token: str) -> None:
+    prompt = "Введите необязательную внутреннюю заметку."
+    skip = ("Без заметки", f"{CALLBACK_PREFIX}skip:{token}")
+    await ui.reply(message, prompt, skip, cancel_button(token))
+
+
+async def show_step(message: Message, view: ModerationView, token: str) -> None:
+    buttons = [cancel_button(token)]
+    if view.screen in (Screen.CONFIRM_APPROVAL, Screen.CONFIRM_REJECTION):
+        operation = "approve" if view.screen is Screen.CONFIRM_APPROVAL else "reject"
+        confirm = f"{CALLBACK_PREFIX}confirm:{operation}:{token}"
+        buttons.insert(0, (Action.CONFIRM_DECISION.value, confirm))
+    elif view.invalid_field == "internal_note":
+        buttons.insert(0, ("Без заметки", f"{CALLBACK_PREFIX}skip:{token}"))
+    await ui.reply(message, escape(view.message), *buttons)

@@ -27,6 +27,7 @@ from redis.asyncio import Redis
 
 from telegram_gateway.bot.app import create_gateway_runtime
 from telegram_gateway.bot.entry_handlers import create_entry_router
+from telegram_gateway.bot.listing_moderation_steps import ListingModerationStates
 from telegram_gateway.bot.settings import GatewayRuntimeSettings
 from telegram_gateway.identity.application.entry import EntryInteractionService
 from telegram_gateway.identity.contract import (
@@ -125,7 +126,12 @@ class Chat:
         self.update_id = 0
 
     async def feed(
-        self, token: str | None, *, group: bool = False, is_bot: bool = False
+        self,
+        token: str | None,
+        *,
+        text: str = "/start",
+        group: bool = False,
+        is_bot: bool = False,
     ) -> None:
         self.update_id += 1
         self.request.reset_mock()
@@ -135,7 +141,7 @@ class Chat:
             "date": 123,
             "chat": {"type": "group" if group else "private", "id": self.user_id},
             "from": user,
-            "text": "/start",
+            "text": text,
         }
         event = (
             {"message": message}
@@ -284,11 +290,21 @@ def assert_full_inspection(
         f"Фото {index}/{len(photos)}" for index in range(1, len(photos) + 1)
     ]
     assert chat.methods[-1] is summary
-    assert buttons(summary) == {QUEUE: "К очереди модерации", MAIN: "В главное меню"}
+    summary_buttons = buttons(summary)
+    assert summary_buttons.pop(QUEUE) == "К очереди модерации"
+    assert summary_buttons.pop(MAIN) == "В главное меню"
     if warning:
         assert warning in summary.text
+        assert summary_buttons == {}
     else:
         assert "Осмотр неполный" not in summary.text
+        approve, reject = summary_buttons
+        token = approve.removeprefix("lmod:approve:")
+        assert len(token) == 16 and all(char in "0123456789abcdef" for char in token)
+        assert summary_buttons == {
+            f"lmod:approve:{token}": "Одобрить",
+            f"lmod:reject:{token}": "Отклонить",
+        }
     if not photos:
         assert "Фотографии отсутствуют." in summary.text
 
@@ -308,7 +324,10 @@ async def test_full_submitted_content_and_photos(count: int) -> None:
 
 
 async def test_bad_photo_returns_incomplete_status_and_continues() -> None:
-    from telegram_gateway.bot.listing_moderation_rendering import show_inspection
+    from telegram_gateway.bot.listing_moderation_rendering import (
+        show_inspection,
+        show_inspection_summary,
+    )
 
     chat = ModerationChat()
     chat.marketplace.list_queue.return_value = (entry(1),)
@@ -324,6 +343,7 @@ async def test_bad_photo_returns_incomplete_status_and_continues() -> None:
         context={"bot": chat.bot},
     )
     delivery = await show_inspection(message, view)
+    await show_inspection_summary(message, view, delivery, None)
     assert (delivery.total_photos, delivery.failed_photos, delivery.is_complete) == (
         10,
         1,
@@ -356,6 +376,8 @@ async def test_transport_errors_stop_inspection(error: type[Exception]) -> None:
     method_type = SendMessage if error is TelegramBadRequest else SendPhoto
     assert isinstance(chat.methods[-1], method_type)
     assert sum(isinstance(method, method_type) for method in chat.methods) == 1
+    assert await chat.state.get_state() is None
+    assert await chat.state.get_data() == {}
 
 
 @pytest.mark.parametrize(
@@ -540,7 +562,15 @@ async def test_runtime_to_marketplace_fifo_and_private_inspection(
                 assert sent.headers["X-Actor-Telegram-User-Id"] == str(
                     fixtures["MODERATOR"]
                 )
-            assert storage.writes == [None, {}] * 3
+            data = await chat.state.get_data()
+            assert storage.writes == [None, {}] * 3 + [
+                ListingModerationStates.inspected,
+                {
+                    "inspection_token": data["inspection_token"],
+                    "submission_id": UUID(int=6).hex,
+                    "content_version": 1,
+                },
+            ]
             exposed = repr(chat.methods) + repr(storage.writes) + log_moderation.text
             for private in (
                 fixtures["LATITUDE"],
