@@ -93,6 +93,8 @@ jobs:
               "telegram_gateway.bot.draft_rendering": "telegram_gateway/bot/draft_rendering.py",
               "telegram_gateway.bot.draft_steps": "telegram_gateway/bot/draft_steps.py",
               "telegram_gateway.bot.draft_handlers": "telegram_gateway/bot/draft_handlers.py",
+              "telegram_gateway.bot.listing_moderation_rendering": "telegram_gateway/bot/listing_moderation_rendering.py",
+              "telegram_gateway.bot.listing_moderation_handlers": "telegram_gateway/bot/listing_moderation_handlers.py",
               "telegram_gateway.bot.app": "telegram_gateway/bot/app.py",
               "telegram_gateway.identity.contract": "telegram_gateway/identity/contract.py",
               "telegram_gateway.identity.profile_contract": "telegram_gateway/identity/profile_contract.py",

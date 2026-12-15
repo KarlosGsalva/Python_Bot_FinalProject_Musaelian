@@ -13,7 +13,7 @@ from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.fsm.storage.base import DefaultKeyBuilder
 from aiogram.fsm.storage.redis import RedisStorage
-from aiogram.methods import SendMessage
+from aiogram.methods import AnswerCallbackQuery, SendMessage, SendPhoto
 from redis.asyncio import Redis
 from redis.exceptions import AuthenticationError
 
@@ -35,8 +35,14 @@ from telegram_gateway.identity.infrastructure.profile_client import (
     HttpProfileGatewayClient,
 )
 from telegram_gateway.listings.application.drafts import ListingDraftInteractionService
+from telegram_gateway.listings.application.moderation import (
+    ListingModerationInteractionService,
+)
 from telegram_gateway.listings.infrastructure.draft_client import (
     HttpListingDraftGatewayClient,
+)
+from telegram_gateway.listings.infrastructure.moderation_client import (
+    HttpListingModerationGatewayClient,
 )
 
 TOKEN = "42:" + "abCD_9-" * 4
@@ -180,6 +186,14 @@ def test_lazy_runtime() -> None:
         assert isinstance(runtime.moderator_client, HttpModeratorAdminGatewayClient)
         assert isinstance(runtime.draft_client, HttpListingDraftGatewayClient)
         assert isinstance(runtime.draft_service, ListingDraftInteractionService)
+        assert isinstance(
+            runtime.listing_moderation_client, HttpListingModerationGatewayClient
+        )
+        assert isinstance(
+            runtime.listing_moderation_service, ListingModerationInteractionService
+        )
+        routers = [router.name for router in runtime.dispatcher.sub_routers]
+        assert routers.index("listing_moderation") < routers.index("entry")
         assert isinstance(runtime.entry_service, EntryInteractionService)
         actor = GatewayTelegramActor(42)
         response = GatewayEntryResponse(GatewayRegistrationState.UNREGISTERED, None)
@@ -202,6 +216,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
     profile = MagicMock(spec=HttpProfileGatewayClient)
     moderator = MagicMock(spec=HttpModeratorAdminGatewayClient)
     draft = MagicMock(spec=HttpListingDraftGatewayClient)
+    listing_moderation = MagicMock(spec=HttpListingModerationGatewayClient)
     runtime = create_gateway_runtime(
         GatewayRuntimeSettings.from_env(ENV),
         bot=bot,
@@ -210,11 +225,13 @@ def test_polling_lifecycle(failure: str | None) -> None:
         profile_client=profile,
         moderator_client=moderator,
         draft_client=draft,
+        listing_moderation_client=listing_moderation,
     )
     assert runtime.bot is bot
     assert runtime.redis is redis
     assert runtime.identity_client is client
     assert runtime.draft_client is draft
+    assert runtime.listing_moderation_client is listing_moderation
     redis.ping.assert_not_called()
 
     async def poll(*args: object, **kwargs: object) -> None:
@@ -246,6 +263,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
         profile.aclose.assert_awaited_once_with()
         moderator.aclose.assert_awaited_once_with()
         draft.aclose.assert_awaited_once_with()
+        listing_moderation.aclose.assert_awaited_once_with()
         bot.session.close.assert_awaited_once_with()
 
 
@@ -285,6 +303,14 @@ def test_identity_core_imports(layer: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "send",
+    [
+        SendMessage(chat_id=123, text="Проверка"),
+        SendPhoto(chat_id=123, photo="opaque-file"),
+        AnswerCallbackQuery(callback_query_id="callback"),
+    ],
+)
+@pytest.mark.parametrize(
     ("retry_after", "succeeds", "attempts", "sleeps"),
     [
         (3, True, 2, [3, 1]),
@@ -295,11 +321,14 @@ def test_identity_core_imports(layer: str) -> None:
     ],
 )
 def test_interactive_reply_pacing_and_bounded_retry(
-    retry_after: int, succeeds: bool, attempts: int, sleeps: list[int]
+    send: SendMessage | SendPhoto | AnswerCallbackQuery,
+    retry_after: int,
+    succeeds: bool,
+    attempts: int,
+    sleeps: list[int],
 ) -> None:
     async def exercise() -> None:
         runtime = create_gateway_runtime(GatewayRuntimeSettings.from_env(ENV))
-        send = SendMessage(chat_id=123, text="Проверка")
         limited = TelegramRetryAfter(
             method=send, message="limited", retry_after=retry_after
         )
@@ -318,7 +347,12 @@ def test_interactive_reply_pacing_and_bounded_retry(
                     with pytest.raises(TelegramRetryAfter):
                         await runtime.bot(send)
                 assert request.await_count == attempts
-                assert delay.await_args_list == [call(seconds) for seconds in sleeps]
+                expected = (
+                    sleeps[:-1]
+                    if succeeds and isinstance(send, AnswerCallbackQuery)
+                    else sleeps
+                )
+                assert delay.await_args_list == [call(seconds) for seconds in expected]
         finally:
             await runtime.aclose()
 
