@@ -141,8 +141,8 @@ async def show_owner_detail(message: Message, view: LifecycleView) -> None:
         return
     key = listing.listing_id.hex
     buttons = []
-    if listing.status is Status.DRAFT:
-        buttons.append((Action.EDIT.value, f"drf:open:{key}"))
+    if Action.EDIT in view.options:
+        buttons.append((Action.EDIT.value, f"olst:edit:{key}"))
     if can_submit(listing):
         buttons.append(("Отправить на модерацию", f"olst:act:submit:{key}"))
     buttons.extend(
