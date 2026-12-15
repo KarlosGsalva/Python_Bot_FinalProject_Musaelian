@@ -11,6 +11,7 @@ from marketplace.http.draft_schemas import (
     PriceResponse,
 )
 from marketplace.listings.application.moderation_ports import ModerationDecisionResult
+from marketplace.listings.application.read_ports import AdminListingState
 from marketplace.listings.domain.submission import (
     ListingSubmission,
     ModerationListing,
@@ -115,6 +116,12 @@ class ModerationListingResponse(_ModerationResponse):
 
     @classmethod
     def from_listing(cls, listing: ModerationListing) -> Self:
+        return cls.from_state(listing, listing.draft.updated_at)
+
+    @classmethod
+    def from_state(
+        cls, listing: AdminListingState | ModerationListing, updated_at: datetime
+    ) -> Self:
         active_submission = listing.active_submission_id
         return cls(
             listing_id=str(listing.listing_id.value),
@@ -128,7 +135,7 @@ class ModerationListingResponse(_ModerationResponse):
             active_submission_id=str(active_submission.value)
             if active_submission
             else None,
-            updated_at=listing.draft.updated_at,
+            updated_at=updated_at,
         )
 
 

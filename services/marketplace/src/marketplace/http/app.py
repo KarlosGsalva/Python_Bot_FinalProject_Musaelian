@@ -1,8 +1,7 @@
 """Marketplace HTTP composition and process lifecycle."""
 
 import os
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from functools import partial
 from uuid import uuid4
@@ -10,7 +9,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import Lifespan
 
 from marketplace.db.engine import (
@@ -19,9 +18,11 @@ from marketplace.db.engine import (
     create_session_factory,
 )
 from marketplace.db.settings import DatabaseSettings
+from marketplace.http import runtime
 from marketplace.http.drafts import DraftEndpoints
 from marketplace.http.identity import install_identity_routes
 from marketplace.http.lifecycle import install_lifecycle_routes
+from marketplace.http.listing_reads import install_listing_read_routes
 from marketplace.http.logging import configure_http_logging, request_correlation_id
 from marketplace.http.moderation import install_moderation_routes
 from marketplace.http.security import error_response, install_security
@@ -37,15 +38,14 @@ from marketplace.listings.application.drafts import ListingDraftService
 from marketplace.listings.application.lifecycle import ListingLifecycleService
 from marketplace.listings.application.moderation import ListingModerationService
 from marketplace.listings.application.ports import ListingDraftUnitOfWork
+from marketplace.listings.application.reads import ListingReadService
 from marketplace.listings.application.submission import ListingSubmissionService
 from marketplace.listings.domain import values
-from marketplace.listings.domain.eligibility import ListingAdminActionId
-from marketplace.listings.infrastructure import lifecycle_repository
 from marketplace.listings.infrastructure.moderation_repository import (
     PostgresModerationUnitOfWork,
 )
-from marketplace.listings.infrastructure.submission_repository import (
-    PostgresListingSubmissionUnitOfWork,
+from marketplace.listings.infrastructure.read_repository import (
+    PostgresListingReadUnitOfWork,
 )
 from marketplace.listings.infrastructure.uow import PostgresListingDraftUnitOfWork
 from marketplace.redis.client import create_redis_client
@@ -65,14 +65,9 @@ def create_app(
     submission_service: ListingSubmissionService | None = None,
     moderation_service: ListingModerationService | None = None,
     lifecycle_service: ListingLifecycleService | None = None,
+    listing_read_service: ListingReadService | None = None,
 ) -> FastAPI:
-    app = FastAPI(
-        docs_url=None,
-        redoc_url=None,
-        openapi_url=None,
-        lifespan=lifespan,
-        redirect_slashes=False,
-    )
+    app = runtime.create_http_app(lifespan)
     install_security(app, settings)
     install_identity_routes(
         app, settings, identity_service, uow_factory, moderator_grant_service
@@ -80,6 +75,7 @@ def create_app(
     _install_listing_routes(app, settings, listing_uow_factory, listing_draft_service)
     install_moderation_routes(app, settings, submission_service, moderation_service)
     install_lifecycle_routes(app, settings, lifecycle_service)
+    install_listing_read_routes(app, settings, listing_read_service)
     _install_probes(app, readiness_check)
     return app
 
@@ -123,16 +119,6 @@ def _install_probes(
         return JSONResponse({"status": "ready"})
 
 
-@asynccontextmanager
-async def _runtime_lifespan(
-    _app: FastAPI, *, engine: AsyncEngine, redis: Redis
-) -> AsyncGenerator[None]:
-    async with AsyncExitStack() as cleanup:
-        cleanup.push_async_callback(engine.dispose)
-        cleanup.push_async_callback(redis.aclose)
-        yield
-
-
 def create_runtime_app(environ: Mapping[str, str] | None = None) -> FastAPI:
     env = os.environ if environ is None else environ
     settings = MarketplaceHttpSettings.from_env(env)
@@ -150,6 +136,7 @@ def _compose_runtime_app(
     sessions = create_session_factory(engine)
     factory = partial(PostgresIdentityUnitOfWork, sessions)
     rate_limiter = PreventiveRateLimitService(RedisRateLimitStore(redis))
+    read_uow = partial(PostgresListingReadUnitOfWork, sessions)
     return create_app(
         settings=settings,
         identity_service=IdentityService(
@@ -160,9 +147,9 @@ def _compose_runtime_app(
         ),
         uow_factory=factory,
         readiness_check=lambda: check_database_connection(engine),
-        lifespan=partial(_runtime_lifespan, engine=engine, redis=redis),
+        lifespan=partial(runtime.runtime_lifespan, engine=engine, redis=redis),
         listing_uow_factory=partial(PostgresListingDraftUnitOfWork, sessions),
-        submission_service=_runtime_submission_service(sessions, rate_limiter),
+        submission_service=runtime.runtime_submission_service(sessions, rate_limiter),
         moderation_service=ListingModerationService(
             lambda: PostgresModerationUnitOfWork(
                 sessions, correlation_id=request_correlation_id()
@@ -170,28 +157,6 @@ def _compose_runtime_app(
             clock=lambda: datetime.now(UTC),
             decision_id_factory=lambda: values.ModerationDecisionId(uuid4()),
         ),
-        lifecycle_service=_runtime_lifecycle_service(sessions),
-    )
-
-
-def _runtime_submission_service(
-    sessions: async_sessionmaker[AsyncSession], rate_limiter: PreventiveRateLimitService
-) -> ListingSubmissionService:
-    return ListingSubmissionService(
-        partial(PostgresListingSubmissionUnitOfWork, sessions),
-        clock=lambda: datetime.now(UTC),
-        submission_id_factory=lambda: values.SubmissionId(uuid4()),
-        rate_limiter=rate_limiter,
-    )
-
-
-def _runtime_lifecycle_service(
-    sessions: async_sessionmaker[AsyncSession],
-) -> ListingLifecycleService:
-    return ListingLifecycleService(
-        lambda: lifecycle_repository.PostgresListingLifecycleUnitOfWork(
-            sessions, correlation_id=request_correlation_id()
-        ),
-        clock=lambda: datetime.now(UTC),
-        audit_id_factory=lambda: ListingAdminActionId(uuid4()),
+        lifecycle_service=runtime.runtime_lifecycle_service(sessions),
+        listing_read_service=ListingReadService(read_uow),
     )
