@@ -135,6 +135,10 @@ jobs:
               "marketplace.discovery.infrastructure.tables": "marketplace/discovery/infrastructure/tables.py",
               "marketplace.discovery.infrastructure.repository": "marketplace/discovery/infrastructure/repository.py",
               "marketplace.discovery.seed": "marketplace/discovery/seed.py",
+              "marketplace.outbox.domain": "marketplace/outbox/domain.py",
+              "marketplace.outbox.application": "marketplace/outbox/application.py",
+              "marketplace.outbox.infrastructure.tables": "marketplace/outbox/infrastructure/tables.py",
+              "marketplace.outbox.infrastructure.repository": "marketplace/outbox/infrastructure/repository.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
