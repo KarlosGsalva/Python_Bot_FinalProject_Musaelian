@@ -40,7 +40,10 @@ from marketplace.listings.application.drafts import (
     LocationDraftInput,
 )
 from marketplace.listings.application.ports import ConcurrentListingUpdateError
-from marketplace.listings.application.submission import ListingSubmissionService
+from marketplace.listings.application.submission import (
+    ListingSubmissionResult,
+    ListingSubmissionService,
+)
 from marketplace.listings.domain.draft import ListingDraft
 from marketplace.listings.domain.eligibility import ListingStatus
 from marketplace.listings.domain.money import (
@@ -60,6 +63,9 @@ from marketplace.listings.domain.values import (
     ListingContactPreferences,
     ListingId,
     ListingValidationError,
+)
+from marketplace.listings.infrastructure.repository import (
+    PostgresListingDraftRepository,
 )
 from marketplace.listings.infrastructure.submission_repository import (
     PostgresListingSubmissionRepository,
@@ -187,6 +193,15 @@ def submission_service(engine: AsyncEngine) -> ListingSubmissionService:
         clock=lambda: LATER,
         submission_id_factory=lambda: SubmissionId(UUID(int=next(ids))),
         rate_limiter=PreventiveRateLimitService(AllowSubmission()),
+    )
+
+
+def draft_service(engine: AsyncEngine) -> ListingDraftService:
+    sessions = create_session_factory(engine)
+    return ListingDraftService(
+        lambda: PostgresListingDraftUnitOfWork(sessions, clock=lambda: LATER),
+        clock=lambda: LATER,
+        listing_id_factory=lambda: LISTING,
     )
 
 
@@ -380,6 +395,108 @@ def test_overlapping_submissions(
                 text("SELECT status FROM marketplace.listing_submissions")
             )
             assert rows.all() == ["PENDING"]
+
+    run_db.run(verify())
+
+
+def _patch_submit_vs_edit_race(
+    patch: pytest.MonkeyPatch, loaded: asyncio.Barrier, submitted: asyncio.Event
+) -> None:
+    orig_get_listing = PostgresListingSubmissionRepository.get_listing
+    orig_get_draft = PostgresListingDraftRepository.get_by_id
+    orig_save_draft = PostgresListingDraftRepository.save
+
+    async def load_for_submit(
+        repo: PostgresListingSubmissionRepository, listing_id: ListingId
+    ) -> ModerationListing | None:
+        listing = await orig_get_listing(repo, listing_id)
+        await loaded.wait()
+        return listing
+
+    async def load_for_edit(
+        repo: PostgresListingDraftRepository, listing_id: ListingId
+    ) -> ListingDraft | None:
+        draft = await orig_get_draft(repo, listing_id)
+        await loaded.wait()
+        return draft
+
+    async def save_after_submit(
+        repo: PostgresListingDraftRepository, draft: ListingDraft
+    ) -> None:
+        await submitted.wait()
+        await orig_save_draft(repo, draft)
+
+    patch.setattr(PostgresListingSubmissionRepository, "get_listing", load_for_submit)
+    patch.setattr(PostgresListingDraftRepository, "get_by_id", load_for_edit)
+    patch.setattr(PostgresListingDraftRepository, "save", save_after_submit)
+
+
+def test_concurrent_submission_and_draft_edit_with_photo_change(
+    run_db: asyncio.Runner, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sql_log: list[str] = []
+
+    def record(_: Connection, __: object, statement: str, *args: object) -> None:
+        sql_log.append(statement)
+
+    async def verify() -> None:
+        await create_draft(engine)
+        loaded = asyncio.Barrier(2)
+        submitted = asyncio.Event()
+
+        async def submit_first() -> ListingSubmissionResult:
+            try:
+                return await submission_service(engine).submit_listing(
+                    actor=ACTOR, listing_id=LISTING, required_versions=VERSIONS
+                )
+            finally:
+                submitted.set()
+
+        event.listen(engine.sync_engine, "before_cursor_execute", record)
+        try:
+            with monkeypatch.context() as patch:
+                _patch_submit_vs_edit_race(patch, loaded, submitted)
+                async with asyncio.timeout(5):
+                    submit_result, edit_result = await asyncio.gather(
+                        submit_first(),
+                        draft_service(engine).edit_draft(
+                            actor=ACTOR,
+                            listing_id=LISTING,
+                            required_versions=VERSIONS,
+                            title="Edited camera kit",
+                            photos=["new-1", "new-2"],
+                        ),
+                        return_exceptions=True,
+                    )
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", record)
+
+        assert isinstance(submit_result, ListingSubmissionResult)
+        assert isinstance(edit_result, ConcurrentListingUpdateError)
+        assert not any(
+            "marketplace.listing_photos" in sql
+            and sql.startswith(("INSERT ", "UPDATE ", "DELETE "))
+            for sql in sql_log
+        )
+        await engine.dispose()
+        async with submission_uow(engine) as uow:
+            assert await uow.submissions.get_listing(LISTING) == submit_result.listing
+            stored = await uow.submissions.get_submission(
+                submit_result.submission.submission_id
+            )
+            assert stored == submit_result.submission
+            assert stored is not None
+            assert stored.content.title == "Camera kit"
+            assert stored.content.photos == ("b", "a")
+        async with engine.connect() as connection:
+            photos = await connection.scalars(
+                text(
+                    "SELECT file_id FROM marketplace.listing_photos "
+                    "WHERE listing_id = :id ORDER BY position"
+                ),
+                {"id": LISTING.value},
+            )
+            assert photos.all() == ["b", "a"]
 
     run_db.run(verify())
 
