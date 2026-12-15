@@ -51,9 +51,9 @@ def is_valid_edit_request(request: object) -> bool:
         and (desc is Unset or desc is None or type(desc) is str)
         and (terms is Unset or terms is None or type(terms) is str)
         and (kind is Unset or kind is None or wire.is_category(kind))
-        and (price is Unset or price is None or _rebuilds(price, Price))
+        and (price is Unset or price is None or wire.shape(price, Price))
         and (loc is Unset or loc is None or _valid_location(loc))
-        and (prefs is Unset or _rebuilds(prefs, Contact))
+        and (prefs is Unset or wire.shape(prefs, Contact))
         and (request.photos is Unset or wire.is_text_tuple(request.photos))
     )
 

@@ -1,6 +1,6 @@
 from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import datetime, timedelta
-from enum import Enum
+from enum import Enum, EnumType
 from types import UnionType
 from uuid import UUID
 
@@ -129,4 +129,5 @@ def has_valid_response_fields(value: object, expected: object) -> bool:
             )
     except AttributeError, ValueError:
         return False
-    return not isinstance(value, Enum) or any(value is member for member in type(value))
+    enum = expected if isinstance(expected, EnumType) else type(value)
+    return not isinstance(enum, EnumType) or any(value is member for member in enum)

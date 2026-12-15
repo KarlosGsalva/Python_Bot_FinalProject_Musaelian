@@ -26,6 +26,15 @@ _CLIENT_OPERATIONS = {
     "list_moderation_queue",
     "approve_submission",
     "reject_submission",
+    "list_own_listings",
+    "get_own_listing",
+    "get_admin_listing_state",
+    "edit_listing",
+    "withdraw_submission",
+    "unpublish_listing",
+    "republish_listing",
+    "restrict_listing",
+    "unrestrict_listing",
 }
 _TRACE = ContextVar[str | None]("correlation_id", default=None)
 _HANDLER = "telegram_gateway.operational"
