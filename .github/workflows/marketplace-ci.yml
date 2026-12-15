@@ -307,3 +307,98 @@ jobs:
           MARKETPLACE_MIGRATOR_PASSWORD: teardown
           MARKETPLACE_APP_PASSWORD: teardown
         run: docker compose --env-file /dev/null -p ci-marketplace-db -f docker/marketplace-db.compose.yml down -v
+
+  marketplace-redis-integration:
+    name: Marketplace Redis Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install managed Python and sync dev dependencies
+        run: |
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/marketplace-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Start disposable Redis and verify isolation
+        env:
+          REDIS_TEST_PORT: "56380"
+        run: |
+          MARKETPLACE_REDIS_PASSWORD=$(openssl rand -hex 32)
+          GATEWAY_REDIS_PASSWORD=$(openssl rand -hex 32)
+          MARKETPLACE_TEST_REDIS_PASSWORD=$(openssl rand -hex 32)
+          GATEWAY_TEST_REDIS_PASSWORD=$(openssl rand -hex 32)
+          printf '::add-mask::%s\n' "$MARKETPLACE_REDIS_PASSWORD" "$GATEWAY_REDIS_PASSWORD" \
+            "$MARKETPLACE_TEST_REDIS_PASSWORD" "$GATEWAY_TEST_REDIS_PASSWORD"
+          test "$(printf '%s\n' "$MARKETPLACE_REDIS_PASSWORD" "$GATEWAY_REDIS_PASSWORD" \
+            "$MARKETPLACE_TEST_REDIS_PASSWORD" "$GATEWAY_TEST_REDIS_PASSWORD" | sort -u | wc -l)" -eq 4
+          test_url="redis://marketplace_rl:$MARKETPLACE_TEST_REDIS_PASSWORD@127.0.0.1:$REDIS_TEST_PORT/0"
+          printf '::add-mask::%s\n' "$test_url"
+          export MARKETPLACE_REDIS_PASSWORD GATEWAY_REDIS_PASSWORD
+          export MARKETPLACE_TEST_REDIS_PASSWORD GATEWAY_TEST_REDIS_PASSWORD
+          docker compose --env-file /dev/null -p ci-marketplace-redis -f docker/redis.compose.yml \
+            up -d --wait --wait-timeout 90 redis-test
+          running_services=$(docker compose --env-file /dev/null -p ci-marketplace-redis \
+            -f docker/redis.compose.yml ps --services --status running)
+          if [[ "$running_services" != redis-test ]]; then
+            echo 'Expected only redis-test to be running' >&2
+            exit 1
+          fi
+          printf 'MARKETPLACE_TEST_REDIS_URL=%s\n' "$test_url" >> "$GITHUB_ENV"
+
+      - name: Verify authenticated Redis readiness
+        run: |
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
+          import asyncio
+          import os
+
+          from marketplace.redis.client import check_redis_connection, create_redis_client
+          from marketplace.redis.settings import RedisSettings
+
+          async def probe(settings: RedisSettings) -> None:
+              async with create_redis_client(settings) as client:
+                  await check_redis_connection(client)
+
+          asyncio.run(probe(RedisSettings(os.environ["MARKETPLACE_TEST_REDIS_URL"])))
+          PY
+
+      - name: Run Redis tests and reject skipped or empty suites
+        run: |
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m redis services/marketplace/tests \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/redis-junit.xml"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/redis-junit.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          suites = ET.parse(sys.argv[1]).findall("testsuite")
+          counts = {
+              key: sum(int(suite.attrib[key]) for suite in suites)
+              for key in ("tests", "skipped", "failures", "errors")
+          }
+          print(counts)
+          if counts["tests"] <= 0 or counts["skipped"] or counts["failures"] or counts["errors"]:
+              sys.exit("Expected a nonempty Redis suite with all tests passing")
+          PY
+
+      - name: Remove disposable Redis and its volumes
+        if: always()
+        env:
+          MARKETPLACE_REDIS_PASSWORD: marketplace-teardown
+          GATEWAY_REDIS_PASSWORD: gateway-teardown
+          MARKETPLACE_TEST_REDIS_PASSWORD: marketplace-test-teardown
+          GATEWAY_TEST_REDIS_PASSWORD: gateway-test-teardown
+        run: docker compose --env-file /dev/null -p ci-marketplace-redis -f docker/redis.compose.yml down -v
