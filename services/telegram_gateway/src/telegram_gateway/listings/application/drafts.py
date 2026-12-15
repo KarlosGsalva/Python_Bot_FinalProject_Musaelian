@@ -67,7 +67,6 @@ class ListingDraftInteractionService:
         correlation_id: Text = None,
     ) -> View:
         call = partial(self._port.list_cities, actor, correlation_id=correlation_id)
-
         render = partial(nav.build_city_results_view, query=query)
         return await run_draft_operation(
             actor,
@@ -188,13 +187,14 @@ class ListingDraftInteractionService:
     async def submit_draft(
         self, actor: Actor, listing_id: Id, *, correlation_id: Text = None
     ) -> View:
-        submission = self._submission
-        cid = correlation_id
+        submission, cid = self._submission, correlation_id
 
-        async def submit(selected: UUID) -> dto.GatewaySubmissionStatus:
+        async def send(selected: UUID) -> dto.GatewaySubmissionStatus:
             if submission is None:
                 raise GatewayContractError(ErrorCode.UNAVAILABLE)
             return await submission.submit_draft(actor, selected, correlation_id=cid)
 
-        render = nav.build_submission_status_view
-        return await run_draft_operation(actor, (listing_id, submit), render)
+        view = nav.build_submission_status_view
+        return await run_draft_operation(
+            actor, (listing_id, send), view, submitting=True
+        )

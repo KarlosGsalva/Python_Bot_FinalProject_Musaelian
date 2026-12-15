@@ -11,6 +11,7 @@ from telegram_gateway.bot import draft_rendering as render
 from telegram_gateway.bot import rendering as ui
 from telegram_gateway.bot.draft_steps import DraftStates as States
 from telegram_gateway.bot.draft_steps import DraftStep
+from telegram_gateway.bot.draft_submission import finish_submission, start_submission
 from telegram_gateway.identity.application.entry import EntryInteractionService
 from telegram_gateway.identity.contract import GatewayTelegramActor as Actor
 from telegram_gateway.listings.application.drafts import ListingDraftInteractionService
@@ -86,6 +87,8 @@ class _DraftHandlers:
             kind, _, value = token.removeprefix("drf:").partition(":")
         if kind in {"act", "open"}:
             await self.navigate(query, step, kind, value)
+        elif kind == "sub":
+            await finish_submission(query, step, value)
         elif not render.accepts_choice(kind, value) or (
             raw_state is not None and raw_state != _CHOICE_STATES[kind]
         ):
@@ -118,12 +121,13 @@ class _DraftHandlers:
             await step.begin(
                 States.waiting_create_title, "Введите название объявления."
             )
+        elif action is Action.SUBMIT_FOR_MODERATION and step.listing_id is not None:
+            await start_submission(step, step.listing_id)
         elif action not in _BACK:
             await self.edit(step, action)
         elif step.listing_id is None:
-            await step.show(
-                await self.service.open_drafts(step.actor, correlation_id=cid)
-            )
+            view = await self.service.open_drafts(step.actor, correlation_id=cid)
+            await step.show(view)
         else:
             await step.update(self.service.open_draft)
 
@@ -161,6 +165,8 @@ class _DraftHandlers:
     async def input(
         self, message: Message, state: FSMContext, raw_state: str, actor: Actor
     ) -> None:
+        if raw_state == States.confirming_submission.state:
+            return
         data = await state.get_data()
         step = DraftStep(message, state, self.service, actor, data, raw_state)
         key = step.listing_id

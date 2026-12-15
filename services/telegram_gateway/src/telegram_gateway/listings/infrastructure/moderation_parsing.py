@@ -55,7 +55,7 @@ def _record(value: object, keys: set[str]) -> dict[str, object]:
     return value
 
 
-def _decode[T](value: object, model: type[T]) -> T:
+def decode_dto[T](value: object, model: type[T]) -> T:
     if not is_dataclass(model):
         raise TypeError("Expected a moderation DTO")
     descriptors = fields(model)
@@ -85,7 +85,7 @@ def _wire_value(value: object, annotation: object) -> object:
     if isinstance(annotation, type) and issubclass(annotation, Enum):
         return annotation(_text(value))
     if isinstance(annotation, type) and is_dataclass(annotation):
-        return _decode(value, annotation)
+        return decode_dto(value, annotation)
     return value
 
 
@@ -117,7 +117,7 @@ def _timestamp(value: object) -> datetime:
 
 
 def _queue_entry(value: object) -> dto.GatewayModerationQueueEntry:
-    entry = _decode(value, dto.GatewayModerationQueueEntry)
+    entry = decode_dto(value, dto.GatewayModerationQueueEntry)
     if not dto.is_pending_queue_entry(entry):
         raise ValueError
     return entry
@@ -130,7 +130,7 @@ def parse_moderation_queue(body: object) -> tuple[dto.GatewayModerationQueueEntr
 def parse_decision_result(
     body: object, *, expected_submission_id: UUID, expected_outcome: Outcome
 ) -> dto.GatewayModerationDecisionResult:
-    result = _decode(body, dto.GatewayModerationDecisionResult)
+    result = decode_dto(body, dto.GatewayModerationDecisionResult)
     if not dto.is_valid_decision_result(
         result,
         expected_submission_id=expected_submission_id,

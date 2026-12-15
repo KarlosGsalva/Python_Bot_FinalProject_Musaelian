@@ -1,5 +1,7 @@
 """Russian labels and messages for listing drafts."""
 
+from enum import Enum
+
 from telegram_gateway.identity.contract import GatewayContractErrorCode as ErrorCode
 from telegram_gateway.listings import draft_contract as dto
 
@@ -57,4 +59,57 @@ ERROR_MESSAGES = {
     ErrorCode.LEGAL_RECORDS_REQUIRED: "Ознакомьтесь с актуальными документами.",
     ErrorCode.VALIDATION_ERROR: "Проверьте данные объявления и повторите попытку.",
     ErrorCode.INVALID_RESPONSE: "Не удалось получить данные объявления.",
+}
+
+
+class DraftAction(Enum):
+    CREATE_DRAFT = "Создать черновик"
+    EDIT_TITLE = "Изменить название"
+    EDIT_DESCRIPTION = "Изменить описание"
+    CLEAR_DESCRIPTION = "Удалить описание"
+    EDIT_RENTAL_TERMS = "Изменить условия аренды"
+    CLEAR_RENTAL_TERMS = "Удалить условия аренды"
+    EDIT_CATEGORY = "Выбрать категорию"
+    CLEAR_CATEGORY = "Удалить категорию"
+    EDIT_PRICE = "Изменить цену"
+    CLEAR_PRICE = "Удалить цену"
+    EDIT_LOCATION = "Выбрать местоположение"
+    CLEAR_LOCATION = "Удалить местоположение"
+    EDIT_CONTACT_PREFERENCES = "Настроить связь"
+    EDIT_PHOTOS = "Изменить фотографии"
+    CLEAR_PHOTOS = "Удалить фотографии"
+    SUBMIT_FOR_MODERATION = "Отправить на модерацию"
+    BACK_TO_DRAFT = "К черновику"
+    BACK_TO_DRAFTS = "К моим черновикам"
+    BACK_TO_MAIN_MENU = "В главное меню"
+    RETRY = "Повторить"
+
+
+_SUBMISSION_UNCERTAIN = (
+    "Не удалось подтвердить результат отправки. Статус объявления мог "
+    "измениться. Вернитесь в «Мои черновики» или проверьте позже."
+)
+_SUBMISSION_STALE = (
+    "Черновик изменился или больше недоступен для отправки. "
+    "Откройте «Мои черновики» заново."
+)
+_SUBMISSION_ACCESS = (
+    "Не удалось проверить доступ. Вернитесь в главное меню или попробуйте позже."
+)
+_SUBMISSION_ENTRY = "Войдите через главное меню, чтобы проверить доступ к отправке."
+SUBMISSION_ERROR_MESSAGES = {
+    ErrorCode.UNAVAILABLE: _SUBMISSION_UNCERTAIN,
+    ErrorCode.INVALID_RESPONSE: _SUBMISSION_UNCERTAIN,
+    ErrorCode.VALIDATION_ERROR: (
+        "Черновик нельзя отправить. Заполните или исправьте обязательные поля."
+    ),
+    ErrorCode.CONFLICT: _SUBMISSION_STALE,
+    ErrorCode.NOT_FOUND: _SUBMISSION_STALE,
+    ErrorCode.RATE_LIMITED: "Слишком много попыток отправки. Подождите и попробуйте позже.",
+    ErrorCode.FORBIDDEN: "У вас нет доступа к отправке этого черновика.",
+    ErrorCode.UNREGISTERED: _SUBMISSION_ENTRY,
+    ErrorCode.DUPLICATE_REGISTRATION: _SUBMISSION_ENTRY,
+    ErrorCode.LEGAL_RECORDS_REQUIRED: "Ознакомьтесь с актуальными документами в главном меню.",
+    ErrorCode.ACTOR_MISMATCH: _SUBMISSION_ACCESS,
+    ErrorCode.UNAUTHORIZED_SERVICE: _SUBMISSION_ACCESS,
 }

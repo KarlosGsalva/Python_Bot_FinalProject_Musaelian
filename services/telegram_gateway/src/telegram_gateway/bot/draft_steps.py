@@ -33,6 +33,7 @@ class DraftStates(StatesGroup):
     selecting_mode = State()
     selecting_flags = State()
     waiting_photos = State()
+    confirming_submission = State()
 
 
 @dataclass(slots=True)

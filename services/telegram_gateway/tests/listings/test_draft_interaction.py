@@ -546,6 +546,43 @@ def test_port_errors_propagate_safely(code: str) -> None:
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("error", tuple(ErrorCode))
+def test_submission_errors_have_safe_recovery(error: ErrorCode) -> None:
+    async def exercise() -> None:
+        port = FakeDraftPort()
+        submission = FakeSubmissionPort(port)
+        submission.failure = error
+        service = ListingDraftInteractionService(port, submission_port=submission)
+        view = await service.submit_draft(ACTOR, LISTING)
+        assert_error(view, error, LISTING)
+        action = nav.DraftAction
+        recoveries = {
+            ErrorCode.VALIDATION_ERROR: "обязательные поля",
+            ErrorCode.CONFLICT: "изменился",
+            ErrorCode.NOT_FOUND: "недоступен для отправки",
+            ErrorCode.RATE_LIMITED: "Слишком много попыток",
+            ErrorCode.UNAVAILABLE: "Не удалось подтвердить результат",
+            ErrorCode.INVALID_RESPONSE: "Не удалось подтвердить результат",
+            ErrorCode.FORBIDDEN: "нет доступа",
+            ErrorCode.UNREGISTERED: "Войдите",
+            ErrorCode.LEGAL_RECORDS_REQUIRED: "актуальными документами",
+            ErrorCode.ACTOR_MISMATCH: "доступ",
+            ErrorCode.UNAUTHORIZED_SERVICE: "доступ",
+            ErrorCode.DUPLICATE_REGISTRATION: "Войдите",
+        }
+        assert recoveries[error] in view.message
+        if error in (ErrorCode.UNAVAILABLE, ErrorCode.INVALID_RESPONSE):
+            assert "Статус объявления мог измениться" in view.message
+            assert "проверьте позже" in view.message
+        assert view.options == (
+            (action.BACK_TO_DRAFT, action.BACK_TO_DRAFTS)
+            if error in (ErrorCode.VALIDATION_ERROR, ErrorCode.RATE_LIMITED)
+            else (action.BACK_TO_DRAFTS, action.BACK_TO_MAIN_MENU)
+        )
+
+    asyncio.run(exercise())
+
+
 def test_deleted_draft_and_submission_unavailable() -> None:
     async def exercise() -> None:
         port = FakeDraftPort()
@@ -572,3 +609,14 @@ def test_response_for_unrequested_listing_is_not_shown() -> None:
     service = ListingDraftInteractionService(port)
     view = asyncio.run(service.open_draft(ACTOR, LISTING))
     assert_error(view, ErrorCode.INVALID_RESPONSE, LISTING)
+
+
+def test_submission_with_invalid_id_offers_draft_list() -> None:
+    port = FakeDraftPort()
+    service = ListingDraftInteractionService(
+        port, submission_port=FakeSubmissionPort(port)
+    )
+    view = asyncio.run(service.submit_draft(ACTOR, "invalid"))
+    assert_error(view, ErrorCode.VALIDATION_ERROR, None)
+    assert view.options == (nav.DraftAction.BACK_TO_DRAFTS,)
+    assert not port.calls

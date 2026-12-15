@@ -44,6 +44,9 @@ from telegram_gateway.listings.infrastructure.draft_client import (
 from telegram_gateway.listings.infrastructure.moderation_client import (
     HttpListingModerationGatewayClient,
 )
+from telegram_gateway.listings.infrastructure.submission_client import (
+    HttpListingSubmissionGatewayClient,
+)
 from telegram_gateway.redis.client import (
     check_gateway_redis_connection,
     create_gateway_redis_client,
@@ -62,6 +65,7 @@ class GatewayRuntime:
     profile_client: HttpProfileGatewayClient
     moderator_client: HttpModeratorAdminGatewayClient
     draft_client: HttpListingDraftGatewayClient
+    submission_client: HttpListingSubmissionGatewayClient
     listing_moderation_client: HttpListingModerationGatewayClient
     dispatcher: Dispatcher = field(init=False)
     entry_service: EntryInteractionService = field(init=False)
@@ -79,7 +83,9 @@ class GatewayRuntime:
         self.moderator_service = ModeratorAdminInteractionService(
             self.identity_client, self.moderator_client
         )
-        self.draft_service = ListingDraftInteractionService(self.draft_client)
+        self.draft_service = ListingDraftInteractionService(
+            self.draft_client, submission_port=self.submission_client
+        )
         self.listing_moderation_service = ListingModerationInteractionService(
             self.listing_moderation_client
         )
@@ -95,6 +101,7 @@ class GatewayRuntime:
             stack.push_async_callback(self.profile_client.aclose)
             stack.push_async_callback(self.moderator_client.aclose)
             stack.push_async_callback(self.draft_client.aclose)
+            stack.push_async_callback(self.submission_client.aclose)
             stack.push_async_callback(self.listing_moderation_client.aclose)
             stack.push_async_callback(self.storage.close)
 
@@ -158,6 +165,7 @@ def create_gateway_runtime(
     profile_client: HttpProfileGatewayClient | None = None,
     moderator_client: HttpModeratorAdminGatewayClient | None = None,
     draft_client: HttpListingDraftGatewayClient | None = None,
+    submission_client: HttpListingSubmissionGatewayClient | None = None,
     listing_moderation_client: HttpListingModerationGatewayClient | None = None,
 ) -> GatewayRuntime:
     """Build the Gateway without opening network connections."""
@@ -173,7 +181,8 @@ def create_gateway_runtime(
         moderator_client=moderator_client
         or HttpModeratorAdminGatewayClient(marketplace),
         draft_client=draft_client or HttpListingDraftGatewayClient(marketplace),
-        listing_moderation_client=(
-            listing_moderation_client or HttpListingModerationGatewayClient(marketplace)
-        ),
+        submission_client=submission_client
+        or HttpListingSubmissionGatewayClient(marketplace),
+        listing_moderation_client=listing_moderation_client
+        or HttpListingModerationGatewayClient(marketplace),
     )

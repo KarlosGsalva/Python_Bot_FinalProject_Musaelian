@@ -14,10 +14,9 @@ type Button = tuple[str, str]
 Action = nav.DraftAction
 Screen = nav.DraftScreen
 _ACTIONS = {
-    action.name.lower().removesuffix("_preferences"): action
-    for action in Action
-    if action is not Action.SUBMIT_FOR_MODERATION
+    action.name.lower().removesuffix("_preferences"): action for action in Action
 }
+_ACTIONS["submit"] = _ACTIONS.pop("submit_for_moderation")
 _TOKENS = {action: f"drf:act:{token}" for token, action in _ACTIONS.items()}
 _CITY_LIMIT = 20
 _MENU = {Action.CREATE_DRAFT, Action.BACK_TO_DRAFTS, Action.BACK_TO_MAIN_MENU}
