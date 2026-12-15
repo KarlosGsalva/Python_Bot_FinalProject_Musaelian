@@ -282,7 +282,7 @@ async def test_real_owner_hub_pagination_filter_and_editor_back(
         ("GET", BASE, {"limit": "5", "offset": "5"}),
         ("GET", BASE, {"status": "DRAFT", "limit": "5", "offset": "0"}),
         ("GET", f"{BASE}/{journey.listing_id}", {}),
-        ("GET", f"{BASE}/drafts/{journey.listing_id}", {}),
+        ("GET", f"{BASE}/{journey.listing_id}", {}),
         ("GET", BASE, {"limit": "5", "offset": "0"}),
     ]
 
@@ -305,7 +305,7 @@ async def test_real_withdraw_and_resubmit_or_resubmit_rejection(
         assert store.listings[journey.key].status is MarketplaceStatus.DRAFT
         await chat.click(label=BACK)
     else:
-        assert "Редактировать" not in chat.buttons
+        assert chat.buttons["Редактировать"] == f"olst:edit:{journey.listing_id.hex}"
     await chat.click(label=SUBMIT)
     assert "Отправить на модерацию <b>Camera kit</b>?" in chat.reply.text
     token = chat.buttons[CONFIRM].split(":")[-1]

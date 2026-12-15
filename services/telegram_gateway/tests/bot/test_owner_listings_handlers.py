@@ -261,11 +261,11 @@ async def test_pagination_callback_boundaries(
         (DRAFT, False, {EDIT}),
         (DRAFT, True, {EDIT, SUBMIT}),
         (PENDING, True, {"Отозвать заявку"}),
-        (ACTIVE, True, {"Снять с показа"}),
-        (APPROVED, True, {"Вернуть к показу"}),
-        (RESTRICTED, True, set()),
-        (REJECTED, False, set()),
-        (REJECTED, True, {SUBMIT}),
+        (ACTIVE, True, {EDIT, "Снять с показа"}),
+        (APPROVED, True, {EDIT, "Вернуть к показу"}),
+        (RESTRICTED, True, {EDIT}),
+        (REJECTED, False, {EDIT}),
+        (REJECTED, True, {EDIT, SUBMIT}),
     ],
 )
 async def test_detail_actions(
@@ -280,7 +280,7 @@ async def test_detail_actions(
     assert "координаты сохранены" in chat.reply.text
     assert chat.buttons[BACK_LIST] == LIST and chat.buttons[MAIN] == MENU
     if EDIT in buttons:
-        assert chat.buttons[EDIT] == f"drf:open:{LISTING.hex}"
+        assert chat.buttons[EDIT] == f"olst:edit:{LISTING.hex}"
     for op, (_, label, _) in ACTIONS.items():
         if label in buttons:
             assert chat.buttons[label] == f"olst:act:{op}:{LISTING.hex}"

@@ -46,16 +46,23 @@ class OwnerListingActions:
     draft_service: ListingDraftInteractionService
 
     async def read_detail(
-        self, step: OwnerListingStep, listing_id: UUID
+        self, step: OwnerListingStep, listing_id: UUID, *, require_edit: bool = False
     ) -> LifecycleView | None:
         try:
             listing = await self.read_port.get_own_listing(
                 step.actor, listing_id, correlation_id=active_correlation_id()
             )
         except GatewayContractError as error:
+            if require_edit:
+                await step.state.clear()
             await render.show_read_error(step.message, error.code)
             return None
-        return self.lifecycle_service.select_owner_actions(listing)
+        view = self.lifecycle_service.select_owner_actions(listing)
+        if require_edit and Action.EDIT not in view.options:
+            await step.state.clear()
+            await render.show_owner_detail(step.message, view)
+            return None
+        return view
 
     async def open_listing(self, step: OwnerListingStep, listing_id: UUID) -> None:
         if view := await self.read_detail(step, listing_id):
