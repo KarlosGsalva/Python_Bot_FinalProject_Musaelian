@@ -302,7 +302,9 @@ def test_postgres_entry(database_settings: DatabaseSettings) -> None:
     command.upgrade(Config(Path(__file__).resolve().parents[2] / "alembic.ini"), "head")
     migrator = create_engine(migration_url_from_env(os.environ), hide_parameters=True)
     cleanup = text(
-        "TRUNCATE marketplace.listing_photos, marketplace.listings, "
+        "TRUNCATE marketplace.listing_admin_audit_records, "
+        "marketplace.listing_moderation_decisions, marketplace.listing_submissions, "
+        "marketplace.listing_photos, marketplace.listings, "
         "marketplace.city_catalog, "
         "marketplace.permission_audit_records, "
         "marketplace.administrative_access_permissions, marketplace.administrative_access, "

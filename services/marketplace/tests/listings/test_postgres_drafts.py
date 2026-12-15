@@ -150,7 +150,9 @@ class DraftDatabase:
 def db(database_settings: DatabaseSettings) -> Iterator[DraftDatabase]:
     command.upgrade(Config(Path(__file__).resolve().parents[2] / "alembic.ini"), "head")
     cleanup = (
-        "TRUNCATE marketplace.listing_photos, marketplace.listings, "
+        "TRUNCATE marketplace.listing_moderation_decisions, "
+        "marketplace.listing_admin_audit_records, marketplace.listing_submissions, "
+        "marketplace.listing_photos, marketplace.listings, "
         "marketplace.city_catalog, marketplace.permission_audit_records, "
         "marketplace.administrative_access_permissions, marketplace.administrative_access, "
         "marketplace.direct_contact_disclosure_events, "
@@ -603,5 +605,69 @@ def test_runtime_cannot_delete_listing(db: DraftDatabase) -> None:
                 await connection.execute(text("DELETE FROM marketplace.listings"))
         assert isinstance(error.value.orig, InsufficientPrivilege)
         assert await db.get() == original
+
+    db.run(verify())
+
+
+def set_non_draft_state(draft: ListingDraft, status: str) -> None:
+    migrator_sql(
+        "UPDATE marketplace.listings SET status = :status, "
+        "approved_content_version = :approved, active_submission_id = :submission "
+        "WHERE listing_id = :id",
+        id=draft.listing_id.value,
+        status=status,
+        approved=1 if status == "APPROVED" else None,
+        submission=UUID(int=300) if status == "PENDING_MODERATION" else None,
+    )
+
+
+@pytest.mark.parametrize("status", ["PENDING_MODERATION", "APPROVED", "REJECTED"])
+def test_draft_reads_exclude_non_drafts(db: DraftDatabase, status: str) -> None:
+    original = db.run(db.create_full())
+    set_non_draft_state(original, status)
+
+    async def verify() -> None:
+        async with db.uow() as uow:
+            assert await uow.drafts.get_by_id(original.listing_id) is None
+            assert await uow.drafts.list_by_owner(original.owner_user_id) == ()
+
+    db.run(verify())
+
+
+def test_draft_save_checks_status_even_when_row_version_matches(
+    db: DraftDatabase,
+) -> None:
+    async def verify() -> None:
+        original = await db.create_full()
+        async with db.uow() as uow:
+            assert await uow.drafts.get_by_id(original.listing_id) == original
+            set_non_draft_state(original, "PENDING_MODERATION")
+            changed = original.with_updates(updated_at=LATER, photos=["new"])
+            with record_sql(db) as queries, pytest.raises(ConcurrentListingUpdateError):
+                await uow.drafts.save(changed)
+            assert not photo_writes(queries)
+        assert await db.stored() == (1, original.title, ["a", "b"])
+
+    db.run(verify())
+
+
+def test_draft_content_version_tracks_material_edits(db: DraftDatabase) -> None:
+    async def verify() -> None:
+        original = await db.create_full()
+        version = text("SELECT content_version FROM marketplace.listings")
+        async with db.engine.connect() as observer:
+            assert await observer.scalar(version) == 1
+        changed = original.with_updates(updated_at=LATER, photos=["b", "a"])
+        private = changed.with_updates(
+            updated_at=LATER, contact_preferences=ListingContactPreferences()
+        )
+        noop = private.with_updates(updated_at=LATER, title=" Camera kit ")
+        for draft in (changed, private, noop):
+            async with db.uow() as uow:
+                await uow.drafts.get_by_id(db.listing_id)
+                await uow.drafts.save(draft)
+                await uow.commit()
+            async with db.engine.connect() as observer:
+                assert await observer.scalar(version) == 2
 
     db.run(verify())

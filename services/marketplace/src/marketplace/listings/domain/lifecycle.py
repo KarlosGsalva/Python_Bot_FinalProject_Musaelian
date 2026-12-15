@@ -6,7 +6,7 @@ from typing import Unpack
 
 from marketplace.discovery.domain.location import ListingLocation
 from marketplace.identity.domain.values import UserId
-from marketplace.listings.domain.draft import ListingDraftContentUpdates
+from marketplace.listings.domain.draft import ListingDraft, ListingDraftContentUpdates
 from marketplace.listings.domain.eligibility import (
     ListingAdminActionId,
     ListingAdminActionKind,
@@ -77,6 +77,12 @@ def require_editable_listing(listing: ModerationListing) -> None:
         )
 
 
+def has_material_draft_change(previous: ListingDraft, updated: ListingDraft) -> bool:
+    return any(
+        getattr(previous, name) != getattr(updated, name) for name in _MATERIAL_FIELDS
+    )
+
+
 def edit_listing_content(
     listing: ModerationListing,
     *,
@@ -89,10 +95,7 @@ def edit_listing_content(
     draft = listing.draft.with_updates(
         updated_at=updated_at, location=location, **changes
     )
-    if not any(
-        getattr(draft, name) != getattr(listing.draft, name)
-        for name in _MATERIAL_FIELDS
-    ):
+    if not has_material_draft_change(listing.draft, draft):
         return replace(listing, draft=draft), False, None
     updated = replace(
         listing,
