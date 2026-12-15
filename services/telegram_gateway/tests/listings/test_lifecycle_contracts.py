@@ -10,12 +10,13 @@ from decimal import InvalidOperation
 from itertools import product
 from pathlib import Path
 from runpy import run_path
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
 
 from telegram_gateway.identity.contract import GatewayTelegramActor as Actor
+from telegram_gateway.identity.profile_contract import GatewayUnset
 from telegram_gateway.listings import lifecycle_contract as contract
 from telegram_gateway.listings import lifecycle_validation as validate
 from telegram_gateway.listings.draft_contract import (
@@ -286,7 +287,14 @@ def test_revalidates_actor(value: object, valid: bool) -> None:
     "request_value",
     (
         EditRequest(title="New title"),
-        EditRequest(description=None, category=None, price=None, location=None),
+        EditRequest(
+            description=None,
+            rental_terms=None,
+            category=None,
+            price=None,
+            location=None,
+        ),
+        EditRequest(description="", rental_terms="   "),
         EditRequest(
             category=Category.TOOLS,
             price=forge(PRICE, amount="-1.234"),
@@ -331,6 +339,29 @@ def test_edit_request_checks_structure_without_applying_marketplace_rules(
 )
 def test_edit_request_rejects_malformed_fields(value: object) -> None:
     assert not validate.is_valid_edit_request(value)
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    (
+        "title",
+        "description",
+        "rental_terms",
+        "category",
+        "price",
+        "location",
+        "contact_preferences",
+        "photos",
+    ),
+)
+def test_edit_request_rejects_forged_gateway_unset(field_name: str) -> None:
+    forged = object.__new__(GatewayUnset)
+    assert not validate.is_valid_edit_request(
+        forge(EditRequest(title="Drill"), **{field_name: forged})
+    )
+    if field_name in {"description", "rental_terms", "category", "price", "location"}:
+        constructed = EditRequest(**cast("dict[str, Any]", {field_name: forged}))
+        assert not validate.is_valid_edit_request(constructed)
 
 
 def assert_withdrawal(result: object, valid: bool, listing_id: UUID = LISTING) -> None:
