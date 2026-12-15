@@ -44,6 +44,9 @@ from telegram_gateway.listings.infrastructure.draft_client import (
 from telegram_gateway.listings.infrastructure.moderation_client import (
     HttpListingModerationGatewayClient,
 )
+from telegram_gateway.listings.infrastructure.submission_client import (
+    HttpListingSubmissionGatewayClient,
+)
 
 TOKEN = "42:" + "abCD_9-" * 4
 ENV = {
@@ -186,6 +189,9 @@ def test_lazy_runtime() -> None:
         assert isinstance(runtime.moderator_client, HttpModeratorAdminGatewayClient)
         assert isinstance(runtime.draft_client, HttpListingDraftGatewayClient)
         assert isinstance(runtime.draft_service, ListingDraftInteractionService)
+        submission = runtime.submission_client
+        assert isinstance(submission, HttpListingSubmissionGatewayClient)
+        assert runtime.draft_service._submission is submission
         assert isinstance(
             runtime.listing_moderation_client, HttpListingModerationGatewayClient
         )
@@ -217,6 +223,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
     moderator = MagicMock(spec=HttpModeratorAdminGatewayClient)
     draft = MagicMock(spec=HttpListingDraftGatewayClient)
     listing_moderation = MagicMock(spec=HttpListingModerationGatewayClient)
+    submission = MagicMock(spec=HttpListingSubmissionGatewayClient)
     runtime = create_gateway_runtime(
         GatewayRuntimeSettings.from_env(ENV),
         bot=bot,
@@ -226,6 +233,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
         moderator_client=moderator,
         draft_client=draft,
         listing_moderation_client=listing_moderation,
+        submission_client=submission,
     )
     assert runtime.bot is bot
     assert runtime.redis is redis
@@ -263,6 +271,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
         profile.aclose.assert_awaited_once_with()
         moderator.aclose.assert_awaited_once_with()
         draft.aclose.assert_awaited_once_with()
+        submission.aclose.assert_awaited_once_with()
         listing_moderation.aclose.assert_awaited_once_with()
         bot.session.close.assert_awaited_once_with()
 

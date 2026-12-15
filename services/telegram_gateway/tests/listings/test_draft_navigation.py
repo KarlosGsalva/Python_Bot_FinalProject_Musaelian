@@ -81,7 +81,11 @@ def test_listing_core_imports_with_standard_library_and_gateway_only() -> None:
         check=True,
     )
     listings = src / "telegram_gateway/listings"
-    clients = {"infrastructure/draft_client.py", "infrastructure/moderation_client.py"}
+    clients = {
+        "infrastructure/draft_client.py",
+        "infrastructure/moderation_client.py",
+        "infrastructure/submission_client.py",
+    }
     for path in listings.rglob("*.py"):
         forbidden = {"aiogram", "redis", "marketplace"}
         if path.relative_to(listings).as_posix() not in clients:

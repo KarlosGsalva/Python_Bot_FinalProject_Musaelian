@@ -14,6 +14,7 @@ State = dto.GatewaySubmissionState
 Draft = dto.GatewayListingDraft
 City = dto.GatewayCityOption
 Status = dto.GatewaySubmissionStatus
+DraftAction = labels.DraftAction
 type DraftField = Literal[
     "title",
     "description",
@@ -40,29 +41,6 @@ class DraftScreen(Enum):
     SUBMISSION_STATUS = auto()
     FIELD_CORRECTION = auto()
     ERROR = auto()
-
-
-class DraftAction(Enum):
-    CREATE_DRAFT = "Создать черновик"
-    EDIT_TITLE = "Изменить название"
-    EDIT_DESCRIPTION = "Изменить описание"
-    CLEAR_DESCRIPTION = "Удалить описание"
-    EDIT_RENTAL_TERMS = "Изменить условия аренды"
-    CLEAR_RENTAL_TERMS = "Удалить условия аренды"
-    EDIT_CATEGORY = "Выбрать категорию"
-    CLEAR_CATEGORY = "Удалить категорию"
-    EDIT_PRICE = "Изменить цену"
-    CLEAR_PRICE = "Удалить цену"
-    EDIT_LOCATION = "Выбрать местоположение"
-    CLEAR_LOCATION = "Удалить местоположение"
-    EDIT_CONTACT_PREFERENCES = "Настроить связь"
-    EDIT_PHOTOS = "Изменить фотографии"
-    CLEAR_PHOTOS = "Удалить фотографии"
-    SUBMIT_FOR_MODERATION = "Отправить на модерацию"
-    BACK_TO_DRAFT = "К черновику"
-    BACK_TO_DRAFTS = "К моим черновикам"
-    BACK_TO_MAIN_MENU = "В главное меню"
-    RETRY = "Повторить"
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,4 +174,22 @@ def build_draft_error_view(
     options = (Action.RETRY, Action.BACK_TO_DRAFTS)
     return DraftView(
         Screen.ERROR, text, options, error_code=code, selected_listing_id=listing_id
+    )
+
+
+def build_submission_error_view(
+    code: ErrorCode, *, listing_id: UUID | None = None
+) -> DraftView:
+    if code in {ErrorCode.VALIDATION_ERROR, ErrorCode.RATE_LIMITED}:
+        options = (Action.BACK_TO_DRAFTS,)
+        if listing_id is not None:
+            options = (Action.BACK_TO_DRAFT, *options)
+    else:
+        options = (Action.BACK_TO_DRAFTS, Action.BACK_TO_MAIN_MENU)
+    return DraftView(
+        Screen.ERROR,
+        labels.SUBMISSION_ERROR_MESSAGES[code],
+        options,
+        error_code=code,
+        selected_listing_id=listing_id,
     )

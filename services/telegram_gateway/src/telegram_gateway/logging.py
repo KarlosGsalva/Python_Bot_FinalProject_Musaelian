@@ -22,6 +22,7 @@ _CLIENT_OPERATIONS = {
     "list_own_drafts",
     "get_own_draft",
     "edit_draft",
+    "submit_listing",
     "list_moderation_queue",
     "approve_submission",
     "reject_submission",
