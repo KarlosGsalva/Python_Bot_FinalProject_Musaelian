@@ -80,20 +80,7 @@ class ListingModerationService:
         )
         async with self._uow_factory() as uow:
             await _moderator_id(uow, actor, required_versions)
-            pending = await uow.moderation.list_pending_submissions()
-            ordered = sorted(
-                pending, key=lambda item: (item.submitted_at, item.submission_id.value)
-            )
-            entries: list[contracts.ModerationQueueEntry] = []
-            for item in ordered:
-                listing = await uow.moderation.get_listing(item.listing_id)
-                if listing is not None and moderation.is_current_pending_submission(
-                    listing, item
-                ):
-                    entries.append(
-                        contracts.ModerationQueueEntry(item, listing.is_restricted)
-                    )
-            return tuple(entries)
+            return await uow.moderation.list_pending_queue_entries()
 
     async def approve_submission(
         self,

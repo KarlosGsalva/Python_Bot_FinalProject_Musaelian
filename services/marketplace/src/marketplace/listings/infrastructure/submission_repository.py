@@ -35,9 +35,27 @@ from marketplace.listings.infrastructure.tables import (
 from marketplace.listings.infrastructure.uow import PostgresListingTransaction
 
 
-class PostgresListingSubmissionRepository(ListingSubmissionRepository):
-    def __init__(self, session: AsyncSession) -> None:
+def _moderation_listing_values(listing: ModerationListing) -> dict[str, object]:
+    submission_id = listing.active_submission_id
+    return {
+        **listing_values(listing.draft),
+        "status": listing.status.value,
+        "content_version": listing.content_version,
+        "approved_content_version": listing.approved_content_version,
+        "is_active": listing.is_active,
+        "is_restricted": listing.is_restricted,
+        "active_submission_id": submission_id.value if submission_id else None,
+    }
+
+
+class PostgresListingStateStore:
+    """Share listing snapshots and optimistic writes across submission and moderation."""
+
+    def __init__(
+        self, session: AsyncSession, conflict_error: type[RuntimeError]
+    ) -> None:
         self._session = session
+        self._conflict_error = conflict_error
         self._snapshots: dict[ListingId, tuple[int, ModerationListing]] = {}
 
     async def get_listing(self, listing_id: ListingId) -> ModerationListing | None:
@@ -56,9 +74,8 @@ class PostgresListingSubmissionRepository(ListingSubmissionRepository):
     async def save_listing(self, listing: ModerationListing) -> None:
         snapshot = self._snapshots.get(listing.listing_id)
         if snapshot is None:
-            raise ConcurrentListingUpdateError("Listing was not loaded for update")
+            raise self._conflict_error("Listing was not loaded for update")
         expected, previous = snapshot
-        submission_id = listing.active_submission_id
         connection = await self._session.connection()
         result = await connection.execute(
             listings.update()
@@ -67,21 +84,22 @@ class PostgresListingSubmissionRepository(ListingSubmissionRepository):
                 listings.c.row_version == expected,
             )
             .values(
-                status=listing.status.value,
-                content_version=listing.content_version,
-                approved_content_version=listing.approved_content_version,
-                is_active=listing.is_active,
-                is_restricted=listing.is_restricted,
-                active_submission_id=submission_id.value if submission_id else None,
                 row_version=listings.c.row_version + 1,
-                **listing_values(listing.draft),
+                **_moderation_listing_values(listing),
             )
         )
         if result.rowcount != 1:
-            raise ConcurrentListingUpdateError("Listing changed concurrently")
+            raise self._conflict_error("Listing changed concurrently")
         if listing.draft.photos != previous.draft.photos:
             await replace_listing_photos(self._session, listing.draft)
         self._snapshots[listing.listing_id] = (expected + 1, listing)
+
+
+class PostgresListingSubmissionRepository(
+    PostgresListingStateStore, ListingSubmissionRepository
+):
+    def __init__(self, session: AsyncSession) -> None:
+        super().__init__(session, ConcurrentListingUpdateError)
 
     async def add_submission(self, submission: ListingSubmission) -> None:
         try:
