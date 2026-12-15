@@ -112,6 +112,8 @@ jobs:
               "telegram_gateway.listings.draft_contract": "telegram_gateway/listings/draft_contract.py",
               "telegram_gateway.listings.draft_labels": "telegram_gateway/listings/draft_labels.py",
               "telegram_gateway.listings.moderation_contract": "telegram_gateway/listings/moderation_contract.py",
+              "telegram_gateway.listings.lifecycle_contract": "telegram_gateway/listings/lifecycle_contract.py",
+              "telegram_gateway.listings.lifecycle_validation": "telegram_gateway/listings/lifecycle_validation.py",
               "telegram_gateway.listings.moderation_responses": "telegram_gateway/listings/moderation_responses.py",
               "telegram_gateway.listings.domain.moderation_navigation": "telegram_gateway/listings/domain/moderation_navigation.py",
               "telegram_gateway.listings.application.moderation": "telegram_gateway/listings/application/moderation.py",
