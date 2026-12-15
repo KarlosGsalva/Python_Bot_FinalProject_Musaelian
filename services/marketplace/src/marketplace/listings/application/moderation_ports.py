@@ -42,7 +42,14 @@ class SubmissionWithdrawalResult:
 class ModerationRepository(Protocol):
     """Serialize competing writes or raise ModerationConflictError at save or commit."""
 
-    async def list_pending_submissions(self) -> tuple[ListingSubmission, ...]: ...
+    async def list_pending_queue_entries(self) -> tuple[ModerationQueueEntry, ...]:
+        """Return PENDING submissions matched to their PENDING_MODERATION listings.
+
+        Match the active submission ID, content version and owner user ID. Include
+        the listing's restriction flag and order by submitted_at, submission_id ASC.
+        """
+        ...
+
     async def get_submission(
         self, submission_id: SubmissionId
     ) -> ListingSubmission | None: ...

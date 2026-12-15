@@ -63,6 +63,7 @@ from marketplace.listings.domain.moderation import (
     SelfModerationDeniedError,
     SubmissionNotFoundError,
     approve_listing_submission,
+    is_current_pending_submission,
     reject_listing_submission,
     withdraw_listing_submission,
 )
@@ -235,9 +236,18 @@ class MemoryUnitOfWork:
     ) -> None:
         await self.rollback()
 
-    async def list_pending_submissions(self) -> tuple[ListingSubmission, ...]:
+    async def list_pending_queue_entries(self) -> tuple[ModerationQueueEntry, ...]:
         self.store.queue_reads += 1
-        return tuple(self.store.submissions.values())
+        pending = sorted(
+            self.store.submissions.values(),
+            key=lambda item: (item.submitted_at, item.submission_id.value),
+        )
+        return tuple(
+            ModerationQueueEntry(item, listing.is_restricted)
+            for item in pending
+            if (listing := self.store.listings.get(item.listing_id)) is not None
+            and is_current_pending_submission(listing, item)
+        )
 
     async def get_listing(self, listing_id: ListingId) -> ModerationListing | None:
         self.store.target_reads += 1
@@ -393,6 +403,7 @@ def test_fifo_queue_uses_current_listing_restriction_and_skips_stale_entries() -
         ModerationQueueEntry(late, False),
     )
     assert store.queue_reads == 1
+    assert store.target_reads == 0
     assert store.commits == store.writes == 0
 
 
@@ -1098,5 +1109,6 @@ def test_permission_is_rechecked_after_queue_read() -> None:
         asyncio.run(
             moderation.approve_submission(**ADMIN_INPUT, submission_id=SUBMISSION)
         )
-    assert store.queue_reads == store.target_reads == 1
+    assert store.queue_reads == 1
+    assert store.target_reads == 0
     assert store.writes == store.commits == 0
