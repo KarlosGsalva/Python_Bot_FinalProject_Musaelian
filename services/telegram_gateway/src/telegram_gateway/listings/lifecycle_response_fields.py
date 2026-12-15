@@ -33,7 +33,7 @@ def reject_malformed[**P](check: Callable[P, bool]) -> Callable[P, bool]:
 is_text_tuple = partial(shape, expected=tuple[str, ...])
 
 
-def _nonblank(value: object) -> bool:
+def is_nonblank_text(value: object) -> bool:
     return type(value) is str and bool(value.strip())
 
 
@@ -60,7 +60,7 @@ def is_valid_marketplace_contact_preferences(prefs: object) -> bool:
     return direct is (prefs.mode is draft.GatewayContactMode.IN_BOT_AND_DIRECT)
 
 
-def _consistent_state(listing: State) -> bool:
+def has_consistent_listing_state(listing: State) -> bool:
     approved = listing.status is Status.APPROVED
     pending = listing.status is Status.PENDING_MODERATION
     version, submission = listing.approved_content_version, listing.active_submission_id
@@ -82,13 +82,13 @@ def _consistent_state(listing: State) -> bool:
 
 @reject_malformed
 def is_valid_listing_state(listing: object) -> bool:
-    return type(listing) is State and _consistent_state(listing)
+    return type(listing) is State and has_consistent_listing_state(listing)
 
 
 is_category = partial(shape, expected=draft.GatewayListingCategory)
 _SUBMISSION_CHECKS = {
-    "description": _nonblank,
-    "rental_terms": _nonblank,
+    "description": is_nonblank_text,
+    "rental_terms": is_nonblank_text,
     "category": is_category,
     "price": is_valid_marketplace_price,
     "location": _location,
@@ -98,7 +98,7 @@ KNOWN_SUBMISSION_FIELDS = tuple(_SUBMISSION_CHECKS)
 
 def _valid_content(content: Content, *, allow_missing: bool) -> bool:
     return (
-        _nonblank(content.title)
+        is_nonblank_text(content.title)
         and all(
             ((value := getattr(content, name)) is None and allow_missing)
             or check(value)
@@ -116,7 +116,7 @@ def is_valid_editable_listing(listing: object) -> bool:
     missing = listing.missing_submission_fields
     expected = {name for name in _SUBMISSION_CHECKS if getattr(listing, name) is None}
     return (
-        _consistent_state(listing)
+        has_consistent_listing_state(listing)
         and shape(listing.created_at, datetime)
         and listing.created_at <= listing.updated_at
         and _valid_content(listing, allow_missing=True)

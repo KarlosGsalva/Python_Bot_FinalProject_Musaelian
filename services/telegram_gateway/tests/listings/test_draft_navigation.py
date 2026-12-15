@@ -81,14 +81,16 @@ def test_listing_core_imports_with_standard_library_and_gateway_only() -> None:
         check=True,
     )
     listings = src / "telegram_gateway/listings"
-    clients = {
+    http_adapters = {
         "infrastructure/draft_client.py",
+        "infrastructure/lifecycle_client.py",
+        "infrastructure/lifecycle_transport.py",
         "infrastructure/moderation_client.py",
         "infrastructure/submission_client.py",
     }
     for path in listings.rglob("*.py"):
         forbidden = {"aiogram", "redis", "marketplace"}
-        if path.relative_to(listings).as_posix() not in clients:
+        if path.relative_to(listings).as_posix() not in http_adapters:
             forbidden.add("httpx")
         for node in ast.walk(ast.parse(path.read_bytes())):
             if isinstance(node, ast.Import | ast.ImportFrom):

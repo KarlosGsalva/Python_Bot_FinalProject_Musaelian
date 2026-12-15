@@ -5,6 +5,7 @@ import re
 from dataclasses import fields, is_dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
+from typing import get_args, get_origin
 from uuid import UUID
 
 from telegram_gateway.identity.contract import GatewayContractErrorCode as Code
@@ -72,16 +73,15 @@ def decode_dto[T](value: object, model: type[T]) -> T:
 
 def _wire_value(value: object, annotation: object) -> object:
     # MOD-11 validates the primitives and cross-field rules on the decoded DTO.
-    if annotation == UUID | None:
-        return None if value is None else _uuid(value)
-    if annotation == Reason | None:
-        return None if value is None else Reason(_text(value))
+    args = get_args(annotation)
+    if len(args) == 2 and args[1] is type(None):
+        return None if value is None else _wire_value(value, args[0])
     if annotation is UUID:
         return _uuid(value)
     if annotation is datetime:
         return _timestamp(value)
-    if annotation == tuple[str, ...]:
-        return tuple(_array(value))
+    if get_origin(annotation) is tuple and len(args) == 2 and args[1] is Ellipsis:
+        return tuple(_wire_value(item, args[0]) for item in _array(value))
     if isinstance(annotation, type) and issubclass(annotation, Enum):
         return annotation(_text(value))
     if isinstance(annotation, type) and is_dataclass(annotation):
