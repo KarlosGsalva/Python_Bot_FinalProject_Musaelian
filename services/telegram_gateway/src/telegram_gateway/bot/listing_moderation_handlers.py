@@ -1,21 +1,32 @@
-"""Native aiogram callbacks for read-only listing moderation."""
+"""Native aiogram routing and complete-inspection gating for listing moderation."""
 
 import re
+import secrets
 from typing import Literal
 from uuid import UUID
 
 from aiogram import F, Router
+from aiogram.filters import CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from telegram_gateway.bot import listing_moderation_rendering as moderation_ui
 from telegram_gateway.bot import rendering as ui
+from telegram_gateway.bot.listing_moderation_context import (
+    ListingModerationStates,
+    parse_callback,
+)
+from telegram_gateway.bot.listing_moderation_steps import ListingModerationSteps
 from telegram_gateway.identity.application.entry import EntryInteractionService
+from telegram_gateway.identity.contract import GatewayTelegramActor as Actor
 from telegram_gateway.listings.application.moderation import (
     ListingModerationInteractionService,
 )
 from telegram_gateway.listings.domain.moderation_navigation import (
     ModerationAction as Action,
+)
+from telegram_gateway.listings.domain.moderation_navigation import (
+    ModerationScreen as Screen,
 )
 from telegram_gateway.logging import active_correlation_id
 
@@ -51,13 +62,18 @@ class _ListingModerationHandlers:
     ) -> None:
         self.moderation = moderation_service
         self.entry = entry_service
+        self.steps = ListingModerationSteps(moderation_service)
 
     async def callback(self, query: CallbackQuery, state: FSMContext) -> None:
         actor = ui.extract_trusted_actor(query)
         message = query.message
         if actor is None or not isinstance(message, Message):
             return
-        selected = _selection(query.data or "")
+        token = query.data or ""
+        if decision := parse_callback(token):
+            await self.steps.callback(query, message, state, actor, decision)
+            return
+        selected = _selection(token)
         if selected is None:
             await query.answer("Эта кнопка недоступна.")
             return
@@ -68,13 +84,35 @@ class _ListingModerationHandlers:
             entry_view = await self.entry.handle_start(actor, correlation_id=trace)
             await ui.show_view(message, entry_view)
         elif isinstance(selected, UUID):
-            view = await self.moderation.open_submission(
-                actor, selected, correlation_id=trace
-            )
-            await moderation_ui.show_read_view(message, view)
+            await self.inspect(message, state, actor, selected)
         else:
             view = await self.moderation.open_queue(actor, correlation_id=trace)
             await moderation_ui.show_read_view(message, view, selected)
+
+    async def inspect(
+        self, message: Message, state: FSMContext, actor: Actor, submission_id: UUID
+    ) -> None:
+        view = await self.moderation.open_submission(
+            actor, submission_id, correlation_id=active_correlation_id()
+        )
+        if view.screen is not Screen.SUBMISSION_DETAIL:
+            await moderation_ui.show_notice(message, view)
+            return
+        delivery = await moderation_ui.show_inspection(message, view)
+        token = None
+        if delivery.is_complete:
+            assert view.entry is not None
+            submission = view.entry.submission
+            token = secrets.token_hex(8)
+            await state.set_state(ListingModerationStates.inspected)
+            await state.set_data(
+                {
+                    "inspection_token": token,
+                    "submission_id": submission.submission_id.hex,
+                    "content_version": submission.content_version,
+                }
+            )
+        await moderation_ui.show_inspection_summary(message, view, delivery, token)
 
 
 def create_listing_moderation_router(
@@ -87,5 +125,12 @@ def create_listing_moderation_router(
         handlers.callback,
         (F.data == moderation_ui.ENTRY_TOKEN)
         | F.data.startswith(moderation_ui.CALLBACK_PREFIX),
+    )
+    router.message.register(
+        handlers.steps.text,
+        StateFilter(ListingModerationStates),
+        F.text,
+        ui.extract_trusted_actor,
+        ~CommandStart(),
     )
     return router
