@@ -1,12 +1,9 @@
-"""Composition and lifecycle of the polling Gateway."""
+"""Compose the polling Gateway without opening network connections."""
 
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 
 from aiogram import Bot, Dispatcher
-from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
-from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.fsm.storage.redis import RedisStorage
 from redis.asyncio import Redis
 
@@ -16,9 +13,13 @@ from telegram_gateway.bot.fsm import create_fsm_storage
 from telegram_gateway.bot.listing_moderation_handlers import (
     create_listing_moderation_router,
 )
-from telegram_gateway.bot.middleware import log_update, pace_replies
 from telegram_gateway.bot.moderator_handlers import create_moderator_router
+from telegram_gateway.bot.owner_listings_handlers import create_owner_listings_router
 from telegram_gateway.bot.profile_handlers import create_profile_router
+from telegram_gateway.bot.runtime_routers import (
+    create_bot,
+    create_dispatcher,
+)
 from telegram_gateway.bot.settings import GatewayRuntimeSettings
 from telegram_gateway.identity.application.entry import EntryInteractionService
 from telegram_gateway.identity.application.moderators import (
@@ -35,17 +36,23 @@ from telegram_gateway.identity.infrastructure.profile_client import (
     HttpProfileGatewayClient,
 )
 from telegram_gateway.listings.application.drafts import ListingDraftInteractionService
+from telegram_gateway.listings.application.lifecycle import (
+    ListingLifecycleInteractionService,
+)
 from telegram_gateway.listings.application.moderation import (
     ListingModerationInteractionService,
 )
 from telegram_gateway.listings.infrastructure.draft_client import (
     HttpListingDraftGatewayClient,
 )
+from telegram_gateway.listings.infrastructure.lifecycle_client import (
+    HttpListingLifecycleGatewayClient as LifecycleClient,
+)
 from telegram_gateway.listings.infrastructure.moderation_client import (
-    HttpListingModerationGatewayClient,
+    HttpListingModerationGatewayClient as ModerationClient,
 )
 from telegram_gateway.listings.infrastructure.submission_client import (
-    HttpListingSubmissionGatewayClient,
+    HttpListingSubmissionGatewayClient as SubmissionClient,
 )
 from telegram_gateway.redis.client import (
     check_gateway_redis_connection,
@@ -65,16 +72,19 @@ class GatewayRuntime:
     profile_client: HttpProfileGatewayClient
     moderator_client: HttpModeratorAdminGatewayClient
     draft_client: HttpListingDraftGatewayClient
-    submission_client: HttpListingSubmissionGatewayClient
-    listing_moderation_client: HttpListingModerationGatewayClient
+    submission_client: SubmissionClient
+    listing_moderation_client: ModerationClient
+    lifecycle_client: InitVar[LifecycleClient | None] = None
+    listing_lifecycle_client: LifecycleClient = field(init=False)
     dispatcher: Dispatcher = field(init=False)
     entry_service: EntryInteractionService = field(init=False)
     profile_service: ProfileInteractionService = field(init=False)
     moderator_service: ModeratorAdminInteractionService = field(init=False)
     draft_service: ListingDraftInteractionService = field(init=False)
     listing_moderation_service: ListingModerationInteractionService = field(init=False)
+    listing_lifecycle_service: ListingLifecycleInteractionService = field(init=False)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, lifecycle_client: LifecycleClient | None) -> None:
         self.entry_service = EntryInteractionService(self.identity_client)
         self.profile_service = ProfileInteractionService(
             self.profile_client,
@@ -88,6 +98,12 @@ class GatewayRuntime:
         )
         self.listing_moderation_service = ListingModerationInteractionService(
             self.listing_moderation_client
+        )
+        self.listing_lifecycle_client = lifecycle_client or LifecycleClient(
+            self.settings.marketplace
+        )
+        self.listing_lifecycle_service = ListingLifecycleInteractionService(
+            self.listing_lifecycle_client
         )
         self.dispatcher = _create_dispatcher(self)
 
@@ -103,6 +119,7 @@ class GatewayRuntime:
             stack.push_async_callback(self.draft_client.aclose)
             stack.push_async_callback(self.submission_client.aclose)
             stack.push_async_callback(self.listing_moderation_client.aclose)
+            stack.push_async_callback(self.listing_lifecycle_client.aclose)
             stack.push_async_callback(self.storage.close)
 
     async def run_polling(self, *, allowed_updates: list[str] | None = None) -> None:
@@ -115,43 +132,26 @@ class GatewayRuntime:
             await self.aclose()
 
 
-def _create_bot(settings: GatewayRuntimeSettings) -> Bot:
-    bot = Bot(
-        token=settings.bot_token,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
-    bot.session.middleware.register(pace_replies)
-    return bot
-
-
 def _create_dispatcher(runtime: GatewayRuntime) -> Dispatcher:
-    dispatcher = Dispatcher(
-        storage=runtime.storage, events_isolation=SimpleEventIsolation()
-    )
-    # Wrap the initial state read as well as the handlers.
-    dispatcher.update.outer_middleware.unregister(dispatcher.fsm)
-    dispatcher.update.outer_middleware(log_update)
-    dispatcher.update.outer_middleware(dispatcher.fsm)
-    dispatcher.include_router(
+    dispatcher = create_dispatcher(runtime.storage)
+    dispatcher.include_routers(
         create_profile_router(
             runtime.profile_service, runtime.entry_service, runtime.settings
-        )
-    )
-    dispatcher.include_router(
+        ),
         create_moderator_router(
             runtime.moderator_service, runtime.entry_service, runtime.settings
-        )
-    )
-    dispatcher.include_router(
-        create_draft_router(runtime.draft_service, runtime.entry_service)
-    )
-    dispatcher.include_router(
+        ),
+        create_owner_listings_router(
+            runtime.listing_lifecycle_client,
+            runtime.listing_lifecycle_service,
+            runtime.draft_service,
+            runtime.entry_service,
+        ),
+        create_draft_router(runtime.draft_service, runtime.entry_service),
         create_listing_moderation_router(
             runtime.listing_moderation_service, runtime.entry_service
-        )
-    )
-    dispatcher.include_router(
-        create_entry_router(runtime.entry_service, runtime.settings)
+        ),
+        create_entry_router(runtime.entry_service, runtime.settings),
     )
     return dispatcher
 
@@ -165,15 +165,15 @@ def create_gateway_runtime(
     profile_client: HttpProfileGatewayClient | None = None,
     moderator_client: HttpModeratorAdminGatewayClient | None = None,
     draft_client: HttpListingDraftGatewayClient | None = None,
-    submission_client: HttpListingSubmissionGatewayClient | None = None,
-    listing_moderation_client: HttpListingModerationGatewayClient | None = None,
+    submission_client: SubmissionClient | None = None,
+    listing_moderation_client: ModerationClient | None = None,
+    listing_lifecycle_client: LifecycleClient | None = None,
 ) -> GatewayRuntime:
-    """Build the Gateway without opening network connections."""
     redis = redis if redis is not None else create_gateway_redis_client(settings.redis)
     marketplace = settings.marketplace
     return GatewayRuntime(
         settings=settings,
-        bot=bot if bot is not None else _create_bot(settings),
+        bot=bot if bot is not None else create_bot(settings),
         storage=create_fsm_storage(redis, settings.redis),
         redis=redis,
         identity_client=identity_client or HttpIdentityGatewayClient(marketplace),
@@ -181,8 +181,8 @@ def create_gateway_runtime(
         moderator_client=moderator_client
         or HttpModeratorAdminGatewayClient(marketplace),
         draft_client=draft_client or HttpListingDraftGatewayClient(marketplace),
-        submission_client=submission_client
-        or HttpListingSubmissionGatewayClient(marketplace),
+        submission_client=submission_client or SubmissionClient(marketplace),
         listing_moderation_client=listing_moderation_client
-        or HttpListingModerationGatewayClient(marketplace),
+        or ModerationClient(marketplace),
+        lifecycle_client=listing_lifecycle_client,
     )

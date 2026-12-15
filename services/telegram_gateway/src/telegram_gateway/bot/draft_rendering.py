@@ -9,6 +9,7 @@ from telegram_gateway.bot import rendering as ui
 from telegram_gateway.listings import draft_contract as dto
 from telegram_gateway.listings import draft_labels as labels
 from telegram_gateway.listings.domain import draft_navigation as nav
+from telegram_gateway.listings.lifecycle_contract import GatewayEditableListing
 
 type Button = tuple[str, str]
 Action = nav.DraftAction
@@ -117,7 +118,17 @@ async def photos(message: Message, count: int, listing_id: UUID) -> None:
 def _preview(value: str | None, limit: int) -> str:
     if value is None:
         return "не указано"
-    return escape(value if len(value) <= limit else value[:limit] + "…")
+    # Count escaped UTF-16 units before adding the optional ellipsis.
+    parts: list[str] = []
+    remaining = limit
+    for character in value:
+        escaped = escape(character)
+        remaining -= len(escaped) + (ord(character) > 0xFFFF)
+        if remaining < 0:
+            parts.append("…")
+            break
+        parts.append(escaped)
+    return "".join(parts)
 
 
 def _location(location: dto.GatewayDraftLocation | None) -> str:
@@ -133,10 +144,10 @@ def _price(price: dto.GatewayPrice | None) -> str:
         return "не указано"
     currency = labels.CURRENCY_LABELS[price.currency]
     period = labels.PERIOD_UNIT_LABELS[price.period_unit]
-    return f"{escape(price.amount)} · {currency} / {period}"
+    return f"{_preview(price.amount, 120)} · {currency} / {period}"
 
 
-def _detail(draft: dto.Draft) -> str:
+def format_listing_detail(draft: dto.Draft | GatewayEditableListing) -> str:
     contact = draft.contact_preferences
     flags = (contact.share_telegram_username, contact.share_phone, contact.share_email)
     sharing = ", ".join(
@@ -147,7 +158,7 @@ def _detail(draft: dto.Draft) -> str:
         labels.CATEGORY_LABELS[draft.category] if draft.category else "не указано"
     )
     lines = [
-        f"<b>{escape(draft.title)}</b>",
+        f"<b>{_preview(draft.title, 720)}</b>",
         f"Описание: {_preview(draft.description, 1400)}",
         f"Условия аренды: {_preview(draft.rental_terms, 1000)}",
         f"Категория: {category}",
@@ -172,7 +183,7 @@ async def show_draft_view(
             (draft.title, f"drf:open:{draft.listing_id.hex}") for draft in view.drafts
         ]
     elif view.screen is Screen.DRAFT_DETAIL and view.draft:
-        text = f"{_detail(view.draft)}\n\n{text}"
+        text = f"{format_listing_detail(view.draft)}\n\n{text}"
     elif view.screen is Screen.CITY_RESULTS:
         # Inline button labels are plain Telegram text.
         buttons = [
