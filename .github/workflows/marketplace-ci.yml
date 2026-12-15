@@ -89,6 +89,8 @@ jobs:
               "marketplace.http.app": "marketplace/http/app.py",
               "marketplace.http.draft_schemas": "marketplace/http/draft_schemas.py",
               "marketplace.http.drafts": "marketplace/http/drafts.py",
+              "marketplace.http.moderation_schemas": "marketplace/http/moderation_schemas.py",
+              "marketplace.http.moderation": "marketplace/http/moderation.py",
               "marketplace.db.settings": "marketplace/db/settings.py",
               "marketplace.db.engine": "marketplace/db/engine.py",
               "marketplace.redis.settings": "marketplace/redis/settings.py",

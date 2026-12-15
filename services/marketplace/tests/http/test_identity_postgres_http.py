@@ -2,12 +2,13 @@
 
 import os
 from asyncio import run
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
 from itertools import count
 from pathlib import Path
-from uuid import UUID
+from runpy import run_path
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -25,11 +26,21 @@ from marketplace.db.settings import DatabaseSettings, migration_url_from_env
 from marketplace.http.app import create_app
 from marketplace.http.settings import MarketplaceHttpSettings
 from marketplace.identity.application.bootstrap import SuperModeratorBootstrapService
+from marketplace.identity.application.rate_limits import PreventiveRateLimitService
 from marketplace.identity.application.service import IdentityService
 from marketplace.identity.domain.legal import RequiredLegalVersions
 from marketplace.identity.domain.permissions import ALL_ADMIN_PERMISSIONS
 from marketplace.identity.domain.values import TelegramUserId, UserId
 from marketplace.identity.infrastructure.uow import PostgresIdentityUnitOfWork
+from marketplace.listings.application.moderation import ListingModerationService
+from marketplace.listings.application.submission import ListingSubmissionService
+from marketplace.listings.domain.values import ModerationDecisionId, SubmissionId
+from marketplace.listings.infrastructure.moderation_repository import (
+    PostgresModerationUnitOfWork,
+)
+from marketplace.listings.infrastructure.submission_repository import (
+    PostgresListingSubmissionUnitOfWork,
+)
 from marketplace.listings.infrastructure.uow import PostgresListingDraftUnitOfWork
 
 pytestmark = pytest.mark.postgres
@@ -39,6 +50,7 @@ ME = "/api/v1/identity/me"
 MODERATORS = "/api/v1/identity/moderators"
 CITIES = "/api/v1/discovery/cities"
 DRAFTS = "/api/v1/listings/drafts"
+QUEUE = "/api/v1/moderation/listings/queue"
 CITY = UUID(int=246)
 MODERATOR_HEADERS = {"X-Actor-Telegram-User-Id": "43"}
 LISTINGS = "MODERATE_LISTINGS"
@@ -164,6 +176,10 @@ def identity_client(
         user_id_factory=lambda: UserId(UUID(int=next(ids))),
         clock=lambda: datetime(2026, 1, 1, tzinfo=UTC),
     )
+    sessions = create_session_factory(engine)
+    store = run_path(str(Path(__file__).parents[1] / "identity/fake_rate_limits.py"))[
+        "InMemoryRateLimitStore"
+    ]
     app = create_app(
         settings=MarketplaceHttpSettings(
             "test", RequiredLegalVersions("terms", "privacy")
@@ -171,8 +187,17 @@ def identity_client(
         identity_service=service,
         uow_factory=factory,
         readiness_check=lambda: check_database_connection(engine),
-        listing_uow_factory=partial(
-            PostgresListingDraftUnitOfWork, create_session_factory(engine)
+        listing_uow_factory=partial(PostgresListingDraftUnitOfWork, sessions),
+        submission_service=ListingSubmissionService(
+            partial(PostgresListingSubmissionUnitOfWork, sessions),
+            clock=lambda: datetime.now(UTC),
+            submission_id_factory=lambda: SubmissionId(uuid4()),
+            rate_limiter=PreventiveRateLimitService(store(lambda: datetime.now(UTC))),
+        ),
+        moderation_service=ListingModerationService(
+            partial(PostgresModerationUnitOfWork, sessions),
+            clock=lambda: datetime.now(UTC),
+            decision_id_factory=lambda: ModerationDecisionId(uuid4()),
         ),
     )
     return httpx.AsyncClient(
@@ -290,15 +315,95 @@ async def exercise(engine: AsyncEngine) -> None:
         await exercise_drafts(client)
 
 
-async def run_database(settings: DatabaseSettings) -> None:
+async def submit_draft(client: httpx.AsyncClient, title: str) -> dict[str, object]:
+    price = {"amount": "9999999999999999.99", "currency": "EUR", "period_unit": "DAY"}
+    latitude, longitude = "52.339321", "35.351123"
+    created = await client.post(
+        DRAFTS,
+        json={
+            "title": title,
+            "description": "Complete camera kit",
+            "rental_terms": "Pickup at noon",
+            "category": "PHOTO_VIDEO",
+            "price": price,
+            "location": {
+                "city_id": str(CITY),
+                "coordinates": {"latitude": latitude, "longitude": longitude},
+            },
+            "photos": ["photo-1"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    listing_id = created.json()["listing_id"]
+    result = await client.post(f"/api/v1/listings/{listing_id}/submissions")
+    assert result.status_code == 201, result.text
+    payload = result.json()
+    assert payload["listing"]["status"] == "PENDING_MODERATION"
+    assert payload["listing"]["is_public_eligible"] is False
+    submission = payload["submission"]
+    assert submission["is_public"] is False
+    assert submission["content"]["price"] == price
+    assert submission["content"]["location"] == {
+        "city_id": str(CITY),
+        "has_coordinates": True,
+    }
+    assert latitude not in result.text and longitude not in result.text
+    return submission
+
+
+async def exercise_submission_queue(engine: AsyncEngine) -> None:
+    factory = partial(PostgresIdentityUnitOfWork, create_session_factory(engine))
+    admin_headers = {"X-Actor-Telegram-User-Id": "44"}
+    async with identity_client(engine, factory) as client:
+        await register_owner(client)
+        registered = await client.post(REGISTER, headers=MODERATOR_HEADERS, json=BODY)
+        assert registered.status_code == 201
+        moderator_id = registered.json()["user_id"]
+        assert (
+            await client.post(REGISTER, headers=admin_headers, json=BODY)
+        ).status_code == 201
+        await SuperModeratorBootstrapService(
+            factory, owner_telegram_user_id=TelegramUserId(44)
+        ).bootstrap()
+        granted = await client.post(
+            f"{MODERATORS}/{moderator_id}/grants",
+            headers=admin_headers,
+            json={"permissions": [LISTINGS], "reason": "Assign listing queue"},
+        )
+        assert granted.status_code == 200
+        first = await submit_draft(client, "Camera kit")
+        second = await submit_draft(client, "Second camera kit")
+        queue = await client.get(QUEUE, headers=MODERATOR_HEADERS)
+        assert queue.status_code == 200, queue.text
+        assert queue.json() == {
+            "entries": [
+                {"submission": first, "listing_is_restricted": False},
+                {"submission": second, "listing_is_restricted": False},
+            ],
+        }
+        denied = await client.get(QUEUE)
+        assert denied.status_code == 403
+        assert set(denied.json()) == {"error"}
+        assert denied.json()["error"]["code"] == "FORBIDDEN"
+
+
+async def run_database(
+    settings: DatabaseSettings, scenario: Callable[[AsyncEngine], Awaitable[None]]
+) -> None:
     engine = create_database_engine(settings)
     try:
-        await exercise(engine)
+        await scenario(engine)
     finally:
         await engine.dispose()
 
 
-def test_postgres_entry(database_settings: DatabaseSettings) -> None:
+@pytest.mark.parametrize(
+    "scenario", [exercise, exercise_submission_queue], ids=["identity", "moderation"]
+)
+def test_postgres_http(
+    database_settings: DatabaseSettings,
+    scenario: Callable[[AsyncEngine], Awaitable[None]],
+) -> None:
     command.upgrade(Config(Path(__file__).resolve().parents[2] / "alembic.ini"), "head")
     migrator = create_engine(migration_url_from_env(os.environ), hide_parameters=True)
     cleanup = text(
@@ -323,7 +428,7 @@ def test_postgres_entry(database_settings: DatabaseSettings) -> None:
                 {"city": CITY},
             )
         try:
-            run(run_database(database_settings))
+            run(run_database(database_settings, scenario))
         finally:
             with migrator.begin() as connection:
                 connection.execute(cleanup)

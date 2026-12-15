@@ -3,19 +3,19 @@
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Self
 from unicodedata import category
 
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel
 
 from marketplace.discovery.application.catalog import CityCatalogService
 from marketplace.discovery.domain.location import (
-    ListingLocation,
+    CityCatalogEntry,
     LocationValidationError,
 )
 from marketplace.http.draft_schemas import (
-    CityCatalogResponse,
-    CityOptionResponse,
     ContactPreferencesResponse,
     CreateDraftRequest,
     DraftLocationResponse,
@@ -36,7 +36,6 @@ from marketplace.identity.domain.user import RegistrationState, registration_sta
 from marketplace.listings.application.drafts import ListingDraftService
 from marketplace.listings.application.ports import ListingDraftUnitOfWork
 from marketplace.listings.domain.draft import ListingDraft
-from marketplace.listings.domain.money import RentalPrice
 from marketplace.listings.domain.values import LISTING_UNSET, ListingId
 
 
@@ -51,26 +50,30 @@ def _city_query(query: str | None) -> str | None:
     return trimmed
 
 
-def _price(price: RentalPrice | None) -> PriceResponse | None:
-    if price is None:
-        return None
-    return PriceResponse(
-        amount=str(price.amount),
-        currency=price.currency.value,
-        period_unit=price.period_unit.value,
-    )
+class CityOptionResponse(BaseModel):
+    city_id: str
+    country_code: str
+    name_ru: str
+    region_name: str
+    label: str
+
+    @classmethod
+    def from_city(cls, city: CityCatalogEntry, label: str) -> Self:
+        return cls(
+            city_id=str(city.city_id.value),
+            country_code=city.country_code,
+            name_ru=city.name_ru,
+            region_name=city.region_name,
+            label=label,
+        )
 
 
-def _location(location: ListingLocation | None) -> DraftLocationResponse | None:
-    if location is None:
-        return None
-    return DraftLocationResponse(
-        city_id=str(location.city_id.value), has_coordinates=location.has_coordinates
-    )
+class CityCatalogResponse(BaseModel):
+    cities: list[CityOptionResponse]
 
 
 def _draft_response(draft: ListingDraft) -> ListingDraftResponse:
-    contact = draft.contact_preferences
+    price, location = draft.price, draft.location
     return ListingDraftResponse(
         listing_id=str(draft.listing_id.value),
         owner_user_id=str(draft.owner_user_id.value),
@@ -82,13 +85,12 @@ def _draft_response(draft: ListingDraft) -> ListingDraftResponse:
         description=draft.description,
         rental_terms=draft.rental_terms,
         category=draft.category.value if draft.category else None,
-        price=_price(draft.price),
-        location=_location(draft.location),
-        contact_preferences=ContactPreferencesResponse(
-            mode=contact.mode.value,
-            share_telegram_username=contact.share_telegram_username,
-            share_phone=contact.share_phone,
-            share_email=contact.share_email,
+        price=PriceResponse.from_price(price) if price is not None else None,
+        location=DraftLocationResponse.from_location(location)
+        if location is not None
+        else None,
+        contact_preferences=ContactPreferencesResponse.from_preferences(
+            draft.contact_preferences
         ),
         photos=list(draft.photos),
         created_at=draft.created_at.isoformat().replace("+00:00", "Z"),
