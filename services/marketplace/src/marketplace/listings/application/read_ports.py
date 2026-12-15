@@ -5,12 +5,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from marketplace.discovery.domain.location import CityId
 from marketplace.identity.application.ports import IdentityLookup as IdentityLookup
 from marketplace.identity.domain.permissions import AdministrativeAccess
 from marketplace.identity.domain.values import UserId
 from marketplace.listings.domain import eligibility, values
-from marketplace.listings.domain.money import RentalPrice
 from marketplace.listings.domain.submission import ModerationListing
 from marketplace.listings.domain.values import ListingId, ListingValidationError
 
@@ -37,8 +35,18 @@ class AdminListingState(eligibility.ListingAvailabilityState):
         values.require_listing_utc(self.updated_at)
         if not isinstance(self.owner_user_id, UserId):
             raise ListingValidationError("A validated listing owner is required")
-        if self.is_active and self.status is not eligibility.ListingStatus.APPROVED:
-            raise ListingValidationError("Only approved listings can be active")
+        if self.status is eligibility.ListingStatus.APPROVED:
+            if self.approved_content_version != self.content_version:
+                raise ListingValidationError(
+                    "Approved listing must match current content version"
+                )
+        else:
+            if self.is_active:
+                raise ListingValidationError("Only approved listings can be active")
+            if self.approved_content_version is not None:
+                raise ListingValidationError(
+                    "Only approved listings have an approved version"
+                )
         if self.status is eligibility.ListingStatus.PENDING_MODERATION:
             if not isinstance(self.active_submission_id, values.SubmissionId):
                 raise ListingValidationError("Pending listing requires a submission ID")
@@ -54,9 +62,6 @@ class AdminListingState(eligibility.ListingAvailabilityState):
 class OwnerListingSummary(AdminListingState):
     title: str
     is_ready_for_submission: bool
-    category: values.ListingCategory | None
-    price: RentalPrice | None
-    city_id: CityId | None
     created_at: datetime
 
     def __post_init__(self) -> None:
@@ -67,14 +72,6 @@ class OwnerListingSummary(AdminListingState):
             raise ListingValidationError("Listing update precedes creation")
         if type(self.is_ready_for_submission) is not bool:
             raise ListingValidationError("Submission readiness must be boolean")
-        if self.category is not None and not isinstance(
-            self.category, values.ListingCategory
-        ):
-            raise ListingValidationError("A supported listing category is required")
-        if self.price is not None and not isinstance(self.price, RentalPrice):
-            raise ListingValidationError("A validated rental price is required")
-        if self.city_id is not None and not isinstance(self.city_id, CityId):
-            raise ListingValidationError("A validated city ID is required")
 
 
 @dataclass(frozen=True, slots=True)

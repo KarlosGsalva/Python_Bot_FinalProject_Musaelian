@@ -9,15 +9,13 @@ from typing import Any, Self, cast
 from sqlalchemy import RowMapping, Select, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from marketplace.discovery.domain.location import CityId
 from marketplace.identity.domain.values import UserId
 from marketplace.identity.infrastructure import permissions
 from marketplace.identity.infrastructure.repository import PostgresIdentityRepository
 from marketplace.listings.application import read_ports
 from marketplace.listings.domain.eligibility import ListingStatus
 from marketplace.listings.domain.submission import ModerationListing
-from marketplace.listings.domain.values import ListingCategory, ListingId, SubmissionId
-from marketplace.listings.infrastructure.mapping import restore_price
+from marketplace.listings.domain.values import ListingId, SubmissionId
 from marketplace.listings.infrastructure.repository import LISTINGS_WITH_PHOTOS
 from marketplace.listings.infrastructure.submission_mapping import (
     restore_moderation_listing,
@@ -43,11 +41,6 @@ def build_owner_listings_statement(
 ) -> Select[tuple[object, ...]]:
     query = _STATE_QUERY.add_columns(
         _COLUMNS.title,
-        _COLUMNS.category,
-        _COLUMNS.price_amount,
-        _COLUMNS.price_currency,
-        _COLUMNS.price_period_unit,
-        _COLUMNS.city_id,
         _COLUMNS.created_at,
         _READY,
     ).where(_COLUMNS.owner_user_id == owner_user_id.value)
@@ -73,14 +66,10 @@ def _state_fields(row: RowMapping) -> dict[str, Any]:
 
 
 def _summary(row: RowMapping) -> read_ports.OwnerListingSummary:
-    category, city_id = row["category"], row["city_id"]
     return read_ports.OwnerListingSummary(
         **_state_fields(row),
         title=row["title"],
         is_ready_for_submission=row["is_ready_for_submission"],
-        category=ListingCategory(category) if category is not None else None,
-        price=restore_price(row),
-        city_id=CityId(city_id) if city_id is not None else None,
         created_at=row["created_at"].astimezone(UTC),
     )
 

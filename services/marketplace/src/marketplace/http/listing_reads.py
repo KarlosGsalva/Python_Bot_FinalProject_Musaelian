@@ -7,7 +7,7 @@ from datetime import datetime
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict
 
-from marketplace.http.draft_schemas import PriceResponse, parse_uuid
+from marketplace.http.draft_schemas import parse_uuid
 from marketplace.http.lifecycle_schemas import EditableListingResponse
 from marketplace.http.moderation_schemas import ModerationListingResponse
 from marketplace.http.security import trusted_actor
@@ -24,9 +24,6 @@ _ASCII_INTEGER = re.compile(r"0|[1-9][0-9]{0,18}")
 class OwnerListingSummaryResponse(ModerationListingResponse):
     title: str
     is_ready_for_submission: bool
-    category: str | None
-    price: PriceResponse | None
-    city_id: str | None
     created_at: datetime
 
 
@@ -47,11 +44,6 @@ def _summary_response(
         ).model_dump(),
         title=summary.title,
         is_ready_for_submission=summary.is_ready_for_submission,
-        category=summary.category.value if summary.category is not None else None,
-        price=PriceResponse.from_price(summary.price)
-        if summary.price is not None
-        else None,
-        city_id=str(summary.city_id.value) if summary.city_id is not None else None,
         created_at=summary.created_at,
     )
 

@@ -67,9 +67,6 @@ def summary(status: ListingStatus = ListingStatus.APPROVED) -> OwnerListingSumma
         updated_at=draft.updated_at,
         title=draft.title,
         is_ready_for_submission=True,
-        category=draft.category,
-        price=draft.price,
-        city_id=FIXTURES["CITY"],
         created_at=draft.created_at,
     )
 
@@ -166,9 +163,6 @@ def test_state_validation(
     ("field", "value"),
     [
         ("title", ""),
-        ("category", "TOOLS"),
-        ("price", "10"),
-        ("city_id", "bad"),
         ("is_ready_for_submission", 1),
         ("created_at", datetime(2026, 12, 15)),
         ("created_at", NOW + timedelta(seconds=1)),
@@ -179,17 +173,29 @@ def test_summary_validation(field: str, value: object) -> None:
         replace(summary(), **{field: value})
 
 
+def test_summary_contract_omits_detail_fields() -> None:
+    from dataclasses import fields
+
+    names = {item.name for item in fields(OwnerListingSummary)}
+    assert names.isdisjoint({"category", "price", "city_id"})
+
+
 def test_status_and_eligibility() -> None:
     for build in (state, summary):
         assert build().is_public_eligible
         assert not replace(build(), is_active=False).is_public_eligible
         assert not replace(build(), is_restricted=True).is_public_eligible
-        assert not replace(build(), content_version=100).is_public_eligible
+        with pytest.raises(ListingValidationError):
+            replace(build(), content_version=100)
+        with pytest.raises(ListingValidationError):
+            replace(build(), approved_content_version=None)
         for status in set(ListingStatus) - {ListingStatus.APPROVED}:
             listing = build(status)
             assert not listing.is_public_eligible
             with pytest.raises(ListingValidationError):
                 replace(listing, is_active=True)
+            with pytest.raises(ListingValidationError):
+                replace(listing, approved_content_version=1)
         for pending_id in (None, "bad"):
             with pytest.raises(ListingValidationError):
                 replace(

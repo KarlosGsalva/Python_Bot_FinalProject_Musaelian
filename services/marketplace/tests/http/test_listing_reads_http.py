@@ -58,9 +58,6 @@ ADMIN_KEYS = {
 SUMMARY_KEYS = ADMIN_KEYS | {
     "title",
     "is_ready_for_submission",
-    "category",
-    "price",
-    "city_id",
     "created_at",
 }
 HEADERS = {**AUTH, ACTOR: str(CORE["OWNER"].telegram_user_id.value), TRACE: "-"}
@@ -192,11 +189,9 @@ async def test_owner_collection_contract(
     assert response.json().keys() == {"listings", "has_more", "limit", "offset"}
     (listing,) = response.json()["listings"]
     assert listing.keys() == SUMMARY_KEYS
-    assert listing["price"] == {
-        "amount": "1500.00",
-        "currency": "RUB",
-        "period_unit": "DAY",
-    }
+    assert listing.keys().isdisjoint(
+        {"category", "price", "city_id", "location", "photos"}
+    )
     assert listing["is_public_eligible"] is True
     load.assert_awaited_once_with(
         actor=CORE["OWNER"],

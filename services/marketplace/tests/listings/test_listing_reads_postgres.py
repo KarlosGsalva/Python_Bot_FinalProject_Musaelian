@@ -187,8 +187,9 @@ def test_owner_collection_paginates_parent_rows(db: Database, runtime: FastAPI) 
                     assert listing["created_at"].endswith("Z") and listing[
                         "updated_at"
                     ].endswith("Z")
-                    assert listing["price"]["amount"] == "20.00"
-                    assert "photos" not in listing and "location" not in listing
+                    assert listing.keys().isdisjoint(
+                        {"category", "price", "city_id", "photos", "location"}
+                    )
             for status, names in [
                 ("DRAFT", ["draft"]),
                 ("PENDING_MODERATION", ["pending"]),

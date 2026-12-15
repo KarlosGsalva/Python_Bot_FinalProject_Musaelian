@@ -18,7 +18,7 @@ from marketplace.listings.domain.values import (
 )
 
 
-def restore_price(row: RowMapping) -> RentalPrice | None:
+def _price(row: RowMapping) -> RentalPrice | None:
     if row["price_amount"] is None:
         return None
     return RentalPrice(
@@ -53,7 +53,7 @@ def restore_draft(rows: Iterable[RowMapping]) -> tuple[int, ListingDraft]:
         description=row["description"],
         rental_terms=row["rental_terms"],
         category=ListingCategory(category) if category is not None else None,
-        price=restore_price(row),
+        price=_price(row),
         location=_location(row),
         contact_preferences=ListingContactPreferences(
             ListingContactMode(row["contact_mode"]),
