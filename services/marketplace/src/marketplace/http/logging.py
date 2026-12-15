@@ -5,7 +5,7 @@ import time
 from contextvars import ContextVar, Token
 from typing import TextIO
 
-_CORRELATION_ID = ContextVar("correlation_id", default="-")
+_CORRELATION_ID = ContextVar[str | None]("correlation_id", default=None)
 _CONTROLS = dict.fromkeys([*range(32), 127])
 _HANDLER = "marketplace.http.operational"
 _METHODS = {
@@ -44,15 +44,19 @@ def parse_log_level(raw: str | None) -> int:
     raise ValueError("MARKETPLACE_LOG_LEVEL")
 
 
-def bind_correlation_id(correlation_id: str) -> Token[str]:
+def bind_correlation_id(correlation_id: str) -> Token[str | None]:
     return _CORRELATION_ID.set(correlation_id)
 
 
-def reset_correlation_id(token: Token[str]) -> None:
+def reset_correlation_id(token: Token[str | None]) -> None:
     _CORRELATION_ID.reset(token)
 
 
 def current_correlation_id() -> str:
+    return _CORRELATION_ID.get() or "-"
+
+
+def request_correlation_id() -> str | None:
     return _CORRELATION_ID.get()
 
 

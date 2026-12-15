@@ -1,13 +1,15 @@
 """Marketplace HTTP operations against disposable PostgreSQL, independent of Redis."""
 
+import logging
 import os
-from asyncio import run
-from collections.abc import Awaitable, Callable
+from asyncio import gather, run
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from functools import partial
 from itertools import count
 from pathlib import Path
 from runpy import run_path
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import httpx
@@ -23,7 +25,7 @@ from marketplace.db.engine import (
     create_session_factory,
 )
 from marketplace.db.settings import DatabaseSettings, migration_url_from_env
-from marketplace.http.app import create_app
+from marketplace.http.app import create_app, create_runtime_app
 from marketplace.http.settings import MarketplaceHttpSettings
 from marketplace.identity.application.bootstrap import SuperModeratorBootstrapService
 from marketplace.identity.application.rate_limits import PreventiveRateLimitService
@@ -53,6 +55,12 @@ DRAFTS = "/api/v1/listings/drafts"
 QUEUE = "/api/v1/moderation/listings/queue"
 CITY = UUID(int=246)
 MODERATOR_HEADERS = {"X-Actor-Telegram-User-Id": "43"}
+TRACE = "X-Correlation-Id"
+REJECTION_BODY = {
+    "reason_code": "INCOMPLETE_OR_UNCLEAR",
+    "reason_text": "Clarify the rental terms.",
+}
+PRIVATE_NOTE = "Only for the moderation audit"
 LISTINGS = "MODERATE_LISTINGS"
 REVIEWS = "MODERATE_REVIEWS"
 OWNER = UUID(int=1)
@@ -351,26 +359,32 @@ async def submit_draft(client: httpx.AsyncClient, title: str) -> dict[str, objec
     return submission
 
 
+async def register_listing_moderator(
+    client: httpx.AsyncClient, factory: Callable[[], PostgresIdentityUnitOfWork]
+) -> None:
+    admin_headers = {"X-Actor-Telegram-User-Id": "44"}
+    registered = await client.post(REGISTER, headers=MODERATOR_HEADERS, json=BODY)
+    assert registered.status_code == 201
+    moderator_id = registered.json()["user_id"]
+    assert (
+        await client.post(REGISTER, headers=admin_headers, json=BODY)
+    ).status_code == 201
+    await SuperModeratorBootstrapService(
+        factory, owner_telegram_user_id=TelegramUserId(44)
+    ).bootstrap()
+    granted = await client.post(
+        f"{MODERATORS}/{moderator_id}/grants",
+        headers=admin_headers,
+        json={"permissions": [LISTINGS], "reason": "Assign listing queue"},
+    )
+    assert granted.status_code == 200
+
+
 async def exercise_submission_queue(engine: AsyncEngine) -> None:
     factory = partial(PostgresIdentityUnitOfWork, create_session_factory(engine))
-    admin_headers = {"X-Actor-Telegram-User-Id": "44"}
     async with identity_client(engine, factory) as client:
         await register_owner(client)
-        registered = await client.post(REGISTER, headers=MODERATOR_HEADERS, json=BODY)
-        assert registered.status_code == 201
-        moderator_id = registered.json()["user_id"]
-        assert (
-            await client.post(REGISTER, headers=admin_headers, json=BODY)
-        ).status_code == 201
-        await SuperModeratorBootstrapService(
-            factory, owner_telegram_user_id=TelegramUserId(44)
-        ).bootstrap()
-        granted = await client.post(
-            f"{MODERATORS}/{moderator_id}/grants",
-            headers=admin_headers,
-            json={"permissions": [LISTINGS], "reason": "Assign listing queue"},
-        )
-        assert granted.status_code == 200
+        await register_listing_moderator(client, factory)
         first = await submit_draft(client, "Camera kit")
         second = await submit_draft(client, "Second camera kit")
         queue = await client.get(QUEUE, headers=MODERATOR_HEADERS)
@@ -397,17 +411,14 @@ async def run_database(
         await engine.dispose()
 
 
-@pytest.mark.parametrize(
-    "scenario", [exercise, exercise_submission_queue], ids=["identity", "moderation"]
-)
-def test_postgres_http(
+@pytest.fixture
+def clean_http_database(
     database_settings: DatabaseSettings,
-    scenario: Callable[[AsyncEngine], Awaitable[None]],
-) -> None:
+) -> Iterator[DatabaseSettings]:
     command.upgrade(Config(Path(__file__).resolve().parents[2] / "alembic.ini"), "head")
     migrator = create_engine(migration_url_from_env(os.environ), hide_parameters=True)
     cleanup = text(
-        "TRUNCATE marketplace.listing_admin_audit_records, "
+        "TRUNCATE marketplace.outbox_events, marketplace.listing_admin_audit_records, "
         "marketplace.listing_moderation_decisions, marketplace.listing_submissions, "
         "marketplace.listing_photos, marketplace.listings, "
         "marketplace.city_catalog, "
@@ -428,9 +439,217 @@ def test_postgres_http(
                 {"city": CITY},
             )
         try:
-            run(run_database(database_settings, scenario))
+            yield database_settings
         finally:
             with migrator.begin() as connection:
                 connection.execute(cleanup)
     finally:
         migrator.dispose()
+
+
+@pytest.mark.parametrize(
+    "scenario", [exercise, exercise_submission_queue], ids=["identity", "moderation"]
+)
+def test_postgres_http(
+    clean_http_database: DatabaseSettings,
+    scenario: Callable[[AsyncEngine], Awaitable[None]],
+) -> None:
+    run(run_database(clean_http_database, scenario))
+
+
+def decision_path(submission: dict[str, object], command: str) -> str:
+    return f"/api/v1/moderation/listings/submissions/{submission['submission_id']}/{command}"
+
+
+async def read_decision_and_events(
+    engine: AsyncEngine, listing_id: object
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    async with engine.connect() as connection:
+        params = {"listing": UUID(str(listing_id))}
+        decisions = await connection.execute(
+            text(
+                "SELECT decision_id, submission_id, outcome, internal_note "
+                "FROM marketplace.listing_moderation_decisions WHERE listing_id = :listing"
+            ),
+            params,
+        )
+        events = await connection.execute(
+            text(
+                "SELECT event_type, correlation_id, payload FROM marketplace.outbox_events "
+                "WHERE aggregate_id = :listing"
+            ),
+            params,
+        )
+        return [dict(row) for row in decisions.mappings()], [
+            dict(row) for row in events.mappings()
+        ]
+
+
+async def verify_durable_decision(
+    engine: AsyncEngine,
+    result: httpx.Response,
+    command: str,
+    trace: str,
+    *,
+    note: str | None = None,
+) -> None:
+    assert result.status_code == 200, result.text
+    assert result.headers[TRACE] == trace
+    body = result.json()
+    decision_id = body["decision"]["decision_id"]
+    submission_id = body["submission"]["submission_id"]
+    listing_id = body["listing"]["listing_id"]
+    decisions, events = await read_decision_and_events(engine, listing_id)
+    outcome = "APPROVED" if command == "approve" else "REJECTED"
+    assert decisions == [
+        {
+            "decision_id": UUID(decision_id),
+            "submission_id": UUID(submission_id),
+            "outcome": outcome,
+            "internal_note": note,
+        }
+    ]
+    (event,) = events
+    assert event["event_type"] == f"listing.moderation.{outcome.lower()}.v1"
+    assert event["correlation_id"] == trace
+    payload = event["payload"]
+    assert isinstance(payload, dict)
+    assert payload["correlation_id"] == trace
+    assert payload["decision_id"] == decision_id
+    assert payload["submission_id"] == submission_id
+    assert payload["listing_id"] == listing_id
+    for private in (
+        PRIVATE_NOTE,
+        "internal_note",
+        "52.339321",
+        "35.351123",
+        "latitude",
+        "longitude",
+    ):
+        assert private not in result.text
+        assert private not in repr(payload)
+
+
+async def exercise_runtime_correlation(
+    client: httpx.AsyncClient, engine: AsyncEngine
+) -> None:
+    rejected = await submit_draft(client, "Reject with hyphen")
+    response = await client.post(
+        decision_path(rejected, "reject"),
+        headers=MODERATOR_HEADERS | {TRACE: "-"},
+        json=REJECTION_BODY | {"internal_note": PRIVATE_NOTE},
+    )
+    await verify_durable_decision(engine, response, "reject", "-", note=PRIVATE_NOTE)
+    seen = set()
+    for headers in ({}, {TRACE: "bad header with spaces"}):
+        approved = await submit_draft(client, "Approve with generated trace")
+        response = await client.post(
+            decision_path(approved, "approve"), headers=MODERATOR_HEADERS | headers
+        )
+        trace = response.headers[TRACE]
+        assert UUID(trace).version == 4 and trace not in seen
+        seen.add(trace)
+        await verify_durable_decision(engine, response, "approve", trace)
+
+
+async def exercise_concurrent_runtime_decisions(
+    client: httpx.AsyncClient, engine: AsyncEngine
+) -> None:
+    first = await submit_draft(client, "Approve concurrently")
+    second = await submit_draft(client, "Reject concurrently")
+    approved, rejected = await gather(
+        client.post(
+            decision_path(first, "approve"), headers=MODERATOR_HEADERS | {TRACE: "-"}
+        ),
+        client.post(
+            decision_path(second, "reject"),
+            headers=MODERATOR_HEADERS | {TRACE: "req.concurrent-2"},
+            json=REJECTION_BODY,
+        ),
+    )
+    assert approved.json()["listing"]["listing_id"] == first["listing_id"]
+    assert rejected.json()["listing"]["listing_id"] == second["listing_id"]
+    await verify_durable_decision(engine, approved, "approve", "-")
+    await verify_durable_decision(engine, rejected, "reject", "req.concurrent-2")
+
+
+async def exercise_runtime_withdrawal(
+    client: httpx.AsyncClient, engine: AsyncEngine
+) -> None:
+    original = await submit_draft(client, "Withdraw and resubmit")
+    listing_id = original["listing_id"]
+    listing_path = f"/api/v1/listings/{listing_id}/submissions"
+    withdrawn = await client.post(f"{listing_path}/withdraw")
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert withdrawn.json()["listing"]["status"] == "DRAFT"
+    assert withdrawn.json()["listing"]["active_submission_id"] is None
+    assert withdrawn.json()["submission"]["submission_id"] == original["submission_id"]
+    assert withdrawn.json()["submission"]["status"] == "WITHDRAWN"
+    assert await read_decision_and_events(engine, listing_id) == ([], [])
+    resubmitted = await client.post(listing_path)
+    assert resubmitted.status_code == 201, resubmitted.text
+    current = resubmitted.json()["submission"]
+    assert current["submission_id"] != original["submission_id"]
+    approved = await client.post(
+        decision_path(current, "approve"),
+        headers=MODERATOR_HEADERS | {TRACE: "resubmitted"},
+    )
+    await verify_durable_decision(engine, approved, "approve", "resubmitted")
+    before = await read_decision_and_events(engine, listing_id)
+    stale = await client.post(
+        decision_path(original, "reject"),
+        headers=MODERATOR_HEADERS,
+        json=REJECTION_BODY,
+    )
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["error"]["code"] == "CONFLICT"
+    assert await read_decision_and_events(engine, listing_id) == before
+
+
+def test_runtime_moderation_commands_postgres(
+    clean_http_database: DatabaseSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    redis = AsyncMock()
+    redis.register_script = lambda _script: AsyncMock(return_value=(1, 3600000))
+    monkeypatch.setattr(
+        "marketplace.http.app.create_redis_client", lambda _settings: redis
+    )
+    logger = logging.getLogger("marketplace")
+    monkeypatch.setattr(logger, "handlers", [])
+    monkeypatch.setattr(logging.getLogger("uvicorn.access"), "disabled", False)
+    env = {
+        "MARKETPLACE_GATEWAY_SERVICE_TOKEN": "test",
+        "MARKETPLACE_REQUIRED_TERMS_VERSION": "terms",
+        "MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION": "privacy",
+        "MARKETPLACE_DATABASE_URL": clean_http_database.database_url,
+        "MARKETPLACE_REDIS_URL": "redis://marketplace_rl:stub@localhost/0",
+    }
+
+    async def exercise_runtime(engine: AsyncEngine) -> None:
+        app = create_runtime_app(env)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                base_url="http://test",
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                headers={
+                    "Authorization": "Bearer test",
+                    "X-Actor-Telegram-User-Id": "42",
+                },
+            ) as client,
+        ):
+            assert (await client.post(REGISTER, json=BODY)).status_code == 201
+            await register_listing_moderator(
+                client,
+                partial(PostgresIdentityUnitOfWork, create_session_factory(engine)),
+            )
+            await exercise_runtime_correlation(client, engine)
+            await exercise_concurrent_runtime_decisions(client, engine)
+            await exercise_runtime_withdrawal(client, engine)
+
+    with caplog.at_level(logging.INFO, logger="marketplace"):
+        run(run_database(clean_http_database, exercise_runtime))
+    assert "status_code=200" in caplog.text
+    assert PRIVATE_NOTE not in caplog.text

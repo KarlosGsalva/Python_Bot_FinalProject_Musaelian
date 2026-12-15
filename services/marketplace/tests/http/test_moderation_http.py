@@ -52,10 +52,17 @@ from marketplace.listings.domain.eligibility import ListingStatus
 from marketplace.listings.domain.moderation import (
     ModerationDecisionId,
     approve_listing_submission,
+    reject_listing_submission,
+    withdraw_listing_submission,
 )
 from marketplace.listings.domain.money import Currency, RentalPeriodUnit, RentalPrice
 from marketplace.listings.domain.submission import ListingSubmission, ModerationListing
-from marketplace.listings.domain.values import ListingCategory, ListingId, SubmissionId
+from marketplace.listings.domain.values import (
+    ListingCategory,
+    ListingId,
+    ListingRejectionReasonCode,
+    SubmissionId,
+)
 
 pytestmark = pytest.mark.anyio
 ACTOR = "X-Actor-Telegram-User-Id"
@@ -73,6 +80,11 @@ CITY = CityId(UUID(int=200))
 LATITUDE, LONGITUDE = "52.339321", "35.351123"
 EMAIL, PHONE = "owner@example.test", "+12025550123"
 PRICE = {"amount": "9999999999999999.99", "currency": "EUR", "period_unit": "DAY"}
+SUBMISSION = SubmissionId(UUID(int=300))
+DECISION_COMMANDS = ("approve", "reject")
+COMMANDS = (*DECISION_COMMANDS, "withdraw")
+REJECTION = {"reason_code": "OTHER", "reason_text": "  Clarify the condition.  "}
+NOTE = "Private moderation note"
 ADAPTERS = Path(__file__).parents[1]
 memory_identity: Callable[..., IdentityUnitOfWork] = run_path(
     str(ADAPTERS / "identity/in_memory.py")
@@ -239,6 +251,7 @@ class Scenario:
             submissions if submissions is not None else {}
         )
         assert self.store.writes == self.store.commits == 0
+        assert self.store.decisions == self.store.events == []
 
 
 def http_client(app: FastAPI, headers: dict[str, str]) -> httpx.AsyncClient:
@@ -550,6 +563,12 @@ async def test_runtime_installs_routes_and_submits_through_production_redis() ->
             for p, m in routes
         )
         assert any(p == QUEUE and "GET" in m for p, m in routes)
+        for path in (
+            "/api/v1/moderation/listings/submissions/{submission_id}/approve",
+            "/api/v1/moderation/listings/submissions/{submission_id}/reject",
+            "/api/v1/listings/{listing_id}/submissions/withdraw",
+        ):
+            assert any(p == path and "POST" in m for p, m in routes)
         async with (
             app.router.lifespan_context(app),
             http_client(app, AUTH | {ACTOR: str(OWNER)}) as client,
@@ -562,3 +581,298 @@ async def test_runtime_installs_routes_and_submits_through_production_redis() ->
             "keys": [f"marketplace:rl:listing_submit:{OWNER}"],
             "args": [3600000],
         }
+
+
+def command_path(command: str, target: str | None = None) -> str:
+    if command == "withdraw":
+        return f"/api/v1/listings/{target or LISTING.value}/submissions/withdraw"
+    return f"/api/v1/moderation/listings/submissions/{target or SUBMISSION.value}/{command}"
+
+
+def seed_command_listing(scenario: Scenario, state: str = "pending") -> None:
+    draft = scenario.add_draft()
+    if state == "draft":
+        return
+    listing, submission = replace(draft, is_restricted=state == "restricted").submit(
+        submission_id=SUBMISSION, submitted_at=NOW
+    )
+    decision_id = ModerationDecisionId(uuid4())
+    moderator_id = UserId(UUID(int=MODERATOR))
+    if state == "approved":
+        listing, submission, _, _ = approve_listing_submission(
+            listing,
+            submission,
+            decision_id=decision_id,
+            moderator_user_id=moderator_id,
+            decided_at=NOW,
+        )
+    elif state == "rejected":
+        listing, submission, _, _ = reject_listing_submission(
+            listing,
+            submission,
+            decision_id=decision_id,
+            moderator_user_id=moderator_id,
+            decided_at=NOW,
+            reason_code=ListingRejectionReasonCode.OTHER,
+            reason_text="Clarify it",
+        )
+    elif state == "withdrawn":
+        listing, submission = withdraw_listing_submission(
+            listing, submission, withdrawn_at=NOW
+        )
+    elif state == "stale":
+        listing = replace(listing, content_version=2)
+    scenario.store.add(listing, submission)
+
+
+def command_body(command: str) -> dict[str, str] | None:
+    return REJECTION if command == "reject" else None
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+async def test_command_authentication_and_actor_headers(command: str) -> None:
+    scenario = Scenario()
+    seed_command_listing(scenario)
+    before = scenario.store.listings.copy(), scenario.store.submissions.copy()
+    path = command_path(command)
+    async with scenario.client() as client:
+        client.headers.clear()
+        for token in ({}, {"Authorization": "Bearer wrong"}):
+            denied = await client.post(path, headers=token | {ACTOR: "bad"})
+            assert_error(denied, 401, "UNAUTHORIZED_SERVICE")
+            assert denied.headers["WWW-Authenticate"] == "Bearer"
+        for actor in (
+            {},
+            {ACTOR: "0"},
+            {ACTOR: "abc"},
+            {ACTOR: str(2**63)},
+            {ACTOR: str(OWNER), "X-Actor-Telegram-Username": "with spaces"},
+        ):
+            denied = await client.post(
+                path, headers=AUTH | actor, json=command_body(command)
+            )
+            assert_error(denied, 400, "VALIDATION_ERROR")
+    scenario.assert_no_changes(*before)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize(
+    "fields,status,code",
+    [
+        ({"claimed_telegram_user_id": UNKNOWN}, 403, "ACTOR_MISMATCH"),
+        ({"claimed_telegram_user_id": "42"}, 422, "VALIDATION_ERROR"),
+        ({"claimed_telegram_user_id": True}, 422, "VALIDATION_ERROR"),
+        ({"extra": True}, 422, "VALIDATION_ERROR"),
+    ],
+)
+async def test_command_body_boundary(
+    command: str, fields: dict[str, object], status: int, code: str
+) -> None:
+    scenario = Scenario()
+    seed_command_listing(scenario)
+    before = scenario.store.listings.copy(), scenario.store.submissions.copy()
+    actor = OWNER if command == "withdraw" else MODERATOR
+    async with scenario.client() as client:
+        response = await client.post(
+            command_path(command),
+            headers={ACTOR: str(actor)},
+            json=(command_body(command) or {}) | fields,
+        )
+    assert_error(response, status, code)
+    scenario.assert_no_changes(*before)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+async def test_command_rejects_null_body_and_invalid_uuid(command: str) -> None:
+    scenario = Scenario()
+    seed_command_listing(scenario)
+    before = scenario.store.listings.copy(), scenario.store.submissions.copy()
+    async with scenario.client() as client:
+        result = await client.post(
+            command_path(command),
+            content=b"null",
+            headers={"Content-Type": "application/json"},
+        )
+        assert_error(result, 422, "VALIDATION_ERROR")
+        result = await client.post(
+            command_path(command, "invalid"), json=command_body(command)
+        )
+        assert_error(result, 400, "VALIDATION_ERROR")
+    scenario.assert_no_changes(*before)
+
+
+@pytest.mark.parametrize(
+    "command,body,restricted",
+    [
+        ("approve", None, False),
+        ("approve", {}, False),
+        (
+            "approve",
+            {"internal_note": f" {NOTE} ", "claimed_telegram_user_id": MODERATOR},
+            False,
+        ),
+        ("approve", None, True),
+        ("reject", REJECTION | {"internal_note": f" {NOTE} "}, False),
+        ("reject", REJECTION, False),
+    ],
+)
+async def test_decision_returns_safe_result(
+    command: str,
+    body: dict[str, object] | None,
+    restricted: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    scenario = Scenario()
+    seed_command_listing(scenario, "restricted" if restricted else "pending")
+    with caplog.at_level("INFO", logger="marketplace.http"):
+        async with scenario.client() as client:
+            response = await client.post(
+                command_path(command), headers={ACTOR: str(MODERATOR)}, json=body
+            )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    approved = command == "approve"
+    outcome = "APPROVED" if approved else "REJECTED"
+    assert payload["listing"]["status"] == outcome
+    assert payload["listing"]["is_active"] is approved
+    assert payload["listing"]["is_restricted"] is restricted
+    assert payload["listing"]["is_public_eligible"] is (approved and not restricted)
+    assert payload["listing"]["active_submission_id"] is None
+    assert payload["submission"]["status"] == outcome
+    assert payload["submission"]["is_public"] is False
+    assert payload["submission"]["content"] == expected_content(True)
+    (decision,) = scenario.store.decisions
+    (event,) = scenario.store.events
+    assert event.decision_id == decision.decision_id
+    assert decision.internal_note == (
+        NOTE if body and "internal_note" in body else None
+    )
+    assert payload["decision"] == {
+        "decision_id": str(decision.decision_id.value),
+        "submission_id": str(SUBMISSION.value),
+        "listing_id": str(LISTING.value),
+        "content_version": 1,
+        "moderator_user_id": str(UUID(int=MODERATOR)),
+        "outcome": outcome,
+        "reason_code": None if approved else "OTHER",
+        "reason_text": None if approved else "Clarify the condition.",
+        "decided_at": STAMP,
+    }
+    assert scenario.store.commits == 1
+    assert "status_code=200" in caplog.text
+    for private in (NOTE, "internal_note", LATITUDE, LONGITUDE):
+        assert private not in response.text and private not in caplog.text
+
+
+@pytest.mark.parametrize("command", DECISION_COMMANDS)
+@pytest.mark.parametrize(
+    "case,actor,status,code",
+    [
+        ("self", OWNER, 403, "FORBIDDEN"),
+        ("pending", OTHER, 403, "FORBIDDEN"),
+        ("pending", SAFETY, 403, "FORBIDDEN"),
+        ("pending", OUTDATED, 403, "FORBIDDEN"),
+        ("pending", UNKNOWN, 404, "UNREGISTERED"),
+        ("missing", MODERATOR, 404, "NOT_FOUND"),
+        ("approved", MODERATOR, 409, "CONFLICT"),
+        ("rejected", MODERATOR, 409, "CONFLICT"),
+        ("withdrawn", MODERATOR, 409, "CONFLICT"),
+        ("stale", MODERATOR, 409, "CONFLICT"),
+    ],
+)
+async def test_decision_denial_has_no_business_effect(
+    command: str, case: str, actor: int, status: int, code: str
+) -> None:
+    scenario = Scenario()
+    if case == "self":
+        scenario.grant(OWNER, AdminPermission.MODERATE_LISTINGS)
+    if case != "missing":
+        seed_command_listing(scenario, case)
+    before = scenario.store.listings.copy(), scenario.store.submissions.copy()
+    async with scenario.client() as client:
+        denied = await client.post(
+            command_path(command),
+            headers={ACTOR: str(actor)},
+            json=command_body(command),
+        )
+    assert_error(denied, status, code)
+    scenario.assert_no_changes(*before)
+
+
+@pytest.mark.parametrize(
+    "command,body,status",
+    [
+        ("approve", {"internal_note": " "}, 400),
+        ("approve", {"internal_note": "x" * 1001}, 400),
+        ("approve", {"internal_note": 123}, 422),
+        ("reject", None, 422),
+        ("reject", {"reason_text": "Clarify it"}, 422),
+        ("reject", {"reason_code": "OTHER"}, 422),
+        ("reject", REJECTION | {"reason_code": " other "}, 422),
+        ("reject", REJECTION | {"reason_code": 123}, 422),
+        ("reject", REJECTION | {"reason_text": False}, 422),
+        ("reject", REJECTION | {"reason_text": "  "}, 400),
+        ("reject", REJECTION | {"reason_text": "no"}, 400),
+        ("reject", REJECTION | {"internal_note": " "}, 400),
+    ],
+)
+async def test_invalid_decision_input(
+    command: str, body: dict[str, object] | None, status: int
+) -> None:
+    scenario = Scenario()
+    seed_command_listing(scenario)
+    before = scenario.store.listings.copy(), scenario.store.submissions.copy()
+    async with scenario.client() as client:
+        response = await client.post(
+            command_path(command), headers={ACTOR: str(MODERATOR)}, json=body
+        )
+    assert_error(response, status, "VALIDATION_ERROR")
+    scenario.assert_no_changes(*before)
+
+
+@pytest.mark.parametrize("body", [None, {}, {"claimed_telegram_user_id": OWNER}])
+async def test_owner_withdraws_active_submission(body: dict[str, int] | None) -> None:
+    scenario = Scenario()
+    seed_command_listing(scenario)
+    async with scenario.client() as client:
+        response = await client.post(command_path("withdraw"), json=body)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert set(payload) == {"listing", "submission"}
+    assert payload["listing"]["status"] == "DRAFT"
+    assert payload["listing"]["active_submission_id"] is None
+    assert payload["listing"]["is_public_eligible"] is False
+    assert payload["submission"]["status"] == "WITHDRAWN"
+    assert payload["submission"]["submission_id"] == str(SUBMISSION.value)
+    assert payload["submission"]["is_public"] is False
+    assert scenario.store.listings[LISTING].status is ListingStatus.DRAFT
+    assert scenario.store.commits == 1
+    assert scenario.store.decisions == scenario.store.events == []
+
+
+@pytest.mark.parametrize(
+    "state,actor,status,code",
+    [
+        ("pending", OTHER, 403, "FORBIDDEN"),
+        ("pending", MODERATOR, 403, "FORBIDDEN"),
+        ("pending", OUTDATED, 403, "FORBIDDEN"),
+        ("pending", UNKNOWN, 404, "UNREGISTERED"),
+        ("missing", OWNER, 404, "NOT_FOUND"),
+        ("draft", OWNER, 409, "CONFLICT"),
+        ("approved", OWNER, 409, "CONFLICT"),
+        ("rejected", OWNER, 409, "CONFLICT"),
+    ],
+)
+async def test_withdrawal_denial_has_no_business_effect(
+    state: str, actor: int, status: int, code: str
+) -> None:
+    scenario = Scenario(owner=OUTDATED if actor == OUTDATED else OWNER)
+    if state != "missing":
+        seed_command_listing(scenario, state)
+    before = scenario.store.listings.copy(), scenario.store.submissions.copy()
+    async with scenario.client() as client:
+        denied = await client.post(
+            command_path("withdraw"), headers={ACTOR: str(actor)}
+        )
+    assert_error(denied, status, code)
+    scenario.assert_no_changes(*before)

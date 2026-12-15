@@ -10,7 +10,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from starlette.types import Lifespan
 
 from marketplace.db.engine import (
@@ -21,7 +21,7 @@ from marketplace.db.engine import (
 from marketplace.db.settings import DatabaseSettings
 from marketplace.http.drafts import DraftEndpoints
 from marketplace.http.identity import install_identity_routes
-from marketplace.http.logging import configure_http_logging
+from marketplace.http.logging import configure_http_logging, request_correlation_id
 from marketplace.http.moderation import install_moderation_routes
 from marketplace.http.security import error_response, install_security
 from marketplace.http.settings import MarketplaceHttpSettings
@@ -160,15 +160,23 @@ def _compose_runtime_app(
         readiness_check=lambda: check_database_connection(engine),
         lifespan=partial(_runtime_lifespan, engine=engine, redis=redis),
         listing_uow_factory=partial(PostgresListingDraftUnitOfWork, sessions),
-        submission_service=ListingSubmissionService(
-            partial(PostgresListingSubmissionUnitOfWork, sessions),
-            clock=lambda: datetime.now(UTC),
-            submission_id_factory=lambda: SubmissionId(uuid4()),
-            rate_limiter=rate_limiter,
-        ),
+        submission_service=_runtime_submission_service(sessions, rate_limiter),
         moderation_service=ListingModerationService(
-            partial(PostgresModerationUnitOfWork, sessions),
+            lambda: PostgresModerationUnitOfWork(
+                sessions, correlation_id=request_correlation_id()
+            ),
             clock=lambda: datetime.now(UTC),
             decision_id_factory=lambda: ModerationDecisionId(uuid4()),
         ),
+    )
+
+
+def _runtime_submission_service(
+    sessions: async_sessionmaker[AsyncSession], rate_limiter: PreventiveRateLimitService
+) -> ListingSubmissionService:
+    return ListingSubmissionService(
+        partial(PostgresListingSubmissionUnitOfWork, sessions),
+        clock=lambda: datetime.now(UTC),
+        submission_id_factory=lambda: SubmissionId(uuid4()),
+        rate_limiter=rate_limiter,
     )
