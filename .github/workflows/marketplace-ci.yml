@@ -129,6 +129,8 @@ jobs:
               "marketplace.listings.infrastructure.tables": "marketplace/listings/infrastructure/tables.py",
               "marketplace.listings.infrastructure.mapping": "marketplace/listings/infrastructure/mapping.py",
               "marketplace.listings.infrastructure.repository": "marketplace/listings/infrastructure/repository.py",
+              "marketplace.listings.infrastructure.submission_mapping": "marketplace/listings/infrastructure/submission_mapping.py",
+              "marketplace.listings.infrastructure.submission_repository": "marketplace/listings/infrastructure/submission_repository.py",
               "marketplace.listings.infrastructure.uow": "marketplace/listings/infrastructure/uow.py",
               "marketplace.discovery.domain.location": "marketplace/discovery/domain/location.py",
               "marketplace.discovery.application.catalog": "marketplace/discovery/application/catalog.py",

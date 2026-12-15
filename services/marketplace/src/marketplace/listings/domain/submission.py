@@ -1,7 +1,7 @@
 """Version-specific listing moderation submissions and lifecycle state."""
 
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import Enum
 
 from marketplace.discovery.domain.location import ListingLocation
@@ -18,6 +18,11 @@ from marketplace.listings.domain.values import (
     ListingContactPreferences,
     ListingId,
     ListingValidationError,
+    normalize_description,
+    normalize_photos,
+    normalize_rental_terms,
+    normalize_title,
+    require_listing_utc,
 )
 from marketplace.listings.domain.values import (
     SubmissionId as SubmissionId,
@@ -35,11 +40,6 @@ class SubmissionStatus(Enum):
     WITHDRAWN = "WITHDRAWN"
 
 
-def _require_utc(timestamp: datetime) -> None:
-    if not isinstance(timestamp, datetime) or timestamp.tzinfo is not UTC:
-        raise ListingValidationError("Submission timestamps must use UTC")
-
-
 @dataclass(frozen=True, slots=True)
 class SubmittedListingContent:
     """Validated, immutable content snapshot for a single moderation submission."""
@@ -53,6 +53,22 @@ class SubmittedListingContent:
     contact_preferences: ListingContactPreferences
     photos: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.category, ListingCategory):
+            raise ListingValidationError("A supported listing category is required")
+        if not isinstance(self.price, RentalPrice):
+            raise ListingValidationError("A validated rental price is required")
+        if not isinstance(self.location, ListingLocation):
+            raise ListingValidationError("A validated listing location is required")
+        if not isinstance(self.contact_preferences, ListingContactPreferences):
+            raise ListingValidationError("Validated contact preferences are required")
+        object.__setattr__(self, "title", normalize_title(self.title))
+        object.__setattr__(self, "description", normalize_description(self.description))
+        object.__setattr__(
+            self, "rental_terms", normalize_rental_terms(self.rental_terms)
+        )
+        object.__setattr__(self, "photos", normalize_photos(self.photos))
+
     @classmethod
     def from_draft(cls, draft: ListingDraft) -> SubmittedListingContent:
         if not isinstance(draft, ListingDraft):
@@ -64,9 +80,7 @@ class SubmittedListingContent:
             or draft.price is None
             or draft.location is None
         ):
-            raise ListingValidationError(
-                "Listing draft is missing required submission fields"
-            )
+            raise ListingValidationError("Required submission fields are missing")
         return cls(
             title=draft.title,
             description=draft.description,
@@ -102,7 +116,7 @@ class ListingSubmission:
             raise ListingValidationError("Validated submission content is required")
         if not isinstance(self.status, SubmissionStatus):
             raise ListingValidationError("A valid submission status is required")
-        _require_utc(self.submitted_at)
+        require_listing_utc(self.submitted_at)
 
     @property
     def is_public(self) -> bool:
@@ -129,13 +143,9 @@ class ModerationListing:
             raise ListingValidationError("Only approved listings can be active")
         if self.status is ListingStatus.PENDING_MODERATION:
             if not isinstance(self.active_submission_id, SubmissionId):
-                raise ListingValidationError(
-                    "Pending listings require an active submission ID"
-                )
+                raise ListingValidationError("Pending listing requires a submission ID")
         elif self.active_submission_id is not None:
-            raise ListingValidationError(
-                "Only pending listings can carry an active submission ID"
-            )
+            raise ListingValidationError("Only pending listings have a submission ID")
 
     @property
     def listing_id(self) -> ListingId:
@@ -164,7 +174,7 @@ class ModerationListing:
     ) -> tuple[ModerationListing, ListingSubmission]:
         if not isinstance(submission_id, SubmissionId):
             raise ListingValidationError("A validated submission ID is required")
-        _require_utc(submitted_at)
+        require_listing_utc(submitted_at)
         if submitted_at < self.draft.updated_at:
             raise ListingValidationError("Submission precedes the latest update")
         if self.status not in (ListingStatus.DRAFT, ListingStatus.REJECTED):

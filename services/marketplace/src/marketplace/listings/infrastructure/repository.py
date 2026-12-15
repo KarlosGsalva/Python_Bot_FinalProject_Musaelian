@@ -11,6 +11,8 @@ from marketplace.listings.application.ports import (
     ListingDraftRepository,
 )
 from marketplace.listings.domain.draft import ListingDraft
+from marketplace.listings.domain.eligibility import ListingStatus
+from marketplace.listings.domain.lifecycle import has_material_draft_change
 from marketplace.listings.domain.values import ListingId
 from marketplace.listings.infrastructure.mapping import (
     listing_values,
@@ -19,9 +21,21 @@ from marketplace.listings.infrastructure.mapping import (
 )
 from marketplace.listings.infrastructure.tables import listing_photos, listings
 
-_DRAFTS_WITH_PHOTOS = select(listings, listing_photos.c.file_id).outerjoin(
+LISTINGS_WITH_PHOTOS = select(listings, listing_photos.c.file_id).outerjoin(
     listing_photos, listings.c.listing_id == listing_photos.c.listing_id
 )
+_IS_DRAFT = listings.c.status == ListingStatus.DRAFT.value
+_DRAFTS_WITH_PHOTOS = LISTINGS_WITH_PHOTOS.where(_IS_DRAFT)
+
+
+async def replace_listing_photos(session: AsyncSession, draft: ListingDraft) -> None:
+    await session.execute(
+        listing_photos.delete().where(
+            listing_photos.c.listing_id == draft.listing_id.value
+        )
+    )
+    if draft.photos:
+        await session.execute(listing_photos.insert(), photo_rows(draft))
 
 
 class PostgresListingDraftRepository(ListingDraftRepository):
@@ -74,7 +88,8 @@ class PostgresListingDraftRepository(ListingDraftRepository):
                     "Listing draft already exists"
                 ) from error
             raise
-        await self._insert_photos(draft)
+        if draft.photos:
+            await self._session.execute(listing_photos.insert(), photo_rows(draft))
         self._snapshots[draft.listing_id] = (1, draft)
 
     async def save(self, draft: ListingDraft) -> None:
@@ -84,26 +99,21 @@ class PostgresListingDraftRepository(ListingDraftRepository):
                 "Listing draft was not loaded for update"
             )
         expected, previous = snapshot
+        values = listing_values(draft)
+        if has_material_draft_change(previous, draft):
+            values["content_version"] = listings.c.content_version + 1
         connection = await self._session.connection()
         result = await connection.execute(
             listings.update()
             .where(
                 listings.c.listing_id == draft.listing_id.value,
                 listings.c.row_version == expected,
+                _IS_DRAFT,
             )
-            .values(row_version=listings.c.row_version + 1, **listing_values(draft))
+            .values(row_version=listings.c.row_version + 1, **values)
         )
         if result.rowcount != 1:
             raise ConcurrentListingUpdateError("Listing draft changed concurrently")
         if draft.photos != previous.photos:
-            await self._session.execute(
-                listing_photos.delete().where(
-                    listing_photos.c.listing_id == draft.listing_id.value
-                )
-            )
-            await self._insert_photos(draft)
+            await replace_listing_photos(self._session, draft)
         self._snapshots[draft.listing_id] = (expected + 1, draft)
-
-    async def _insert_photos(self, draft: ListingDraft) -> None:
-        if draft.photos:
-            await self._session.execute(listing_photos.insert(), photo_rows(draft))

@@ -121,7 +121,9 @@ def execute_as_migrator(statement: str) -> None:
 def db(database_settings: DatabaseSettings) -> Iterator[Database]:
     command.upgrade(Config(Path(__file__).resolve().parents[2] / "alembic.ini"), "head")
     cleanup = (
-        "TRUNCATE marketplace.listing_photos, marketplace.listings, "
+        "TRUNCATE marketplace.listing_admin_audit_records, "
+        "marketplace.listing_moderation_decisions, marketplace.listing_submissions, "
+        "marketplace.listing_photos, marketplace.listings, "
         "marketplace.permission_audit_records, "
         "marketplace.administrative_access_permissions, marketplace.administrative_access, "
         "marketplace.direct_contact_disclosure_events, "

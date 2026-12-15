@@ -1,4 +1,4 @@
-"""Explicit transaction boundary for private listing drafts."""
+"""Explicit PostgreSQL transaction boundary for listing operations."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -17,7 +17,7 @@ from marketplace.listings.infrastructure.repository import (
 )
 
 
-class PostgresListingDraftUnitOfWork(ListingDraftUnitOfWork):
+class PostgresListingTransaction:
     def __init__(
         self,
         sessions: async_sessionmaker[AsyncSession],
@@ -31,14 +31,6 @@ class PostgresListingDraftUnitOfWork(ListingDraftUnitOfWork):
     def identities(self) -> PostgresIdentityRepository:
         return self._identities
 
-    @property
-    def cities(self) -> PostgresCityCatalogRepository:
-        return self._cities
-
-    @property
-    def drafts(self) -> PostgresListingDraftRepository:
-        return self._drafts
-
     async def __aenter__(self) -> Self:
         self._session = self._sessions(autobegin=False)
         try:
@@ -50,8 +42,6 @@ class PostgresListingDraftUnitOfWork(ListingDraftUnitOfWork):
             await self._session.close()
             raise
         self._identities = PostgresIdentityRepository(self._session, self._clock)
-        self._cities = PostgresCityCatalogRepository(self._session)
-        self._drafts = PostgresListingDraftRepository(self._session)
         return self
 
     async def commit(self) -> None:
@@ -71,3 +61,21 @@ class PostgresListingDraftUnitOfWork(ListingDraftUnitOfWork):
                 await self.rollback()
         finally:
             await self._session.close()
+
+
+class PostgresListingDraftUnitOfWork(
+    PostgresListingTransaction, ListingDraftUnitOfWork
+):
+    @property
+    def cities(self) -> PostgresCityCatalogRepository:
+        return self._cities
+
+    @property
+    def drafts(self) -> PostgresListingDraftRepository:
+        return self._drafts
+
+    async def __aenter__(self) -> Self:
+        await super().__aenter__()
+        self._cities = PostgresCityCatalogRepository(self._session)
+        self._drafts = PostgresListingDraftRepository(self._session)
+        return self
