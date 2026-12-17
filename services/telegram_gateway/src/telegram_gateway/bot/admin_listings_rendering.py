@@ -81,3 +81,12 @@ async def show_read_error(message: Message, code: Code) -> None:
         ("Другое объявление", "alst:lookup"),
         ("В главное меню", "alst:menu"),
     )
+
+
+async def show_expired(message: Message) -> None:
+    await ui.reply(
+        message,
+        "Сеанс истёк. Откройте объявление заново.",
+        ("Другое объявление", "alst:lookup"),
+        ("В главное меню", "alst:menu"),
+    )

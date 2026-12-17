@@ -14,6 +14,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.methods import AnswerCallbackQuery, SendMessage
 from aiogram.types import InlineKeyboardMarkup, Message, Update
 
+from telegram_gateway.bot import admin_listings_rendering as admin_render
 from telegram_gateway.bot.admin_listings_handlers import (
     create_admin_listings_router,
 )
@@ -23,6 +24,15 @@ from telegram_gateway.bot.admin_listings_rendering import (
     show_detail,
     show_read_error,
 )
+from telegram_gateway.bot.draft_steps import DraftStates
+from telegram_gateway.bot.entry_handlers import RegistrationStates, create_entry_router
+from telegram_gateway.bot.listing_moderation_context import ListingModerationStates
+from telegram_gateway.bot.middleware import log_update
+from telegram_gateway.bot.moderator_handlers import ModeratorAdminStates
+from telegram_gateway.bot.owner_edit_context import OwnerEditStates
+from telegram_gateway.bot.owner_listings_actions import OwnerListingStates
+from telegram_gateway.bot.profile_handlers import ProfileStates
+from telegram_gateway.bot.settings import GatewayRuntimeSettings
 from telegram_gateway.identity.application.entry import EntryInteractionService
 from telegram_gateway.identity.contract import (
     GatewayAdminPermission as Permission,
@@ -586,9 +596,6 @@ async def test_unauthorized_admin_entry(
     "callback",
     [
         "alst:unknown",
-        "alst:menu",
-        f"alst:open:{LISTING_ID}",
-        f"alst:can:{TOKEN}",
         f"alst:act:restrict:{LISTING_ID}",
         f"alst:cfm:ok:{TOKEN}",
         f"alst:open:{LISTING_ID.upper()}",
@@ -681,3 +688,1120 @@ async def test_token_stored_before_waiting_state(
 
     operations = [call[0] for call in writes.mock_calls]
     assert operations[-2:] == ["set_data", "set_state"]
+
+
+@pytest.mark.anyio
+async def test_show_expired() -> None:
+    message = MagicMock(spec=Message)
+    message.answer = AsyncMock()
+
+    await admin_render.show_expired(message)
+
+    message.answer.assert_awaited_once()
+
+    call = message.answer.await_args
+    assert call is not None
+
+    assert call.args == ("Сеанс истёк. Откройте объявление заново.",)
+    assert call.kwargs["parse_mode"] == "HTML"
+
+    markup = call.kwargs["reply_markup"]
+    assert isinstance(markup, InlineKeyboardMarkup)
+
+    assert [
+        [(button.text, button.callback_data) for button in row]
+        for row in markup.inline_keyboard
+    ] == [
+        [("Другое объявление", "alst:lookup")],
+        [("В главное меню", "alst:menu")],
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "old_state",
+    [None, ADMIN_WAITING, UNRELATED_STATE],
+)
+@pytest.mark.parametrize(
+    ("outcome", "expected_text", "expected_button"),
+    [
+        (
+            "registered",
+            "С возвращением! Выберите действие.",
+            "nav:search",
+        ),
+        (
+            "unregistered",
+            "Добро пожаловать!",
+            "nav:start_registration",
+        ),
+        (
+            "legal",
+            "Вы уже зарегистрированы.",
+            "nav:update_legal",
+        ),
+        (
+            "error",
+            "Сервис временно недоступен. Попробуйте позже.",
+            "nav:retry_entry",
+        ),
+    ],
+)
+async def test_admin_menu_navigation(
+    admin_chat: AdminChat,
+    old_state: str | None,
+    outcome: str,
+    expected_text: str,
+    expected_button: str,
+) -> None:
+    chat = admin_chat
+
+    if outcome == "error":
+        chat.identity.enter.side_effect = GatewayContractError(Code.UNAVAILABLE)
+    elif outcome == "unregistered":
+        chat.identity.enter.return_value = admin_identity(
+            registration=Registration.UNREGISTERED
+        )
+    elif outcome == "legal":
+        chat.identity.enter.return_value = admin_identity(
+            registration=Registration.REGISTERED_REQUIRES_LEGAL_RECORDS
+        )
+    else:
+        chat.identity.enter.return_value = admin_identity()
+
+    await chat.state.set_state(old_state)
+    await chat.state.set_data({"token": TOKEN, "previous": "workflow"})
+
+    assert await chat.click("alst:menu") is None
+
+    assert await chat.snapshot() == (None, {})
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+
+    assert expected_text in chat.reply.text
+    assert expected_button in chat.buttons.values()
+
+    assert "У вас нет доступа" not in chat.reply.text
+    assert TOKEN not in chat.reply.text
+    assert all(not callback.startswith("alst:") for callback in chat.buttons.values())
+
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "permissions",
+    [
+        (Permission.MODERATE_LISTINGS,),
+        (Permission.HANDLE_SAFETY_REPORTS,),
+        (
+            Permission.MODERATE_LISTINGS,
+            Permission.HANDLE_SAFETY_REPORTS,
+        ),
+    ],
+)
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("old_state", [None, ADMIN_WAITING])
+async def test_admin_open_and_refresh(
+    admin_chat: AdminChat,
+    permissions: tuple[Permission, ...],
+    own: bool,
+    old_state: str | None,
+) -> None:
+    chat = admin_chat
+    listing = replace(
+        make_listing_state(),
+        owner_user_id=ADMIN_ID if own else UUID(int=99),
+    )
+
+    chat.identity.enter.return_value = admin_identity(*permissions)
+    chat.read.get_admin_listing_state.return_value = listing
+
+    if old_state is not None:
+        await chat.state.set_state(old_state)
+        await chat.state.set_data({"token": TOKEN})
+
+    callback = f"alst:open:{LISTING_ID}"
+
+    with (
+        patch.object(
+            ListingLifecycleInteractionService,
+            "select_admin_actions",
+            wraps=ListingLifecycleInteractionService.select_admin_actions,
+        ) as select,
+        assert_no_fsm_writes(chat) if old_state is None else nullcontext(),
+    ):
+        assert await chat.click(callback) is None
+
+    assert await chat.snapshot() == (None, {})
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+    chat.read.get_admin_listing_state.assert_awaited_once_with(
+        ACTOR,
+        UUID(LISTING_ID),
+        correlation_id=TRACE,
+    )
+
+    select.assert_called_once_with(
+        listing,
+        can_moderate_listings=Permission.MODERATE_LISTINGS in permissions,
+        can_handle_safety_reports=(Permission.HANDLE_SAFETY_REPORTS in permissions),
+        is_own_listing=own,
+    )
+
+    assert str(listing.listing_id) in chat.reply.text
+    assert str(listing.owner_user_id) in chat.reply.text
+    assert labels.listing_summary(listing) in chat.reply.text
+    assert (labels.ADMIN_OWN_LISTING in chat.reply.text) is own
+    assert TOKEN not in chat.reply.text
+
+    expected_buttons = {}
+
+    if own:
+        expected_buttons["Открыть как владелец"] = f"olst:open:{LISTING_ID}"
+
+    expected_buttons.update(
+        {
+            "Обновить": callback,
+            "Другое объявление": "alst:lookup",
+            "В главное меню": "alst:menu",
+        }
+    )
+
+    assert list(chat.buttons.items()) == list(expected_buttons.items())
+    assert not chat.lifecycle.mock_calls
+
+    refreshed = replace(
+        listing,
+        is_active=False,
+        is_public_eligible=False,
+    )
+    chat.read.get_admin_listing_state.return_value = refreshed
+
+    chat.identity.enter.reset_mock()
+    chat.read.get_admin_listing_state.reset_mock()
+
+    with assert_no_fsm_writes(chat):
+        assert await chat.click(chat.buttons["Обновить"]) is None
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+    chat.read.get_admin_listing_state.assert_awaited_once_with(
+        ACTOR,
+        UUID(LISTING_ID),
+        correlation_id=TRACE,
+    )
+
+    assert labels.listing_summary(refreshed) in chat.reply.text
+    assert "Объявление неактивно." in chat.reply.text
+    assert labels.ADMIN_OWN_LISTING not in chat.reply.text
+
+    assert list(chat.buttons.items()) == [
+        ("Обновить", callback),
+        ("Другое объявление", "alst:lookup"),
+        ("В главное меню", "alst:menu"),
+    ]
+
+    assert await chat.snapshot() == (None, {})
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "old_state",
+    [
+        RegistrationStates.waiting_display_name.state,
+        ProfileStates.waiting_phone.state,
+        ModeratorAdminStates.waiting_reason.state,
+        OwnerListingStates.confirming_action.state,
+        OwnerEditStates.waiting_text.state,
+        DraftStates.waiting_text.state,
+        ListingModerationStates.waiting_rejection_note.state,
+    ],
+)
+async def test_admin_open_preserves_unrelated_workflow(
+    admin_chat: AdminChat,
+    old_state: str,
+) -> None:
+    chat = admin_chat
+
+    await chat.state.set_state(old_state)
+    await chat.state.set_data({"token": TOKEN, "previous": "workflow"})
+    previous = await chat.snapshot()
+
+    with assert_no_fsm_writes(chat):
+        assert await chat.click(f"alst:open:{LISTING_ID}") == "Эта кнопка недоступна."
+
+    assert await chat.snapshot() == previous
+
+    assert not any(
+        isinstance(call.args[1], SendMessage) for call in chat.session.await_args_list
+    )
+
+    assert not chat.identity.mock_calls
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("old_state", [None, ADMIN_WAITING])
+@pytest.mark.parametrize(
+    "outcome",
+    ["denied", "unregistered", "legal", "error"],
+)
+async def test_admin_open_authorization_denial(
+    admin_chat: AdminChat,
+    old_state: str | None,
+    outcome: str,
+) -> None:
+    chat = admin_chat
+
+    if outcome == "error":
+        chat.identity.enter.side_effect = GatewayContractError(Code.UNAVAILABLE)
+    elif outcome == "unregistered":
+        chat.identity.enter.return_value = admin_identity(
+            registration=Registration.UNREGISTERED
+        )
+    elif outcome == "legal":
+        chat.identity.enter.return_value = admin_identity(
+            Permission.MODERATE_LISTINGS,
+            registration=Registration.REGISTERED_REQUIRES_LEGAL_RECORDS,
+        )
+    else:
+        chat.identity.enter.return_value = admin_identity(Permission.MODERATE_REVIEWS)
+
+    if old_state is not None:
+        await chat.state.set_state(old_state)
+        await chat.state.set_data({"token": TOKEN})
+
+    with assert_no_fsm_writes(chat) if old_state is None else nullcontext():
+        assert await chat.click(f"alst:open:{LISTING_ID}") is None
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+
+    assert await chat.snapshot() == (None, {})
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+    if outcome == "denied":
+        assert "У вас нет доступа к этому действию." in chat.reply.text
+    elif outcome == "unregistered":
+        assert "nav:start_registration" in chat.buttons.values()
+    elif outcome == "legal":
+        assert "nav:update_legal" in chat.buttons.values()
+    else:
+        assert "nav:retry_entry" in chat.buttons.values()
+
+    assert TOKEN not in chat.reply.text
+
+    assert all(
+        not callback.startswith(("alst:", "olst:"))
+        for callback in chat.buttons.values()
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("old_state", [None, ADMIN_WAITING])
+@pytest.mark.parametrize("code", list(Code))
+async def test_admin_open_read_error(
+    admin_chat: AdminChat,
+    old_state: str | None,
+    code: Code,
+) -> None:
+    chat = admin_chat
+
+    chat.identity.enter.return_value = admin_identity(Permission.MODERATE_LISTINGS)
+
+    chat.read.get_admin_listing_state.side_effect = GatewayContractError(code)
+
+    if old_state is not None:
+        await chat.state.set_state(old_state)
+        await chat.state.set_data({"token": TOKEN})
+
+    with (
+        patch.object(
+            ListingLifecycleInteractionService,
+            "select_admin_actions",
+            wraps=ListingLifecycleInteractionService.select_admin_actions,
+        ) as select,
+        assert_no_fsm_writes(chat) if old_state is None else nullcontext(),
+    ):
+        assert await chat.click(f"alst:open:{LISTING_ID}") is None
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+
+    chat.read.get_admin_listing_state.assert_awaited_once_with(
+        ACTOR,
+        UUID(LISTING_ID),
+        correlation_id=TRACE,
+    )
+
+    select.assert_not_called()
+
+    assert await chat.snapshot() == (None, {})
+    assert chat.reply.text == expected_read_error(code)
+
+    assert "Состояние объявления могло измениться" not in chat.reply.text
+    assert "Не повторяйте действие" not in chat.reply.text
+    assert TOKEN not in chat.reply.text
+
+    assert list(chat.buttons.items()) == [
+        ("Другое объявление", "alst:lookup"),
+        ("В главное меню", "alst:menu"),
+    ]
+
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("outcome", "expected_button"),
+    [
+        ("registered", "nav:search"),
+        ("unregistered", "nav:start_registration"),
+        ("legal", "nav:update_legal"),
+        ("error", "nav:retry_entry"),
+    ],
+)
+async def test_admin_cancel_matching_token(
+    admin_chat: AdminChat,
+    outcome: str,
+    expected_button: str,
+) -> None:
+    chat = admin_chat
+
+    if outcome == "error":
+        chat.identity.enter.side_effect = GatewayContractError(Code.UNAVAILABLE)
+    elif outcome == "unregistered":
+        chat.identity.enter.return_value = admin_identity(
+            registration=Registration.UNREGISTERED
+        )
+    elif outcome == "legal":
+        chat.identity.enter.return_value = admin_identity(
+            registration=Registration.REGISTERED_REQUIRES_LEGAL_RECORDS
+        )
+    else:
+        chat.identity.enter.return_value = admin_identity()
+
+    await chat.state.set_state(ADMIN_WAITING)
+    await chat.state.set_data({"token": TOKEN})
+
+    assert await chat.click(f"alst:can:{TOKEN}") is None
+
+    assert await chat.snapshot() == (None, {})
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+
+    assert expected_button in chat.buttons.values()
+    assert TOKEN not in chat.reply.text
+    assert "У вас нет доступа" not in chat.reply.text
+
+    assert all(
+        not callback.startswith(("alst:", "olst:"))
+        for callback in chat.buttons.values()
+    )
+
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "old_state",
+    [
+        None,
+        RegistrationStates.waiting_display_name.state,
+        ProfileStates.waiting_phone.state,
+        ModeratorAdminStates.waiting_reason.state,
+        OwnerListingStates.confirming_action.state,
+        OwnerEditStates.waiting_text.state,
+        DraftStates.waiting_text.state,
+        ListingModerationStates.waiting_rejection_note.state,
+        ADMIN_WAITING,
+    ],
+)
+async def test_admin_cancel_stale_button(
+    admin_chat: AdminChat,
+    old_state: str | None,
+) -> None:
+    chat = admin_chat
+
+    stored = "fedcba9876543210" if old_state == ADMIN_WAITING else TOKEN
+
+    await chat.state.set_state(old_state)
+    await chat.state.set_data({"token": stored, "previous": "workflow"})
+
+    previous = await chat.snapshot()
+
+    with assert_no_fsm_writes(chat):
+        assert (
+            await chat.click(f"alst:can:{TOKEN}")
+            == "Эта кнопка устарела или недоступна."
+        )
+
+    assert await chat.snapshot() == previous
+
+    assert not any(
+        isinstance(call.args[1], SendMessage) for call in chat.session.await_args_list
+    )
+
+    assert not chat.identity.mock_calls
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "stored_data",
+    [
+        {},
+        {"token": None},
+        {"token": True},
+        {"token": 123},
+        {"token": []},
+        {"token": {}},
+        {"token": TOKEN.upper()},
+        {"token": TOKEN[:-1]},
+        {"token": TOKEN + "0"},
+        {"token": TOKEN + "\\n"},
+        pytest.param({"token": TOKEN + "\n"}, id="trailing-newline"),
+        {"token": ""},
+    ],
+)
+async def test_admin_cancel_corrupted_session(
+    admin_chat: AdminChat,
+    stored_data: dict[str, object],
+) -> None:
+    chat = admin_chat
+
+    await chat.state.set_state(ADMIN_WAITING)
+    await chat.state.set_data(stored_data)
+
+    assert await chat.click(f"alst:can:{TOKEN}") is None
+
+    assert await chat.snapshot() == (None, {})
+
+    assert chat.reply.text == ("Сеанс истёк. Откройте объявление заново.")
+
+    assert list(chat.buttons.items()) == [
+        ("Другое объявление", "alst:lookup"),
+        ("В главное меню", "alst:menu"),
+    ]
+
+    assert TOKEN not in chat.reply.text
+
+    assert not chat.identity.mock_calls
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "value",
+    [
+        str(UUID(LISTING_ID)),
+        LISTING_ID,
+        str(UUID(LISTING_ID)).upper(),
+        f"  {LISTING_ID}  ",
+    ],
+)
+async def test_admin_uuid_input_valid(
+    admin_chat: AdminChat,
+    value: str,
+) -> None:
+    chat = admin_chat
+
+    await chat.state.set_state(ADMIN_WAITING)
+    await chat.state.set_data({"token": TOKEN})
+
+    async def enter_after_clear(
+        actor: GatewayTelegramActor,
+        *,
+        correlation_id: str | None = None,
+    ) -> GatewayEntryResponse:
+        assert actor == ACTOR
+        assert correlation_id == TRACE
+        assert await chat.snapshot() == (None, {})
+        return admin_identity(Permission.MODERATE_LISTINGS)
+
+    chat.identity.enter.side_effect = enter_after_clear
+
+    await chat.feed(text=value)
+
+    assert await chat.snapshot() == (None, {})
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+
+    chat.read.get_admin_listing_state.assert_awaited_once_with(
+        ACTOR,
+        UUID(LISTING_ID),
+        correlation_id=TRACE,
+    )
+
+    assert str(UUID(LISTING_ID)) in chat.reply.text
+    assert TOKEN not in chat.reply.text
+
+    assert list(chat.buttons.items()) == [
+        ("Открыть как владелец", f"olst:open:{LISTING_ID}"),
+        ("Обновить", f"alst:open:{LISTING_ID}"),
+        ("Другое объявление", "alst:lookup"),
+        ("В главное меню", "alst:menu"),
+    ]
+
+    assert not chat.lifecycle.mock_calls
+
+    assert not any(
+        isinstance(call.args[1], AnswerCallbackQuery)
+        for call in chat.session.await_args_list
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"text": "not-a-uuid"},
+        {"text": "<script>invalid & unsafe</script>"},
+        {"text": LISTING_ID[:-1]},
+        {"text": "   "},
+        {
+            "photo": [
+                {
+                    "file_id": "photo-id",
+                    "file_unique_id": "photo-unique-id",
+                    "width": 100,
+                    "height": 100,
+                }
+            ]
+        },
+        {
+            "sticker": {
+                "file_id": "sticker-id",
+                "file_unique_id": "sticker-unique-id",
+                "type": "regular",
+                "width": 100,
+                "height": 100,
+                "is_animated": False,
+                "is_video": False,
+            }
+        },
+    ],
+    ids=[
+        "invalid-text",
+        "html-sensitive-text",
+        "short-uuid",
+        "whitespace",
+        "photo",
+        "sticker",
+    ],
+)
+async def test_admin_uuid_input_invalid(
+    admin_chat: AdminChat,
+    content: dict[str, object],
+) -> None:
+    chat = admin_chat
+
+    await chat.state.set_state(ADMIN_WAITING)
+    await chat.state.set_data({"token": TOKEN})
+
+    previous = await chat.snapshot()
+
+    with assert_no_fsm_writes(chat):
+        if "text" in content:
+            await chat.feed(text=content["text"])
+        elif "photo" in content:
+            await chat.feed(photo=content["photo"])
+        else:
+            await chat.feed(sticker=content["sticker"])
+
+    assert await chat.snapshot() == previous
+
+    assert not chat.identity.mock_calls
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+    assert (
+        sum(
+            isinstance(call.args[1], SendMessage)
+            for call in chat.session.await_args_list
+        )
+        == 1
+    )
+
+    assert chat.reply.text == ("Введите идентификатор объявления в формате UUID.")
+
+    assert chat.buttons == {"Отмена": f"alst:can:{TOKEN}"}
+
+    assert TOKEN not in chat.reply.text
+    assert chat.reply.parse_mode == "HTML"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "stored_data",
+    [
+        {},
+        {"token": None},
+        {"token": True},
+        {"token": 123},
+        {"token": []},
+        {"token": {}},
+        {"token": TOKEN.upper()},
+        {"token": TOKEN[:-1]},
+        {"token": TOKEN + "0"},
+        {"token": TOKEN + "\\n"},
+        {"token": TOKEN + "\n"},
+        {"token": ""},
+    ],
+)
+async def test_admin_uuid_input_corrupted_session(
+    admin_chat: AdminChat,
+    stored_data: dict[str, object],
+) -> None:
+    chat = admin_chat
+
+    await chat.state.set_state(ADMIN_WAITING)
+    await chat.state.set_data(stored_data)
+
+    await chat.feed(text=LISTING_ID)
+
+    assert await chat.snapshot() == (None, {})
+
+    assert not chat.identity.mock_calls
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+    assert chat.reply.text == ("Сеанс истёк. Откройте объявление заново.")
+
+    assert list(chat.buttons.items()) == [
+        ("Другое объявление", "alst:lookup"),
+        ("В главное меню", "alst:menu"),
+    ]
+
+    assert TOKEN not in chat.reply.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry", ["lookup", "refresh"])
+@pytest.mark.parametrize(
+    ("outcome", "expected_button"),
+    [
+        ("revoked", "nav:search"),
+        ("unregistered", "nav:start_registration"),
+        ("legal", "nav:update_legal"),
+        ("error", "nav:retry_entry"),
+    ],
+)
+async def test_admin_live_access_loss(
+    admin_chat: AdminChat,
+    entry: str,
+    outcome: str,
+    expected_button: str,
+) -> None:
+    chat = admin_chat
+
+    chat.identity.enter.return_value = admin_identity(Permission.MODERATE_LISTINGS)
+
+    callback = f"alst:open:{LISTING_ID}"
+    session_token = None
+
+    if entry == "lookup":
+        assert await chat.click("alst:lookup") is None
+
+        current_state, data = await chat.snapshot()
+        assert current_state == ADMIN_WAITING
+
+        token = data["token"]
+        assert isinstance(token, str)
+        session_token = token
+
+        assert chat.buttons["Отмена"] == f"alst:can:{token}"
+        assert not chat.read.mock_calls
+    else:
+        assert await chat.click(callback) is None
+        assert chat.buttons["Обновить"] == callback
+
+        chat.read.get_admin_listing_state.assert_awaited_once_with(
+            ACTOR,
+            UUID(LISTING_ID),
+            correlation_id=TRACE,
+        )
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+
+    chat.identity.reset_mock()
+    chat.read.reset_mock()
+
+    responses = {
+        "revoked": admin_identity(Permission.MODERATE_REVIEWS),
+        "unregistered": admin_identity(registration=Registration.UNREGISTERED),
+        "legal": admin_identity(
+            Permission.MODERATE_LISTINGS,
+            registration=Registration.REGISTERED_REQUIRES_LEGAL_RECORDS,
+        ),
+    }
+
+    async def enter_after_access_loss(
+        actor: GatewayTelegramActor,
+        *,
+        correlation_id: str | None = None,
+    ) -> GatewayEntryResponse:
+        assert actor == ACTOR
+        assert correlation_id == TRACE
+        assert await chat.snapshot() == (None, {})
+
+        if outcome == "error":
+            raise GatewayContractError(Code.UNAVAILABLE)
+
+        return responses[outcome]
+
+    chat.identity.enter.side_effect = enter_after_access_loss
+
+    if entry == "lookup":
+        await chat.feed(text=LISTING_ID)
+    else:
+        with assert_no_fsm_writes(chat):
+            assert await chat.click(callback) is None
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+
+    assert await chat.snapshot() == (None, {})
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+    assert expected_button in chat.buttons.values()
+
+    if outcome == "revoked":
+        assert "У вас нет доступа" in chat.reply.text
+
+    assert LISTING_ID not in chat.reply.text
+    assert str(UUID(LISTING_ID)) not in chat.reply.text
+
+    if session_token is not None:
+        assert session_token not in chat.reply.text
+
+    assert all(
+        not value.startswith(("alst:", "olst:")) for value in chat.buttons.values()
+    )
+
+
+@pytest.mark.anyio
+async def test_admin_refresh_changed_permissions(
+    admin_chat: AdminChat,
+) -> None:
+    chat = admin_chat
+
+    listing = make_listing_state()
+    callback = f"alst:open:{LISTING_ID}"
+
+    chat.read.get_admin_listing_state.return_value = listing
+    chat.identity.enter.return_value = admin_identity(Permission.MODERATE_LISTINGS)
+
+    with patch.object(
+        ListingLifecycleInteractionService,
+        "select_admin_actions",
+        wraps=ListingLifecycleInteractionService.select_admin_actions,
+    ) as select:
+        with assert_no_fsm_writes(chat):
+            assert await chat.click(callback) is None
+
+        select.assert_called_once_with(
+            listing,
+            can_moderate_listings=True,
+            can_handle_safety_reports=False,
+            is_own_listing=True,
+        )
+
+        select.reset_mock()
+        chat.identity.enter.reset_mock()
+        chat.read.get_admin_listing_state.reset_mock()
+
+        chat.identity.enter.return_value = admin_identity(
+            Permission.HANDLE_SAFETY_REPORTS
+        )
+
+        with assert_no_fsm_writes(chat):
+            assert await chat.click(chat.buttons["Обновить"]) is None
+
+        select.assert_called_once_with(
+            listing,
+            can_moderate_listings=False,
+            can_handle_safety_reports=True,
+            is_own_listing=True,
+        )
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+
+    chat.read.get_admin_listing_state.assert_awaited_once_with(
+        ACTOR,
+        UUID(LISTING_ID),
+        correlation_id=TRACE,
+    )
+
+    assert await chat.snapshot() == (None, {})
+    assert chat.buttons["Обновить"] == callback
+    assert not chat.lifecycle.mock_calls
+
+    assert all(
+        not value.startswith(("alst:act:", "alst:cfm:"))
+        for value in chat.buttons.values()
+    )
+
+
+@pytest.mark.anyio
+async def test_admin_start_cancels_lookup(
+    admin_chat: AdminChat,
+) -> None:
+    chat = admin_chat
+
+    settings = GatewayRuntimeSettings.from_env(
+        {
+            "TELEGRAM_BOT_TOKEN": chat.bot.token,
+            "GATEWAY_MARKETPLACE_BASE_URL": "http://identity.test",
+            "GATEWAY_MARKETPLACE_SERVICE_TOKEN": "fake-service-token",
+            "GATEWAY_REDIS_URL": ("redis://gateway_fsm:disposable@127.0.0.1:6380/0"),
+            "GATEWAY_TERMS_VERSION": "terms-v1",
+            "GATEWAY_PRIVACY_NOTICE_VERSION": "privacy-v1",
+        }
+    )
+
+    chat.dispatcher.include_router(
+        create_entry_router(
+            EntryInteractionService(chat.identity),
+            settings,
+        )
+    )
+
+    assert await chat.click("alst:lookup") is None
+
+    current_state, data = await chat.snapshot()
+    assert current_state == ADMIN_WAITING
+
+    token = data["token"]
+    assert isinstance(token, str)
+
+    chat.identity.enter.reset_mock()
+
+    async def enter_after_start(
+        actor: GatewayTelegramActor,
+        *,
+        correlation_id: str | None = None,
+    ) -> GatewayEntryResponse:
+        assert actor == ACTOR
+        assert correlation_id == TRACE
+        assert await chat.snapshot() == (None, {})
+        return admin_identity(Permission.MODERATE_LISTINGS)
+
+    chat.identity.enter.side_effect = enter_after_start
+
+    await chat.feed(text="/start")
+
+    assert await chat.snapshot() == (None, {})
+
+    chat.identity.enter.assert_awaited_once_with(ACTOR, correlation_id=TRACE)
+
+    assert "nav:search" in chat.buttons.values()
+    assert "С возвращением!" in chat.reply.text
+    assert token not in chat.reply.text
+
+    assert not any(callback.startswith("alst:") for callback in chat.buttons.values())
+
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+    assert not any(
+        isinstance(call.args[1], AnswerCallbackQuery)
+        for call in chat.session.await_args_list
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("chat_type", "chat_id", "user_id", "is_bot"),
+    [
+        ("group", -100123, 123, False),
+        ("private", 123, 123, True),
+        ("private", 123, 0, False),
+        ("private", 123, -1, False),
+        ("private", 123, 2**63, False),
+    ],
+    ids=[
+        "group-chat",
+        "bot-sender",
+        "zero-actor-id",
+        "negative-actor-id",
+        "oversized-actor-id",
+    ],
+)
+@pytest.mark.parametrize(
+    "callback",
+    [
+        None,
+        LOOKUP_ENTRY,
+        SAFETY_ENTRY,
+        "alst:menu",
+        f"alst:open:{LISTING_ID}",
+        f"alst:can:{TOKEN}",
+    ],
+    ids=[
+        "uuid-message",
+        "lookup",
+        "safety-entry",
+        "menu",
+        "open",
+        "cancel",
+    ],
+)
+async def test_admin_untrusted_update(
+    admin_chat: AdminChat,
+    chat_type: str,
+    chat_id: int,
+    user_id: int,
+    is_bot: bool,
+    callback: str | None,
+) -> None:
+    chat = admin_chat
+
+    chat.chat["type"] = chat_type
+    chat.chat["id"] = chat_id
+    chat.sender["id"] = user_id
+    chat.sender["is_bot"] = is_bot
+
+    chat.state = chat.dispatcher.fsm.get_context(
+        bot=chat.bot,
+        chat_id=chat_id,
+        user_id=user_id,
+    )
+
+    await chat.state.set_state(ADMIN_WAITING)
+    await chat.state.set_data({"token": TOKEN})
+
+    previous = await chat.snapshot()
+
+    with assert_no_fsm_writes(chat):
+        await chat.feed(callback=callback, text=LISTING_ID)
+
+    assert await chat.snapshot() == previous
+
+    assert not chat.session.await_args_list
+    assert not chat.identity.mock_calls
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "old_state",
+    [
+        None,
+        RegistrationStates.waiting_display_name.state,
+        ProfileStates.waiting_phone.state,
+        ModeratorAdminStates.waiting_reason.state,
+        OwnerListingStates.confirming_action.state,
+        OwnerEditStates.waiting_text.state,
+        DraftStates.waiting_text.state,
+        ListingModerationStates.waiting_rejection_note.state,
+    ],
+)
+async def test_admin_uuid_outside_session(
+    admin_chat: AdminChat,
+    old_state: str | None,
+) -> None:
+    chat = admin_chat
+
+    await chat.state.set_state(old_state)
+    await chat.state.set_data({"token": TOKEN, "previous": "workflow"})
+
+    previous = await chat.snapshot()
+
+    with assert_no_fsm_writes(chat):
+        await chat.feed(text=LISTING_ID)
+
+    assert await chat.snapshot() == previous
+
+    assert not chat.session.await_args_list
+    assert not chat.identity.mock_calls
+    assert not chat.read.mock_calls
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+async def test_admin_operational_log_confidentiality(
+    admin_chat: AdminChat,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    chat = admin_chat
+
+    chat.dispatcher.update.outer_middleware(log_update)
+    caplog.set_level("INFO")
+    caplog.clear()
+
+    assert await chat.click("alst:lookup") is None
+
+    current_state, data = await chat.snapshot()
+    assert current_state == ADMIN_WAITING
+
+    token = data["token"]
+    assert isinstance(token, str)
+    assert chat.buttons["Отмена"] == f"alst:can:{token}"
+
+    visible_replies = [chat.reply.text]
+
+    raw_input = "<private-input-canary>"
+    await chat.feed(text=raw_input)
+
+    visible_replies.append(chat.reply.text)
+
+    assert await chat.snapshot() == (
+        ADMIN_WAITING,
+        {"token": token},
+    )
+
+    assert await chat.click(f"alst:can:{token}") is None
+
+    visible_replies.append(chat.reply.text)
+
+    assert await chat.snapshot() == (None, {})
+
+    diagnostic_secret = "fake-private-credential-canary"
+
+    chat.read.get_admin_listing_state.side_effect = GatewayContractError(
+        Code.UNAVAILABLE,
+        correlation_id=diagnostic_secret,
+    )
+
+    assert await chat.click(f"alst:open:{LISTING_ID}") is None
+
+    visible_replies.append(chat.reply.text)
+
+    assert chat.reply.text == expected_read_error(Code.UNAVAILABLE)
+    assert await chat.snapshot() == (None, {})
+
+    operational_records = [
+        record
+        for record in caplog.records
+        if record.name == "telegram_gateway.bot.updates"
+    ]
+
+    assert len(operational_records) == 4
+
+    assert all(
+        "status=handled" in record.getMessage() for record in operational_records
+    )
+
+    sensitive_values = (
+        token,
+        chat.bot.token,
+        raw_input,
+        diagnostic_secret,
+    )
+
+    for value in sensitive_values:
+        assert value not in caplog.text
+        assert all(value not in reply for reply in visible_replies)
+        assert value not in str(chat.identity.mock_calls)
+        assert value not in str(chat.read.mock_calls)
+
+    assert chat.identity.enter.await_count == 3
+    assert chat.read.get_admin_listing_state.await_count == 1
+    assert not chat.lifecycle.mock_calls
