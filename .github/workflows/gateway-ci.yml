@@ -104,6 +104,8 @@ jobs:
               "telegram_gateway.bot.owner_listings_rendering": "telegram_gateway/bot/owner_listings_rendering.py",
               "telegram_gateway.bot.owner_listings_actions": "telegram_gateway/bot/owner_listings_actions.py",
               "telegram_gateway.bot.owner_listings_handlers": "telegram_gateway/bot/owner_listings_handlers.py",
+              "telegram_gateway.bot.admin_listings_rendering": "telegram_gateway/bot/admin_listings_rendering.py",
+              "telegram_gateway.bot.admin_listings_handlers": "telegram_gateway/bot/admin_listings_handlers.py",
               "telegram_gateway.bot.runtime_routers": "telegram_gateway/bot/runtime_routers.py",
               "telegram_gateway.bot.app": "telegram_gateway/bot/app.py",
               "telegram_gateway.identity.contract": "telegram_gateway/identity/contract.py",
