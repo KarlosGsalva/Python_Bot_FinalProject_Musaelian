@@ -12,6 +12,7 @@ from aiogram import Bot
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.fsm.storage.base import DefaultKeyBuilder
+from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.methods import AnswerCallbackQuery, SendMessage, SendPhoto
 from redis.asyncio import Redis
@@ -35,11 +36,17 @@ from telegram_gateway.identity.infrastructure.profile_client import (
     HttpProfileGatewayClient,
 )
 from telegram_gateway.listings.application.drafts import ListingDraftInteractionService
+from telegram_gateway.listings.application.lifecycle import (
+    ListingLifecycleInteractionService,
+)
 from telegram_gateway.listings.application.moderation import (
     ListingModerationInteractionService,
 )
 from telegram_gateway.listings.infrastructure.draft_client import (
     HttpListingDraftGatewayClient,
+)
+from telegram_gateway.listings.infrastructure.lifecycle_client import (
+    HttpListingLifecycleGatewayClient,
 )
 from telegram_gateway.listings.infrastructure.moderation_client import (
     HttpListingModerationGatewayClient,
@@ -199,7 +206,23 @@ def test_lazy_runtime() -> None:
             runtime.listing_moderation_service, ListingModerationInteractionService
         )
         routers = [router.name for router in runtime.dispatcher.sub_routers]
-        assert routers.index("listing_moderation") < routers.index("entry")
+        assert isinstance(runtime.dispatcher.fsm.events_isolation, SimpleEventIsolation)
+        assert isinstance(
+            runtime.listing_lifecycle_client, HttpListingLifecycleGatewayClient
+        )
+        assert isinstance(
+            runtime.listing_lifecycle_service, ListingLifecycleInteractionService
+        )
+        assert routers.count("admin_listings") == 1
+        assert routers == [
+            "profile",
+            "moderator_admin",
+            "owner_listings",
+            "drafts",
+            "listing_moderation",
+            "admin_listings",
+            "entry",
+        ]
         assert isinstance(runtime.entry_service, EntryInteractionService)
         actor = GatewayTelegramActor(42)
         response = GatewayEntryResponse(GatewayRegistrationState.UNREGISTERED, None)
@@ -222,6 +245,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
     profile = MagicMock(spec=HttpProfileGatewayClient)
     moderator = MagicMock(spec=HttpModeratorAdminGatewayClient)
     draft = MagicMock(spec=HttpListingDraftGatewayClient)
+    lifecycle = MagicMock(spec=HttpListingLifecycleGatewayClient)
     listing_moderation = MagicMock(spec=HttpListingModerationGatewayClient)
     submission = MagicMock(spec=HttpListingSubmissionGatewayClient)
     runtime = create_gateway_runtime(
@@ -232,6 +256,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
         profile_client=profile,
         moderator_client=moderator,
         draft_client=draft,
+        listing_lifecycle_client=lifecycle,
         listing_moderation_client=listing_moderation,
         submission_client=submission,
     )
@@ -273,6 +298,7 @@ def test_polling_lifecycle(failure: str | None) -> None:
         draft.aclose.assert_awaited_once_with()
         submission.aclose.assert_awaited_once_with()
         listing_moderation.aclose.assert_awaited_once_with()
+        lifecycle.aclose.assert_awaited_once_with()
         bot.session.close.assert_awaited_once_with()
 
 

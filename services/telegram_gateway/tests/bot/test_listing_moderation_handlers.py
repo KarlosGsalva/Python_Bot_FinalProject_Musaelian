@@ -173,7 +173,7 @@ class Chat:
 
 
 class ModerationChat(Chat):
-    def __init__(self) -> None:
+    def __init__(self, *, lookup: bool = False) -> None:
         from telegram_gateway.bot.listing_moderation_handlers import (
             create_listing_moderation_router,
         )
@@ -187,7 +187,9 @@ class ModerationChat(Chat):
         entry_service = EntryInteractionService(self.identity)
         dispatcher = Dispatcher(storage=MemoryStorage())
         dispatcher.include_router(
-            create_listing_moderation_router(self.service, entry_service)
+            create_listing_moderation_router(
+                self.service, entry_service, enable_admin_lookup=lookup
+            )
         )
         dispatcher.include_router(create_entry_router(entry_service, SETTINGS))
         session = AsyncMock()
@@ -312,7 +314,7 @@ def assert_full_inspection(
 @pytest.mark.parametrize("count", [0, 1, 10])
 async def test_full_submitted_content_and_photos(count: int) -> None:
     photos = PHOTOS[:count]
-    chat = ModerationChat()
+    chat = ModerationChat(lookup=True)
     chat.marketplace.list_queue.return_value = (entry(1, photos),)
     await chat.feed(open_token(1))
     assert_full_inspection(chat, photos)
@@ -329,7 +331,7 @@ async def test_bad_photo_returns_incomplete_status_and_continues() -> None:
         show_inspection_summary,
     )
 
-    chat = ModerationChat()
+    chat = ModerationChat(lookup=True)
     chat.marketplace.list_queue.return_value = (entry(1),)
 
     async def send(_bot: Bot, method: object, **_kwargs: object) -> None:
@@ -547,6 +549,7 @@ async def test_runtime_to_marketplace_fifo_and_private_inspection(
         chat = Chat(runtime.dispatcher, runtime.bot, request, fixtures["MODERATOR"])
         try:
             await chat.feed(ENTER)
+            assert "alst:lookup" in buttons(chat.texts[0])
             assert list(buttons(chat.texts[0]))[:5] == [
                 open_token(n) for n in range(1, 6)
             ]
@@ -630,3 +633,77 @@ async def test_runtime_logs_interruption_without_sending_again(
         assert "status=error" in log_moderation.text
     finally:
         await runtime.aclose()
+
+
+@pytest.mark.parametrize("lookup", [False, True])
+@pytest.mark.parametrize("size", [0, 11])
+async def test_lookup_queue_navigation(lookup: bool, size: int) -> None:
+    chat = ModerationChat(lookup=lookup)
+    chat.marketplace.list_queue.return_value = tuple(
+        entry(i, ()) for i in range(1, size + 1)
+    )
+    for token in (ENTER, "lmod:page:2", REFRESH, QUEUE):
+        await chat.feed(token)
+        actual = buttons(chat.texts[-1])
+        second = token == "lmod:page:2"
+        expected = []
+        if size:
+            expected.extend(
+                open_token(i) for i in (range(6, 11) if second else range(1, 6))
+            )
+            expected.extend(
+                ["lmod:page:1", "lmod:page:3"] if second else ["lmod:page:2"]
+            )
+        expected.append(REFRESH)
+        if lookup:
+            expected.append("alst:lookup")
+        assert list(actual) == [*expected, MAIN]
+        if lookup:
+            assert actual["alst:lookup"] == "Управление объявлением"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        Code.FORBIDDEN,
+        Code.CONFLICT,
+        Code.NOT_FOUND,
+        Code.UNAVAILABLE,
+        Code.INVALID_RESPONSE,
+    ],
+)
+async def test_lookup_excluded_on_error(code: Code) -> None:
+    chat = ModerationChat(lookup=True)
+    chat.marketplace.list_queue.side_effect = GatewayContractError(code, TRACE)
+    await chat.feed(ENTER)
+    assert "alst:lookup" not in repr(chat.methods)
+
+
+async def test_read_only_inspection_without_decision_context() -> None:
+    from telegram_gateway.bot import listing_moderation_rendering as render
+    from telegram_gateway.listings.domain import moderation_navigation as nav
+
+    message = AsyncMock(spec=Message, answer=AsyncMock())
+    view = nav.submission_view(entry(1, ()))
+    with pytest.raises(ValueError, match="requires an entry"):
+        await render.show_inspection(message, replace(view, entry=None))
+    message.answer.assert_not_awaited()
+    await render.show_read_view(message, view, enable_admin_lookup=True)
+    keyboard = message.answer.await_args.kwargs["reply_markup"]
+    assert [b.callback_data for row in keyboard.inline_keyboard for b in row] == [
+        QUEUE,
+        MAIN,
+    ]
+
+
+async def test_long_queue_title_keeps_navigation() -> None:
+    chat = ModerationChat(lookup=True)
+    item = entry(2, ())
+    content = replace(item.submission.content, title="Я" * 49)
+    chat.marketplace.list_queue.return_value = (
+        replace(item, submission=replace(item.submission, content=content)),
+    )
+    await chat.feed(ENTER)
+    actual = buttons(chat.texts[-1])
+    assert actual[open_token(2)] == "Я" * 48 + "…"
+    assert list(actual) == [open_token(2), REFRESH, "alst:lookup", MAIN]

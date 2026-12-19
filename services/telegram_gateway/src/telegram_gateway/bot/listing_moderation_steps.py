@@ -28,8 +28,14 @@ async def _expired(message: Message, state: FSMContext) -> None:
 
 
 class ListingModerationSteps:
-    def __init__(self, service: ListingModerationInteractionService) -> None:
+    def __init__(
+        self,
+        service: ListingModerationInteractionService,
+        *,
+        enable_admin_lookup: bool = False,
+    ) -> None:
         self.service = service
+        self.enable_admin_lookup = enable_admin_lookup
 
     async def callback(
         self,
@@ -82,27 +88,11 @@ class ListingModerationSteps:
                 entry.submission.content_version,
             ) == (submission_id, version):
                 token = await session.start_decision(state, operation, submission_id)
-                await self._prompt_decision(message, operation, token)
+                await moderation_ui.prompt_decision(message, operation, token)
                 return
             view = nav.error_view(ErrorCode.CONFLICT)
         await state.clear()
         await moderation_ui.show_notice(message, view)
-
-    async def _prompt_decision(
-        self, message: Message, operation: session.Operation, token: str
-    ) -> None:
-        if operation == "approve":
-            await moderation_ui.ask_note(message, token)
-            return
-        await ui.reply(
-            message,
-            "Выберите причину отклонения.",
-            *(
-                (nav.REJECTION_REASON_LABELS[reason], f"lmod:reason:{token}:{key}")
-                for key, reason in session.REASON_KEYS.items()
-            ),
-            moderation_ui.cancel_button(token),
-        )
 
     async def _decision_step(
         self,
@@ -123,7 +113,9 @@ class ListingModerationSteps:
             await state.clear()
             trace = active_correlation_id()
             view = await self.service.open_queue(actor, correlation_id=trace)
-            await moderation_ui.show_read_view(message, view)
+            await moderation_ui.show_read_view(
+                message, view, enable_admin_lookup=self.enable_admin_lookup
+            )
         else:
             assert context.request is not None
             await self._commit(message, state, actor, context.request)

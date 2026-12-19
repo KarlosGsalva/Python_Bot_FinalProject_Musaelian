@@ -473,7 +473,7 @@ def result_for(
 async def test_approval_workflow(
     note: str | None, restricted: bool, message: str
 ) -> None:
-    chat = ModerationChat()
+    chat = ModerationChat(lookup=True)
     chat.marketplace.list_queue.return_value = (
         replace(entry(1, ()), listing_is_restricted=restricted),
     )
@@ -483,11 +483,13 @@ async def test_approval_workflow(
     await chat.feed(None, text=invalid)
     assert "Исправьте внутреннюю заметку" in chat.texts[-1].text
     assert SECRET not in repr(chat.methods)
+    assert "alst:lookup" not in repr(chat.methods)
     assert await snapshot(chat) == pending
 
     confirm = await confirm_button(chat, note)
     assert confirm == f"lmod:confirm:approve:{token}"
     assert SECRET not in repr(chat.methods)
+    assert "alst:lookup" not in repr(chat.methods)
     assert (await chat.state.get_data())["internal_note"] == note
     request = dto.GatewayApproveSubmissionRequest(UUID(int=1), note)
     chat.marketplace.approve_submission.return_value = result_for(
@@ -497,6 +499,7 @@ async def test_approval_workflow(
 
     assert message in chat.texts[-1].text
     assert SECRET not in repr(chat.methods)
+    assert "alst:lookup" not in repr(chat.methods)
     assert await snapshot(chat) == (None, {})
     chat.marketplace.approve_submission.assert_awaited_once_with(
         Actor(123), request, correlation_id=TRACE
@@ -511,7 +514,7 @@ async def test_approval_workflow(
 
 @pytest.mark.parametrize("note", [None, SECRET])
 async def test_rejection_workflow(note: str | None) -> None:
-    chat = ModerationChat()
+    chat = ModerationChat(lookup=True)
     chat.marketplace.list_queue.return_value = (entry(1, ()),)
     token = await start_decision(chat, "reject")
     assert buttons(chat.texts[-1]) == {
@@ -530,11 +533,13 @@ async def test_rejection_workflow(note: str | None) -> None:
     assert await snapshot(chat) == pending
     assert "Исправьте внутреннюю заметку" in chat.texts[-1].text
     assert SECRET not in repr(chat.methods)
+    assert "alst:lookup" not in repr(chat.methods)
 
     confirm = await confirm_button(chat, note)
     assert confirm == f"lmod:confirm:reject:{token}"
     assert escape(REASON) in chat.texts[-1].text and REASON not in chat.texts[-1].text
     assert SECRET not in repr(chat.methods)
+    assert "alst:lookup" not in repr(chat.methods)
     request = dto.GatewayRejectSubmissionRequest(
         UUID(int=1), dto.GatewayRejectionReasonCode.OTHER, REASON, note
     )
@@ -543,6 +548,7 @@ async def test_rejection_workflow(note: str | None) -> None:
 
     assert "Объявление отклонено" in chat.texts[-1].text
     assert SECRET not in repr(chat.methods)
+    assert "alst:lookup" not in repr(chat.methods)
     assert await snapshot(chat) == (None, {})
     chat.marketplace.reject_submission.assert_awaited_once_with(
         Actor(123), request, correlation_id=TRACE
@@ -592,9 +598,12 @@ async def test_mutation_requires_clear_to_finish(
         assert mutation.await_count == 1
 
 
+@pytest.mark.parametrize("lookup", [False, True])
 @pytest.mark.parametrize("route", ["cancel", "start"])
-async def test_leaving_a_decision_clears_the_internal_note(route: str) -> None:
-    chat = ModerationChat()
+async def test_leaving_a_decision_clears_the_internal_note(
+    route: str, lookup: bool
+) -> None:
+    chat = ModerationChat(lookup=lookup)
     chat.marketplace.list_queue.side_effect = [(entry(1, ()),), (entry(1, ()),), ()]
     token = await start_decision(chat, "approve")
     confirm = await confirm_button(chat)
@@ -603,6 +612,11 @@ async def test_leaving_a_decision_clears_the_internal_note(route: str) -> None:
     assert await snapshot(chat) == (None, {})
     if route == "cancel":
         assert chat.marketplace.list_queue.await_count == 3
+        assert list(buttons(chat.texts[-1])) == [
+            "lmod:act:refresh",
+            *(["alst:lookup"] if lookup else []),
+            "lmod:act:main",
+        ]
         assert chat.texts[-1].text == "Очередь модерации пуста."
     else:
         chat.identity.enter.assert_awaited_once()
@@ -799,3 +813,20 @@ async def test_runtime_persists_decisions_and_keeps_private_values_out_of_ui_and
         )
     for token in tokens:
         assert token not in caplog.text
+
+
+async def test_text_outside_decision_input_preserves_inspection() -> None:
+    from telegram_gateway.bot.listing_moderation_steps import ListingModerationSteps
+
+    chat = ModerationChat(lookup=True)
+    chat.marketplace.list_queue.return_value = (entry(1, ()),)
+    await inspect(chat)
+    before = await snapshot(chat)
+    raw_state = before[0]
+    assert raw_state is not None
+    message = AsyncMock(text=SECRET)
+    await ListingModerationSteps(chat.service, enable_admin_lookup=True).text(
+        message, chat.state, raw_state
+    )
+    assert await snapshot(chat) == before
+    message.answer.assert_not_awaited()
