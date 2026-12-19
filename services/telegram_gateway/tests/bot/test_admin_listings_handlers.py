@@ -72,6 +72,11 @@ TOKEN = "0123456789abcdef"
     [
         ("alst:lookup", ["lookup"]),
         ("alst:menu", ["menu"]),
+        *(
+            (f"alst:act:{op}:{LISTING_ID}", ["act", op, LISTING_ID])
+            for op in ("unpublish", "restrict", "unrestrict")
+        ),
+        *((f"alst:cfm:{d}:{TOKEN}", ["cfm", d, TOKEN]) for d in ("ok", "no")),
         (f"alst:open:{LISTING_ID}", ["open", LISTING_ID]),
         (f"alst:can:{TOKEN}", ["can", TOKEN]),
         ("alst:open:" + "0" * 32, ["open", "0" * 32]),
@@ -89,6 +94,12 @@ def test_parse_valid_callback(raw: str, expected: list[str]) -> None:
         "alst",
         "alst:",
         "alst:unknown",
+        f"alst:act:restrict:{LISTING_ID}\n",
+        f"alst:act:unpublish:{LISTING_ID} ",
+        f"alst:act:unrestrict:{LISTING_ID}:extra",
+        f"alst:cfm:no:{TOKEN.upper()}",
+        f"alst:cfm:ok:{TOKEN[:-1]}",
+        "alst:act:\ud800",
         "ALST:lookup",
         "alst:LOOKUP",
         "alst:lookup:",
@@ -106,11 +117,12 @@ def test_parse_valid_callback(raw: str, expected: list[str]) -> None:
         f"alst:can:{TOKEN}0",
         f"alst:can:{TOKEN.upper()}",
         "alst:can:" + "g" * 16,
-        f"alst:act:unpublish:{LISTING_ID}",
-        f"alst:act:restrict:{LISTING_ID}",
-        f"alst:act:unrestrict:{LISTING_ID}",
-        f"alst:cfm:ok:{TOKEN}",
-        f"alst:cfm:no:{TOKEN}",
+        f"alst:act:republish:{LISTING_ID}",
+        f"alst:act:delete:{LISTING_ID}",
+        f"alst:act:withdraw:{LISTING_ID}",
+        f"alst:cfm:maybe:{TOKEN}",
+        f"alst:cfm:no:{TOKEN}x",
+        f"alst:act:restrict:{LISTING_ID.upper()}",
         f"olst:open:{LISTING_ID}",
         "alst:" + "a" * 60,
         "alst:" + "é" * 30,
@@ -189,30 +201,25 @@ def make_listing_state(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("moderate", [True, False])
+@pytest.mark.parametrize("own", [True, False])
+@pytest.mark.parametrize("restricted", [True, False])
 @pytest.mark.parametrize(
-    ("status", "active", "restricted", "own", "owner_button"),
-    [
-        (Status.APPROVED, True, False, False, False),
-        (Status.APPROVED, True, False, True, True),
-        (Status.APPROVED, True, True, True, True),
-        (Status.APPROVED, False, False, True, False),
-        (Status.DRAFT, False, False, True, False),
-        (Status.PENDING_MODERATION, False, False, True, False),
-        (Status.REJECTED, False, False, True, False),
-    ],
+    ("status", "active"), [(s, False) for s in Status] + [(Status.APPROVED, True)]
 )
 async def test_admin_detail(
     status: Status,
     active: bool,
     restricted: bool,
     own: bool,
-    owner_button: bool,
+    moderate: bool,
 ) -> None:
+    owner_button = own and active
     listing = make_listing_state(status, active=active, restricted=restricted)
     view = nav.admin_actions_view(
         listing,
-        can_moderate_listings=True,
-        can_handle_safety_reports=False,
+        can_moderate_listings=moderate,
+        can_handle_safety_reports=not moderate,
         is_own_listing=own,
     )
     assert view.screen is nav.Screen.ADMIN_ACTIONS
@@ -252,6 +259,14 @@ async def test_admin_detail(
     ]
 
     expected = []
+    if active and moderate and not own:
+        expected.append(
+            ("Снять с показа как администратор", f"alst:act:unpublish:{LISTING_ID}")
+        )
+    if restricted:
+        expected.append(("Снять ограничение", f"alst:act:unrestrict:{LISTING_ID}"))
+    else:
+        expected.append(("Ограничить показ", f"alst:act:restrict:{LISTING_ID}"))
     if owner_button:
         expected.append(("Открыть как владелец", f"olst:open:{LISTING_ID}"))
     expected.extend(
@@ -596,8 +611,16 @@ async def test_unauthorized_admin_entry(
     "callback",
     [
         "alst:unknown",
-        f"alst:act:restrict:{LISTING_ID}",
-        f"alst:cfm:ok:{TOKEN}",
+        f"alst:act:restrict:{LISTING_ID}\n",
+        f"alst:act:unpublish:{LISTING_ID} ",
+        f"alst:act:unrestrict:{LISTING_ID}:extra",
+        f"alst:act:republish:{LISTING_ID}",
+        f"alst:act:withdraw:{LISTING_ID}",
+        f"alst:cfm:no:{TOKEN.upper()}",
+        f"alst:cfm:ok:{TOKEN[:-1]}",
+        "alst:act:\ud800",
+        f"alst:act:delete:{LISTING_ID}",
+        f"alst:cfm:maybe:{TOKEN}",
         f"alst:open:{LISTING_ID.upper()}",
         "alst:" + "é" * 30,
     ],
@@ -857,6 +880,11 @@ async def test_admin_open_and_refresh(
     assert TOKEN not in chat.reply.text
 
     expected_buttons = {}
+    if not own and Permission.MODERATE_LISTINGS in permissions:
+        expected_buttons["Снять с показа как администратор"] = (
+            f"alst:act:unpublish:{LISTING_ID}"
+        )
+    expected_buttons["Ограничить показ"] = f"alst:act:restrict:{LISTING_ID}"
 
     if own:
         expected_buttons["Открыть как владелец"] = f"olst:open:{LISTING_ID}"
@@ -897,6 +925,7 @@ async def test_admin_open_and_refresh(
     assert labels.ADMIN_OWN_LISTING not in chat.reply.text
 
     assert list(chat.buttons.items()) == [
+        ("Ограничить показ", f"alst:act:restrict:{LISTING_ID}"),
         ("Обновить", callback),
         ("Другое объявление", "alst:lookup"),
         ("В главное меню", "alst:menu"),
@@ -1242,6 +1271,7 @@ async def test_admin_uuid_input_valid(
     assert TOKEN not in chat.reply.text
 
     assert list(chat.buttons.items()) == [
+        ("Ограничить показ", f"alst:act:restrict:{LISTING_ID}"),
         ("Открыть как владелец", f"olst:open:{LISTING_ID}"),
         ("Обновить", f"alst:open:{LISTING_ID}"),
         ("Другое объявление", "alst:lookup"),
@@ -1542,8 +1572,9 @@ async def test_admin_refresh_changed_permissions(
     assert chat.buttons["Обновить"] == callback
     assert not chat.lifecycle.mock_calls
 
+    assert chat.buttons["Ограничить показ"] == f"alst:act:restrict:{LISTING_ID}"
     assert all(
-        not value.startswith(("alst:act:", "alst:cfm:"))
+        not value.startswith(("alst:act:unpublish:", "alst:cfm:"))
         for value in chat.buttons.values()
     )
 
@@ -1804,4 +1835,220 @@ async def test_admin_operational_log_confidentiality(
 
     assert chat.identity.enter.await_count == 3
     assert chat.read.get_admin_listing_state.await_count == 1
+    assert not chat.lifecycle.mock_calls
+
+
+ACT = f"alst:act:restrict:{LISTING_ID}"
+STALE = "Эта кнопка устарела или недоступна."
+
+
+@pytest.mark.anyio
+async def test_action_start(admin_chat: AdminChat) -> None:
+    chat = admin_chat
+    for op in ("unpublish", "unrestrict"):
+        assert await chat.click(f"alst:act:{op}:{LISTING_ID}") is None
+        assert await chat.snapshot() == (None, {})
+        assert chat.buttons["Ограничить показ"] == ACT
+    assert await chat.click(ACT) is None
+    token = chat.buttons["Отмена"].split(":")[-1]
+    assert parse_callback(f"alst:can:{token}") == ["can", token]
+    assert await chat.snapshot() == (
+        "AdminListingStates:waiting_reason",
+        {"operation": "restrict", "listing_id": LISTING_ID, "token": token},
+    )
+    assert chat.reply.text == labels.CORRECTION_HINTS["reason"]
+    assert (
+        chat.identity.enter.await_count
+        == chat.read.get_admin_listing_state.await_count
+        == 3
+    )
+    chat.identity.enter.return_value = admin_identity()
+    await chat.click(ACT)
+    assert await chat.snapshot() == (None, {})
+    assert chat.read.get_admin_listing_state.await_count == 3
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+async def test_action_isolation(admin_chat: AdminChat) -> None:
+    chat = admin_chat
+    for group in (
+        RegistrationStates,
+        ProfileStates,
+        ModeratorAdminStates,
+        OwnerListingStates,
+        OwnerEditStates,
+        DraftStates,
+        ListingModerationStates,
+    ):
+        for state in group.__all_states__:
+            await chat.state.set_state(state)
+            with assert_no_fsm_writes(chat):
+                assert await chat.click(ACT) == "Эта кнопка недоступна."
+                for callback in ("can", "cfm:ok", "cfm:no"):
+                    assert await chat.click(f"alst:{callback}:{TOKEN}") == STALE
+    assert (
+        not chat.identity.mock_calls
+        and not chat.read.mock_calls
+        and not chat.lifecycle.mock_calls
+    )
+
+
+@pytest.mark.anyio
+async def test_reason_input(admin_chat: AdminChat) -> None:
+    chat = admin_chat
+    await chat.click(ACT)
+    old = chat.buttons["Отмена"]
+    before = await chat.snapshot()
+    for text in ("", "  ", "abc\n", "bad\x00", "r" * 501, None):
+        with assert_no_fsm_writes(chat):
+            if text is None:
+                await chat.feed(
+                    photo=[
+                        {"file_id": "x", "file_unique_id": "x", "width": 1, "height": 1}
+                    ]
+                )
+            else:
+                await chat.feed(text=text)
+        assert chat.reply.text == labels.CORRECTION_HINTS["reason"]
+        assert chat.buttons == {"Отмена": old}
+        assert await chat.snapshot() == before
+    reason = "x" * 500
+    await chat.feed(text=f" {reason} ")
+    token = chat.buttons["Подтвердить"].split(":")[-1]
+    assert token != before[1]["token"]
+    assert (
+        chat.reply.text
+        == f"Объявление: <code>{UUID(LISTING_ID)}</code>\nОграничить публичный показ объявления?"
+    )
+    after = await chat.snapshot()
+    assert after == (
+        "AdminListingStates:confirming_action",
+        {**before[1], "reason": reason, "token": token},
+    )
+    assert await chat.click(old) == STALE
+    await chat.feed(text="ignored")
+    assert await chat.snapshot() == after
+    assert (
+        chat.identity.enter.await_count
+        == chat.read.get_admin_listing_state.await_count
+        == 1
+    )
+    assert not chat.lifecycle.mock_calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("field", ["token", "operation", "listing_id"])
+async def test_bad_reason_session(admin_chat: AdminChat, field: str) -> None:
+    chat = admin_chat
+    await chat.click(ACT)
+    data = await chat.state.get_data()
+    data[field] = []
+    await chat.state.set_data(data)
+    await chat.feed(text="private")
+    assert await chat.snapshot() == (None, {})
+    assert "Сеанс истёк" in chat.reply.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("corrupt", [None, "listing_id", "token"])
+async def test_cancel_reason(admin_chat: AdminChat, corrupt: str | None) -> None:
+    chat = admin_chat
+    await chat.click(ACT)
+    assert await chat.click(f"alst:can:{TOKEN}") == STALE
+    data = await chat.state.get_data()
+    if corrupt:
+        del data[corrupt]
+        await chat.state.set_data(data)
+    assert await chat.click(f"alst:can:{data.get('token', TOKEN)}") is None
+    assert await chat.snapshot() == (None, {})
+    assert ("Сеанс истёк" in chat.reply.text) == bool(corrupt)
+    assert (
+        chat.identity.enter.await_count
+        == chat.read.get_admin_listing_state.await_count
+        == (1 if corrupt else 2)
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("op", ["unpublish", "restrict", "unrestrict"])
+@pytest.mark.parametrize("decision", ["ok", "no"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        *({"reason": r} for r in (None, 42, "", " ", "x" * 501, "x\ny", "a\x01")),
+        {"reason": "private", "operation": []},
+        {"reason": "private", "listing_id": "bad"},
+        {"reason": "private", "token": None},
+    ],
+)
+async def test_corrupt_confirmation(
+    admin_chat: AdminChat, op: str, decision: str, bad: dict[str, object]
+) -> None:
+    chat = admin_chat
+    await chat.state.set_state("AdminListingStates:confirming_action")
+    await chat.state.set_data(
+        {"token": TOKEN, "listing_id": LISTING_ID, "operation": op, **bad}
+    )
+    key = f"alst:cfm:{decision}:{TOKEN}"
+    assert await chat.click(key) is None
+    assert "Сеанс истёк" in chat.reply.text
+    assert await chat.snapshot() == (None, {})
+    assert await chat.click(key) == STALE
+    assert (
+        not chat.identity.mock_calls
+        and not chat.read.mock_calls
+        and not chat.lifecycle.mock_calls
+    )
+
+
+@pytest.mark.anyio
+async def test_result_only_offers_selected_navigation() -> None:
+    view = replace(
+        nav.error_view(Code.FORBIDDEN),
+        message="<private &>",
+        options=(labels.LifecycleAction.BACK_TO_LISTING,),
+        selected_listing_id=UUID(LISTING_ID),
+    )
+    message = MagicMock(spec=Message)
+    message.answer = AsyncMock()
+    await admin_render.show_action_result(message, view)
+    reply = message.answer.await_args
+    assert reply is not None
+    assert reply.args[0] == "&lt;private &amp;&gt;"
+    [[button]] = reply.kwargs["reply_markup"].inline_keyboard
+    assert (button.text, button.callback_data) == (
+        "К объявлению",
+        f"alst:open:{LISTING_ID}",
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("active", "restricted", "op"),
+    [
+        (False, False, "unpublish"),
+        (True, True, "restrict"),
+        (True, False, "unrestrict"),
+    ],
+)
+async def test_action_rechecks_availability(
+    admin_chat: AdminChat, active: bool, restricted: bool, op: str
+) -> None:
+    chat = admin_chat
+    listing = replace(make_listing_state(), owner_user_id=UUID(int=99))
+    chat.read.get_admin_listing_state.return_value = listing
+    await chat.click(ACT)
+    chat.read.get_admin_listing_state.return_value = replace(
+        listing,
+        is_active=active,
+        is_restricted=restricted,
+        is_public_eligible=active and not restricted,
+    )
+    key = f"alst:act:{op}:{LISTING_ID}"
+    assert await chat.click(key) is None
+    assert key not in chat.buttons.values() and "Обновить" in chat.buttons
+    assert await chat.snapshot() == (None, {})
+    assert chat.read.get_admin_listing_state.await_count == 2
     assert not chat.lifecycle.mock_calls

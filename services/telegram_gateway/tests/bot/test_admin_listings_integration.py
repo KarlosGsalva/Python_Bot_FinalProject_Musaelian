@@ -1,5 +1,7 @@
 """Administrative lookup through the production dispatcher and Marketplace ASGI."""
 
+import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -7,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from runpy import run_path
 from typing import Any, Protocol
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import httpx
@@ -17,6 +19,7 @@ from redis.asyncio import Redis
 
 from telegram_gateway.bot.admin_listings_handlers import AdminListingStates
 from telegram_gateway.bot.app import create_gateway_runtime
+from telegram_gateway.identity.contract import GatewayContractErrorCode as Code
 from telegram_gateway.identity.infrastructure.http_client import (
     HttpIdentityGatewayClient,
 )
@@ -26,6 +29,7 @@ from telegram_gateway.listings.infrastructure.lifecycle_client import (
 from telegram_gateway.listings.infrastructure.moderation_client import (
     HttpListingModerationGatewayClient,
 )
+from telegram_gateway.listings.lifecycle_labels import ERROR_MESSAGES
 from telegram_gateway.logging import active_correlation_id
 
 pytestmark = pytest.mark.anyio
@@ -71,7 +75,7 @@ class SharedStore(CORE["MemoryLifecycle"]):
 
     @property
     def listing(self) -> object:
-        return self.source.listings[KEY]
+        return self.source.listings.get(KEY)
 
     @listing.setter
     def listing(self, value: object) -> None:
@@ -116,16 +120,42 @@ class Transport(httpx.ASGITransport):
         self.requests: list[httpx.Request] = []
         self.responses: list[httpx.Response] = []
         self.revoke = False
+        self.state: Any = None
+        self.failure: str | None = None
+        self.post_started = asyncio.Event()
+        self.resume = asyncio.Event()
+        self.resume.set()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if request.method == "POST" and request.url.path != ENTER[1]:
+            assert (
+                await self.state.get_state() is None
+                and await self.state.get_data() == {}
+            )
+            self.post_started.set()
+            await self.resume.wait()
         assert request.headers["X-Actor-Telegram-User-Id"] == str(self.actor)
         correlation = request.headers["X-Correlation-Id"]
         assert correlation and correlation == active_correlation_id()
         response = await super().handle_async_request(request)
+        response.request = request
         assert response.headers["X-Correlation-Id"] == correlation
         await response.aread()
         self.responses.append(response)
+        if self.failure and request.method == "POST" and request.url.path != ENTER[1]:
+            if self.failure == "legal":
+                assert response.status_code == 403
+                payload = response.json()
+                payload["error"]["code"] = "LEGAL_RECORDS_REQUIRED"
+                return httpx.Response(
+                    403, json=payload, headers={"X-Correlation-Id": correlation}
+                )
+            if self.failure == "timeout":
+                raise httpx.ReadTimeout(REASON, request=request)
+            return httpx.Response(
+                200, json={}, headers={"X-Correlation-Id": correlation}
+            )
         if self.revoke and request.url.path == ENTER[1]:
             assert response.status_code == 200
             self.market.store.grants.clear()
@@ -158,6 +188,7 @@ class Journey:
         self.chat = BOT["Chat"](
             self.runtime.dispatcher, self.runtime.bot, request, actor
         )
+        self.http.state = self.chat.state
         self.sent: list[Any] = []
 
     @property
@@ -223,12 +254,41 @@ class Journey:
                 for m in self.sent
             ]
         )
-        for data in writes:
-            if isinstance(data, dict) and set(data) == {"token"}:
+        callbacks = [
+            button.callback_data
+            for m in self.sent
+            if getattr(m, "reply_markup", None)
+            for row in m.reply_markup.inline_keyboard
+            for button in row
+        ]
+        assert REASON not in repr([m.model_dump() for m in self.sent]) + logs + admin
+        for request in self.http.requests:
+            assert REASON not in str(request.url) + repr(dict(request.headers))
+            if REASON.encode() in request.content:
+                assert (request.method, request.url.path) in {post(op) for op in OPS}
+                assert json.loads(request.content) == {"reason": REASON}
+        for index, data in enumerate(writes):
+            if isinstance(data, dict) and "token" in data:
                 token = data["token"]
+                assert len(token) == 16 and all(
+                    ch in "0123456789abcdef" for ch in token
+                )
                 assert token not in visible + wire + logs
                 assert all(token not in repr(x) or x == data for x in writes)
-                assert f"alst:can:{token}" in output
+                if writes[index + 1] == "OwnerListingStates:confirming_action":
+                    assert {c for c in callbacks if c and token in c} == {
+                        f"olst:cfm:{d}:{token}" for d in ("ok", "no")
+                    }
+                    continue
+                expected = (
+                    {f"alst:cfm:{d}:{token}" for d in ("ok", "no")}
+                    if "reason" in data
+                    else {f"alst:can:{token}"}
+                )
+                assert {c for c in callbacks if c and token in c} == expected
+            if REASON in repr(data):
+                assert isinstance(data, dict) and data["reason"] == REASON
+                assert writes[index + 1] == AdminListingStates.confirming_action
 
 
 @pytest.fixture
@@ -274,6 +334,12 @@ async def test_queue(journey: Journey) -> None:
     await j.feed(None, ENTER, READ, text=f"  {ID}  ")
     assert str(ID) in j.text
     assert j.buttons == {
+        **(
+            {f"alst:act:unpublish:{ID.hex}": "Снять с показа как администратор"}
+            if j.market.store.listing.is_active
+            else {}
+        ),
+        f"alst:act:restrict:{ID.hex}": "Ограничить показ",
         OPEN: "Обновить",
         LOOKUP: "Другое объявление",
         "alst:menu": "В главное меню",
@@ -290,7 +356,7 @@ async def test_queue(journey: Journey) -> None:
 
 
 @pytest.mark.parametrize("journey", [("SAFETY", "approved")], indirect=True)
-async def test_safety_and_deferred_actions(journey: Journey) -> None:
+async def test_safety_and_unsupported_actions(journey: Journey) -> None:
     j = journey
     await j.feed(None, ENTER)
     await j.feed(next(k for k in j.buttons if k == SAFETY), ENTER)
@@ -302,10 +368,9 @@ async def test_safety_and_deferred_actions(journey: Journey) -> None:
         {"token": token},
     )
     deferred = [
-        f"alst:act:{action}:{ID.hex}"
-        for action in ("unpublish", "restrict", "unrestrict")
+        f"alst:act:{action}:{ID.hex}" for action in ("delete", "withdraw", "republish")
     ]
-    deferred.extend(f"alst:cfm:{answer}:{token}" for answer in ("ok", "no"))
+    deferred.extend(f"alst:cfm:{answer}:{token}" for answer in ("maybe", "other"))
     for waiting in (True, False):
         if not waiting:
             await j.feed(None, ENTER, READ, text=str(ID))
@@ -323,12 +388,17 @@ async def test_owner_handoff(journey: Journey) -> None:
     assert "(ваше объявление)" in j.text
     refresh = j.button("Обновить")
     owner = j.button("Открыть как владелец")
+    assert action("unpublish") not in j.buttons
+    await j.feed(action("unpublish"), ENTER, READ)
+    assert (await j.snapshot())[:2] == (None, {}) and j.button(
+        "Открыть как владелец"
+    ) == owner
     assert owner == f"olst:open:{ID.hex}"
     await j.feed(owner, ("GET", OWNER))
     await j.feed(j.button("Снять с показа"), ("GET", OWNER))
-    assert (await j.snapshot())[0] == "OwnerListingStates:confirming_action"
     confirm = j.button("Подтвердить")
     await j.unavailable(OPEN)
+    await j.unavailable(action("restrict"))
     await j.feed(confirm, ("POST", OWNER + "/unpublish"))
     result = j.http.responses[-1].json()
     assert result["changed"] is True and result["audit_id"] is None
@@ -406,3 +476,319 @@ async def test_superseded_and_restart(journey: Journey) -> None:
     await j.feed(None, ENTER)
     assert (await j.snapshot())[:2] == (None, {})
     assert QUEUE in j.buttons
+
+
+REASON = "confidential-confirmation-marker"
+STALE = "Эта кнопка устарела или недоступна."
+OPS = {
+    "unpublish": ("ADMIN_UNPUBLISHED", "Показ отключён.", "Показ уже отключён."),
+    "restrict": (
+        "RESTRICTION_APPLIED",
+        "Ограничение установлено.",
+        "Ограничение уже действует.",
+    ),
+    "unrestrict": (
+        "RESTRICTION_LIFTED",
+        "Ограничение снято.",
+        "Ограничение уже отсутствовало.",
+    ),
+}
+
+
+def action(op: str) -> str:
+    return f"alst:act:{op}:{ID.hex}"
+
+
+def post(op: str) -> tuple[str, str]:
+    return ("POST", (OWNER if op == "unpublish" else ADMIN + str(ID)) + "/" + op)
+
+
+async def prepare(j: Journey, op: str) -> str:
+    await j.feed(OPEN, ENTER, READ)
+    assert action(op) in j.buttons
+    await j.feed(action(op), ENTER, READ)
+    cancel = j.button("Отмена")
+    await j.feed(None, text=RAW + "\n")
+    assert cancel == j.button("Отмена")
+    await j.feed(None, text=f"  {REASON}  ")
+    confirm = j.button("Подтвердить")
+    prompts = {
+        "unpublish": "Снять объявление с публичного показа как администратор?",
+        "restrict": "Ограничить публичный показ объявления?",
+        "unrestrict": "Снять административное ограничение с объявления?",
+    }
+    assert j.text == f"Объявление: <code>{ID}</code>\n{prompts[op]}"
+    assert j.button("Отмена") == confirm.replace(":ok:", ":no:")
+    assert (await j.snapshot())[:2] == (
+        AdminListingStates.confirming_action.state,
+        {
+            "token": confirm.split(":")[-1],
+            "listing_id": ID.hex,
+            "operation": op,
+            "reason": REASON,
+        },
+    )
+    await j.unavailable(cancel, STALE)
+    await j.unavailable(confirm[:-16] + "0" * 16, STALE)
+    return confirm
+
+
+@pytest.mark.parametrize("decision", ["ok", "no"])
+async def test_consumption(journey: Journey, decision: str) -> None:
+    j = journey
+    confirm = (await prepare(j, "restrict")).replace(":ok:", f":{decision}:")
+    observed = []
+
+    async def fail_ack(bot: object, method: object, **kwargs: object) -> bool:
+        if not isinstance(method, AnswerCallbackQuery):
+            return True
+        observed.append((await j.snapshot())[:2])
+        raise RuntimeError(REASON)
+
+    j.chat.request.side_effect = fail_ack
+    await j.feed(confirm)
+    j.chat.request.side_effect = None
+    assert observed == [(None, {})]
+    assert j.text == "Сервис временно недоступен. Попробуйте позже."
+    assert (await j.snapshot())[:2] == (None, {})
+    await j.unavailable(confirm, STALE)
+
+
+async def submit(j: Journey, op: str, confirm: str, *, changed: bool = True) -> None:
+    await j.feed(confirm, post(op))
+    response = j.http.responses[-1]
+    assert response.status_code == 200
+    assert json.loads(j.http.requests[-1].content) == {"reason": REASON}
+    result = response.json()
+    assert result["changed"] is changed
+    if changed:
+        audit = j.market.store.audits[-1]
+        assert result["audit_id"] == str(audit.audit_id.value)
+        assert audit.reason == REASON and audit.action.name == OPS[op][0]
+        assert audit.actor_user_id.value.int == j.http.actor
+    else:
+        assert result["audit_id"] is None
+    outcome_text = j.text
+    assert list(j.buttons.items()) == [
+        (OPEN, "К объявлению"),
+        (LOOKUP, "Другое объявление"),
+        ("alst:menu", "В главное меню"),
+    ]
+    assert (await j.snapshot())[:2] == (None, {})
+    back = j.button("К объявлению")
+    await j.unavailable(confirm, STALE)
+    await j.feed(back, ENTER, READ)
+    assert j.http.responses[-1].json() == result["listing"]
+    summary = j.text.split("\n\n")[-1]
+    assert outcome_text == f"{OPS[op][1 if changed else 2]} {summary}"
+
+
+async def test_unpublish(journey: Journey) -> None:
+    j = journey
+    await submit(j, "unpublish", await prepare(j, "unpublish"))
+    listing = j.market.store.listing
+    assert not listing.is_active and not listing.is_public_eligible
+
+
+@pytest.mark.parametrize(
+    "journey",
+    [
+        (role, status)
+        for role in ("MODERATOR", "SAFETY")
+        for status in ("approved", "draft", "pending", "rejected")
+    ],
+    indirect=True,
+)
+async def test_visibility(journey: Journey) -> None:
+    j = journey
+    store = j.market.store
+    active = store.listing.is_active
+    if j.http.actor == MOD["SAFETY"]:
+        await j.feed(OPEN, ENTER, READ)
+        assert action("unpublish") not in j.buttons
+        await j.feed(action("unpublish"), ENTER, READ)
+        assert (await j.snapshot())[:2] == (None, {}) and action(
+            "restrict"
+        ) in j.buttons
+    await submit(j, "restrict", await prepare(j, "restrict"))
+    assert store.listing.is_restricted and not store.listing.is_public_eligible
+    assert store.listing.is_active == active
+    if active:
+        if j.http.actor == MOD["MODERATOR"]:
+            await submit(j, "unpublish", await prepare(j, "unpublish"))
+            active = False
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=j.market.app), base_url="http://market"
+        ) as client:
+            response = await client.post(
+                OWNER + "/republish",
+                json={},
+                headers={
+                    "Authorization": f"Bearer {API['TOKEN']}",
+                    "X-Actor-Telegram-User-Id": str(MOD["OWNER"]),
+                },
+            )
+            assert response.status_code == 409 and "CONFLICT" in response.text
+    await submit(j, "unrestrict", await prepare(j, "unrestrict"))
+    assert not store.listing.is_restricted and store.listing.is_active == active
+
+
+@pytest.mark.parametrize("op", OPS)
+async def test_drift_noop(journey: Journey, op: str) -> None:
+    j = journey
+    store = j.market.store
+    store.listing = replace(store.listing, is_restricted=op == "unrestrict")
+    confirm = await prepare(j, op)
+    original = store.listing = replace(
+        store.listing, is_active=op != "unpublish", is_restricted=op == "restrict"
+    )
+    await submit(j, op, confirm, changed=False)
+    store.assert_no_changes(original)
+
+
+@pytest.mark.parametrize(
+    ("op", "failure", "status", "code"),
+    [
+        *((op, "super", 403, Code.FORBIDDEN) for op in OPS),
+        ("restrict", "revoke", 403, Code.FORBIDDEN),
+        ("unpublish", "draft", 409, Code.CONFLICT),
+        ("restrict", "missing", 404, Code.NOT_FOUND),
+        ("restrict", "terms", 403, Code.FORBIDDEN),
+    ],
+)
+async def test_post_denied(
+    journey: Journey, op: str, failure: str, status: int, code: Code
+) -> None:
+    j = journey
+    store = j.market.store
+    store.listing = replace(store.listing, is_restricted=op == "unrestrict")
+    if failure == "super":
+        owner = store.listing.owner_user_id
+        store.grants[owner] = CORE["supermoderator"](owner)
+    confirm = await prepare(j, op)
+    if failure == "revoke":
+        store.grants.clear()
+    elif failure == "terms":
+        store.users[MOD["TelegramUserId"](j.http.actor)] = MOD["registered_user"](
+            j.http.actor, "old-terms"
+        )
+    elif failure == "missing":
+        del store.source.listings[KEY]
+    elif failure == "draft":
+        store.listing = Market("draft").store.listing
+    original = store.listing
+    await j.feed(confirm, post(op))
+    response = j.http.responses[-1]
+    assert response.status_code == status and code.name in response.text
+    assert j.text == ERROR_MESSAGES[code]
+    assert (await j.snapshot())[:2] == (None, {})
+    store.assert_no_changes(original)
+    await j.unavailable(confirm, STALE)
+
+
+@pytest.mark.parametrize("between", [True, False])
+async def test_action_revoked(journey: Journey, between: bool) -> None:
+    j = journey
+    original = j.market.store.listing
+    confirm = await prepare(j, "restrict")
+    if between:
+        j.http.revoke = True
+        await j.feed(action("restrict"), ENTER, READ)
+        assert (
+            j.http.responses[-1].status_code == 403
+            and "FORBIDDEN" in j.http.responses[-1].text
+        )
+    else:
+        j.market.store.grants.clear()
+        await j.feed(action("restrict"), ENTER)
+        assert j.http.responses[-1].status_code == 200
+    assert DENIED in j.text
+    assert (await j.snapshot())[:2] == (None, {})
+    j.market.store.assert_no_changes(original)
+    await j.unavailable(confirm, STALE)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "invalid"])
+async def test_uncertain(journey: Journey, failure: str) -> None:
+    j = journey
+    confirm = await prepare(j, "restrict")
+    j.http.failure = failure
+    await j.feed(confirm, post("restrict"))
+    assert j.market.store.commit_count == 1
+    assert (await j.snapshot())[:2] == (None, {})
+    assert (
+        j.text
+        == ERROR_MESSAGES[Code.UNAVAILABLE]
+        == ERROR_MESSAGES[Code.INVALID_RESPONSE]
+    )
+    assert list(j.buttons) == [LOOKUP, "alst:menu"]
+    await j.unavailable(confirm, STALE)
+
+
+@pytest.mark.parametrize("exit_by", ["cancel", "start", "supersede", "expire"])
+async def test_session_cleanup(journey: Journey, exit_by: str) -> None:
+    j = journey
+    await j.feed(action("restrict"), ENTER, READ)
+    await j.feed(j.button("Отмена"), ENTER, READ)
+    assert (await j.snapshot())[:2] == (None, {})
+    confirm = await prepare(j, "restrict")
+    before = await j.snapshot()
+    await j.feed(None, text="ignored")
+    assert before == await j.snapshot() and not j.chat.methods
+    if exit_by == "cancel":
+        await j.feed(confirm.replace(":ok:", ":no:"), ENTER, READ)
+        assert action("restrict") in j.buttons
+    elif exit_by == "start":
+        await j.feed(None, ENTER)
+    elif exit_by == "expire":
+        corrupted = {**before[1], "operation": "unknown"}
+        with patch.object(j.storage, "get_data", AsyncMock(return_value=corrupted)):
+            await j.feed(confirm)
+        assert "Сеанс истёк" in j.text
+    else:
+        await j.feed(action("restrict"), ENTER, READ)
+        assert "reason" not in (await j.snapshot())[1]
+        cancel = j.button("Отмена")
+        await j.unavailable(confirm, STALE)
+        await j.feed(cancel, ENTER, READ)
+    assert (await j.snapshot())[:2] == (None, {})
+    await j.unavailable(confirm, STALE)
+    assert not j.market.store.operations
+
+
+async def test_concurrent_confirm(journey: Journey) -> None:
+    j = journey
+    confirm = await prepare(j, "restrict")
+    j.http.resume.clear()
+    before = len(j.http.requests)
+    duplicate_started = asyncio.Event()
+
+    async def duplicate() -> None:
+        duplicate_started.set()
+        await j.chat.feed(confirm)
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        group.create_task(j.chat.feed(confirm))
+        await j.http.post_started.wait()
+        second = group.create_task(duplicate())
+        await duplicate_started.wait()
+        assert not second.done()
+        j.http.resume.set()
+    j.sent.extend(j.chat.methods)
+    assert len(j.http.requests) == before + 1
+    assert j.market.store.commit_count == len(j.market.store.audits) == 1
+    assert (await j.snapshot())[:2] == (None, {})
+    assert any(
+        isinstance(m, AnswerCallbackQuery) and m.text == STALE for m in j.chat.methods
+    )
+
+
+async def test_simulated_legal_records_error(journey: Journey) -> None:
+    j = journey
+    confirm = await prepare(j, "restrict")
+    j.market.store.grants.clear()
+    j.http.failure = "legal"
+    await j.feed(confirm, post("restrict"))
+    assert j.text == ERROR_MESSAGES[Code.LEGAL_RECORDS_REQUIRED]
+    assert (await j.snapshot())[:2] == (None, {})
+    assert not j.market.store.operations
