@@ -7,6 +7,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.redis import RedisStorage
 from redis.asyncio import Redis
 
+from telegram_gateway.bot.admin_listings_handlers import create_admin_listings_router
 from telegram_gateway.bot.draft_handlers import create_draft_router
 from telegram_gateway.bot.entry_handlers import create_entry_router
 from telegram_gateway.bot.fsm import create_fsm_storage
@@ -149,7 +150,14 @@ def _create_dispatcher(runtime: GatewayRuntime) -> Dispatcher:
         ),
         create_draft_router(runtime.draft_service, runtime.entry_service),
         create_listing_moderation_router(
-            runtime.listing_moderation_service, runtime.entry_service
+            runtime.listing_moderation_service,
+            runtime.entry_service,
+            enable_admin_lookup=True,
+        ),
+        create_admin_listings_router(
+            runtime.listing_lifecycle_client,
+            runtime.listing_lifecycle_service,
+            runtime.entry_service,
         ),
         create_entry_router(runtime.entry_service, runtime.settings),
     )

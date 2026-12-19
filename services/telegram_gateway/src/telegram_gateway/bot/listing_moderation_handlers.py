@@ -59,10 +59,15 @@ class _ListingModerationHandlers:
         self,
         moderation_service: ListingModerationInteractionService,
         entry_service: EntryInteractionService,
+        *,
+        enable_admin_lookup: bool = False,
     ) -> None:
         self.moderation = moderation_service
+        self.enable_admin_lookup = enable_admin_lookup
         self.entry = entry_service
-        self.steps = ListingModerationSteps(moderation_service)
+        self.steps = ListingModerationSteps(
+            moderation_service, enable_admin_lookup=enable_admin_lookup
+        )
 
     async def callback(self, query: CallbackQuery, state: FSMContext) -> None:
         actor = ui.extract_trusted_actor(query)
@@ -87,7 +92,9 @@ class _ListingModerationHandlers:
             await self.inspect(message, state, actor, selected)
         else:
             view = await self.moderation.open_queue(actor, correlation_id=trace)
-            await moderation_ui.show_read_view(message, view, selected)
+            await moderation_ui.show_read_view(
+                message, view, selected, enable_admin_lookup=self.enable_admin_lookup
+            )
 
     async def inspect(
         self, message: Message, state: FSMContext, actor: Actor, submission_id: UUID
@@ -118,9 +125,13 @@ class _ListingModerationHandlers:
 def create_listing_moderation_router(
     moderation_service: ListingModerationInteractionService,
     entry_service: EntryInteractionService,
+    *,
+    enable_admin_lookup: bool = False,
 ) -> Router:
     router = Router(name="listing_moderation")
-    handlers = _ListingModerationHandlers(moderation_service, entry_service)
+    handlers = _ListingModerationHandlers(
+        moderation_service, entry_service, enable_admin_lookup=enable_admin_lookup
+    )
     router.callback_query.register(
         handlers.callback,
         (F.data == moderation_ui.ENTRY_TOKEN)
