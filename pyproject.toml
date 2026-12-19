@@ -19,7 +19,7 @@ python-preference = "only-managed"
 required-version = "==0.13.13"
 
 [tool.uv.workspace]
-members = ["services/marketplace", "services/telegram_gateway"]
+members = ["services/marketplace", "services/telegram_gateway", "services/notification"]
 
 [tool.pytest]
 addopts = ["--import-mode=importlib"]
@@ -28,7 +28,7 @@ markers = [
     "redis: requires disposable Marketplace Redis test URL",
 ]
 strict_markers = true
-testpaths = ["services/marketplace/tests", "services/telegram_gateway/tests"]
+testpaths = ["services/marketplace/tests", "services/telegram_gateway/tests", "services/notification/tests"]
 
 [tool.coverage.run]
 branch = false
@@ -48,7 +48,7 @@ precision = 6
 [tool.ruff]
 target-version = "py314"
 line-length = 88
-src = ["services/marketplace/src", "services/telegram_gateway/src"]
+src = ["services/marketplace/src", "services/telegram_gateway/src", "services/notification/src"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "UP", "B", "ANN", "PGH003"]
@@ -58,10 +58,10 @@ max-complexity = 10
 
 [tool.ty.environment]
 python-version = "3.14"
-root = ["services/marketplace/src", "services/telegram_gateway/src"]
+root = ["services/marketplace/src", "services/telegram_gateway/src", "services/notification/src"]
 
 [tool.ty.src]
-include = ["services/marketplace", "services/telegram_gateway"]
+include = ["services/marketplace", "services/telegram_gateway", "services/notification"]
 
 [tool.ty.rules]
 missing-type-argument = "error"
