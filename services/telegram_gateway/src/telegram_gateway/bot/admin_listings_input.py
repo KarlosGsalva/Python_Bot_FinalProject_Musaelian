@@ -1,4 +1,4 @@
-"""State-bound UUID input for administrative listing lookup."""
+"""State-bound listing identifiers and administrative reasons."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -12,6 +12,7 @@ from aiogram.types import Message
 
 from telegram_gateway.bot import admin_listings_rendering as render
 from telegram_gateway.bot import rendering as ui
+from telegram_gateway.bot.admin_listings_actions import AdminActions
 from telegram_gateway.bot.owner_listings_rendering import valid_token
 from telegram_gateway.identity.contract import GatewayTelegramActor as Actor
 from telegram_gateway.listings.lifecycle_contract import (
@@ -54,11 +55,18 @@ class AdminListingInput:
 
 
 def register_listing_input(
-    router: Router, waiting_state: State, open_listing: OpenListing
+    router: Router,
+    waiting_state: State,
+    open_listing: OpenListing,
+    waiting_reason: State,
+    actions: AdminActions,
 ) -> None:
     router.message.register(
         AdminListingInput(open_listing).handle_message,
         StateFilter(waiting_state),
         ~CommandStart(),
         _trusted_message,
+    )
+    router.message.register(
+        actions.reason, StateFilter(waiting_reason), ~CommandStart(), _trusted_message
     )
