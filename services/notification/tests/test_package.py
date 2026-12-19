@@ -9,13 +9,15 @@ def test_notification_import_is_isolated() -> None:
         import sys
 
         import notification
+        import notification.delivery
+        import notification.delivery.domain
+        import notification.delivery.domain.attempt
+        import notification.delivery.domain.lifecycle
+        import notification.delivery.domain.values
 
         assert notification.__file__ is not None
-        forbidden = {
-            "marketplace", "telegram_gateway", "aiogram", "aiogram_dialog",
-            "fastapi", "sqlalchemy", "psycopg", "redis", "httpx", "structlog", "loguru",
-        }
-        unexpected = forbidden.intersection(sys.modules)
+        imported = {name.partition(".")[0] for name in sys.modules}
+        unexpected = imported - sys.stdlib_module_names - {"notification", "__main__"}
         assert not unexpected, unexpected
         """
     )
