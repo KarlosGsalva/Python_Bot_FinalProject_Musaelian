@@ -7,3 +7,18 @@ dependencies = []
 [build-system]
 requires = ["uv_build==0.13.13"]
 build-backend = "uv_build"
+
+[tool.coverage.run]
+branch = false
+source_dirs = ["services/notification/src/notification"]
+
+[tool.coverage.report]
+include = [
+    "services/notification/src/notification/**/domain.py",
+    "services/notification/src/notification/**/domain/**",
+    "services/notification/src/notification/**/application.py",
+    "services/notification/src/notification/**/application/**",
+]
+omit = ["**/__init__.py"]
+include_namespace_packages = true
+precision = 6
