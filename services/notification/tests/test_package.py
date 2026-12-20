@@ -13,6 +13,10 @@ def test_notification_import_is_isolated() -> None:
         import notification.delivery.domain
         import notification.delivery.domain.attempt
         import notification.delivery.domain.lifecycle
+        import notification.delivery.domain.classification
+        import notification.delivery.domain.decisions
+        import notification.delivery.domain.policy
+        import notification.delivery.domain.state
         import notification.delivery.domain.values
 
         assert notification.__file__ is not None

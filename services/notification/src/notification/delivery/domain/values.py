@@ -20,6 +20,11 @@ def require(condition: bool, message: str = "Invalid notification data") -> None
         raise NotificationValidationError(message)
 
 
+def require_state(condition: bool) -> None:
+    if not condition:
+        raise NotificationStateError("Delivery transition unavailable")
+
+
 def require_type(value: object, expected: type) -> None:
     require(type(value) is expected)
 

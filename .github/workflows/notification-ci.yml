@@ -85,6 +85,10 @@ jobs:
               "notification.delivery.domain.values": "notification/delivery/domain/values.py",
               "notification.delivery.domain.attempt": "notification/delivery/domain/attempt.py",
               "notification.delivery.domain.lifecycle": "notification/delivery/domain/lifecycle.py",
+              "notification.delivery.domain.state": "notification/delivery/domain/state.py",
+              "notification.delivery.domain.policy": "notification/delivery/domain/policy.py",
+              "notification.delivery.domain.decisions": "notification/delivery/domain/decisions.py",
+              "notification.delivery.domain.classification": "notification/delivery/domain/classification.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
