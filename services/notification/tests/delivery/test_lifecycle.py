@@ -426,14 +426,19 @@ def test_reconstruction_validates_order_and_identity(
     terminal = conclude(active, DeliveryOutcome.TERMINAL_FAILURE)
     first = ambiguous.attempts[0]
     next_attempt = replace(
-        active.attempts[0], attempt_number=2, attempt_id=OTHER_ID, started_at=COMPLETED
+        active.attempts[0],
+        attempt_number=2,
+        attempt_id=OTHER_ID,
+        started_at=COMPLETED + timedelta(seconds=30),
     )
-    rehydrated = replace(active, attempts=(first, next_attempt), updated_at=COMPLETED)
+    rehydrated = replace(
+        active, attempts=(first, next_attempt), updated_at=next_attempt.started_at
+    )
     assert rehydrated.has_ambiguous_attempt
     outcome = rehydrated.record_telegram_acknowledgement(
         OTHER_ID,
         telegram_message_id=MESSAGE,
-        acknowledged_at=LATER,
+        acknowledged_at=LATER + timedelta(seconds=30),
     )
     assert outcome.attempts[0] is first
     assert outcome.has_ambiguous_attempt
@@ -449,7 +454,7 @@ def test_reconstruction_validates_order_and_identity(
         (acknowledged.attempts[0], next_attempt),
     ):
         with pytest.raises(NotificationValidationError):
-            replace(active, attempts=attempts, updated_at=LATER)
+            replace(active, attempts=attempts, updated_at=LATER + timedelta(seconds=30))
     evidence = acknowledged.acceptance_evidence
     assert evidence is not None
     duplicate = replace(
@@ -545,9 +550,16 @@ def test_failure_after_unknown_remains_ambiguous(
         clean.attempts[0],
         attempt_id=OTHER_ID,
         attempt_number=2,
-        started_at=COMPLETED,
-        completed_at=LATER,
+        started_at=COMPLETED + timedelta(seconds=30),
+        completed_at=LATER + timedelta(seconds=30),
     )
-    restored = replace(clean, attempts=(first, second), updated_at=LATER)
+    restored = replace(
+        clean,
+        attempts=(first, second),
+        updated_at=LATER + timedelta(seconds=30),
+        terminated_at=LATER + timedelta(seconds=30)
+        if failure is DeliveryOutcome.TERMINAL_FAILURE
+        else None,
+    )
     assert restored.has_ambiguous_attempt
     assert not restored.is_definite_failure

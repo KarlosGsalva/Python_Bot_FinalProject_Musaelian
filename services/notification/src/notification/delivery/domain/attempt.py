@@ -1,10 +1,11 @@
 """Observations from a single Telegram delivery attempt."""
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import ClassVar, Final
 
 from notification.delivery.domain import values
+from notification.delivery.domain.classification import validate_attempt_code
 from notification.delivery.domain.values import DeliveryOutcome as Outcome
 from notification.delivery.domain.values import require, require_type
 
@@ -40,6 +41,7 @@ class DeliveryAttemptRecord:
     completed_at: datetime | None = None
     acceptance_evidence: TelegramAcceptanceEvidence | None = None
     outcome_code: str | None = None
+    retry_after: timedelta | None = None
 
     def __post_init__(self) -> None:
         values.require_type(self.attempt_id, values.DeliveryAttemptId)
@@ -51,6 +53,11 @@ class DeliveryAttemptRecord:
         object.__setattr__(self, "started_at", started_at)
         evidence, code = self.acceptance_evidence, self.outcome_code
         require(self.outcome not in (Outcome.PENDING, Outcome.SUPPRESSED))
+        if self.retry_after is not None:
+            require(self.outcome is Outcome.RECOVERABLE_FAILURE)
+            require(code == "TELEGRAM_RATE_LIMITED")
+            require_type(self.retry_after, timedelta)
+            require(self.retry_after >= timedelta(0))
         if self.outcome is Outcome.IN_PROGRESS:
             require(self.completed_at is None and evidence is None and code is None)
             return
@@ -61,6 +68,7 @@ class DeliveryAttemptRecord:
         else:
             require(evidence is None, "Unexpected acceptance evidence")
             values.require_machine_code(code)
+            validate_attempt_code(code, self.outcome)
 
     def _validate_evidence(self, completed: datetime) -> None:
         evidence = self.acceptance_evidence
@@ -112,8 +120,10 @@ def _validate_job_outcome(
     expected_evidence = last.acceptance_evidence if last else None
     require_type(evidence, type(expected_evidence))
     require(evidence == expected_evidence, "Invalid job acceptance evidence")
-    if status is Outcome.SUPPRESSED:
-        require(outcome in SUPPRESSIBLE_OUTCOMES, "Invalid suppressed history")
+    if status is Outcome.SUPPRESSED or (
+        status is Outcome.TERMINAL_FAILURE and outcome in SUPPRESSIBLE_OUTCOMES
+    ):
+        require(outcome in SUPPRESSIBLE_OUTCOMES, "Invalid terminal history")
         values.require_machine_code(reason)
     else:
         require(status is outcome, "Status conflicts with attempt history")

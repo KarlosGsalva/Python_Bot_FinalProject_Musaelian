@@ -1,106 +1,22 @@
 """Immutable lifecycle of a logical notification delivery job."""
 
 from dataclasses import dataclass, replace
-from datetime import datetime
-from typing import ClassVar, Final, Self
+from datetime import datetime, timedelta
+from typing import Self
 
 from notification.delivery.domain import attempt as history
-from notification.delivery.domain import values
+from notification.delivery.domain import decisions, values
 from notification.delivery.domain.attempt import DeliveryAttemptRecord as Attempt
 from notification.delivery.domain.attempt import TelegramAcceptanceEvidence as Evidence
+from notification.delivery.domain.classification import Failure
+from notification.delivery.domain.state import DeliveryState
 from notification.delivery.domain.values import DeliveryAttemptId as AttemptId
 from notification.delivery.domain.values import DeliveryOutcome as Outcome
-from notification.delivery.domain.values import at_or_after, require
-
-_TERMINAL = (Outcome.ACKNOWLEDGED, Outcome.TERMINAL_FAILURE, Outcome.SUPPRESSED)
+from notification.delivery.domain.values import at_or_after, require, require_state
 
 
 @dataclass(frozen=True, slots=True)
-class NotificationDeliveryJob:
-    job_id: values.NotificationJobId
-    intent: values.LogicalNotificationIntent
-    accepted_at: datetime
-    status: Outcome = Outcome.PENDING
-    attempts: tuple[Attempt, ...] = ()
-    acceptance_evidence: Evidence | None = None
-    broker_delivery_acknowledged_at: datetime | None = None
-    terminal_reason_code: str | None = None
-    updated_at: datetime | None = None
-    suppressed_at: datetime | None = None
-
-    can_retry_for_unknown_read_state: ClassVar[Final[bool]] = False
-
-    def __post_init__(self) -> None:
-        values.require_type(self.job_id, values.NotificationJobId)
-        values.require_type(self.intent, values.LogicalNotificationIntent)
-        values.require_type(self.status, Outcome)
-        accepted = values.utc(self.accepted_at)
-        object.__setattr__(self, "accepted_at", accepted)
-        latest = history.validate_history(
-            self.attempts,
-            accepted,
-            self.status,
-            self.acceptance_evidence,
-            self.terminal_reason_code,
-        )
-        if self.status is Outcome.SUPPRESSED:
-            latest = at_or_after(self.suppressed_at, latest)
-            object.__setattr__(self, "suppressed_at", latest)
-        else:
-            require(self.suppressed_at is None, "Unexpected suppression time")
-        broker_ack = self.broker_delivery_acknowledged_at
-        if broker_ack is not None:
-            broker_ack = at_or_after(broker_ack, accepted)
-            object.__setattr__(self, "broker_delivery_acknowledged_at", broker_ack)
-        updated = accepted if self.updated_at is None else values.utc(self.updated_at)
-        require(updated >= max(latest, broker_ack or accepted), "Regressed update")
-        object.__setattr__(self, "updated_at", updated)
-
-    @property
-    def has_broker_delivery_acknowledgement(self) -> bool:
-        return self.broker_delivery_acknowledged_at is not None
-
-    @property
-    def is_telegram_acknowledged(self) -> bool:
-        return self.status is Outcome.ACKNOWLEDGED
-
-    @property
-    def is_terminal(self) -> bool:
-        return self.status in _TERMINAL
-
-    @property
-    def allows_initial_attempt(self) -> bool:
-        return self.status is Outcome.PENDING and not self.attempts
-
-    @property
-    def is_outcome_unknown(self) -> bool:
-        return self.status is Outcome.UNKNOWN
-
-    @property
-    def has_ambiguous_attempt(self) -> bool:
-        return any(attempt.outcome is Outcome.UNKNOWN for attempt in self.attempts)
-
-    @property
-    def is_definite_failure(self) -> bool:
-        failures = (Outcome.RECOVERABLE_FAILURE, Outcome.TERMINAL_FAILURE)
-        return self.status in failures and not self.has_ambiguous_attempt
-
-    @property
-    def requires_retry_policy_decision(self) -> bool:
-        return self.status in history.RETRY_DECISION_OUTCOMES
-
-    def record_broker_delivery_acknowledgement(
-        self, *, acknowledged_at: datetime
-    ) -> Self:
-        """Keep the update time at least as recent as either delivery fact."""
-        ack = values.utc(acknowledged_at)
-        if self.broker_delivery_acknowledged_at == ack:
-            return self
-        if self.has_broker_delivery_acknowledgement:
-            raise values.NotificationStateError("Broker ack already recorded")
-        updated = max(self.updated_at or self.accepted_at, ack)
-        return replace(self, broker_delivery_acknowledged_at=ack, updated_at=updated)
-
+class NotificationDeliveryJob(DeliveryState):
     def start_attempt(
         self,
         attempt_id: AttemptId,
@@ -108,15 +24,87 @@ class NotificationDeliveryJob:
         destination_id: values.TelegramDestinationId,
         started_at: datetime,
     ) -> Self:
-        if not self.allows_initial_attempt:
-            raise values.NotificationStateError("Initial attempt is unavailable")
+        require_state(self.allows_initial_attempt)
+        result = decisions.dispatch(self, started_at)
+        require_state(isinstance(result, decisions.DispatchAuthorization))
+        return self._start(attempt_id, destination_id, started_at)
+
+    def start_retry_attempt(
+        self,
+        attempt_id: AttemptId,
+        *,
+        destination_id: values.TelegramDestinationId,
+        started_at: datetime,
+        authorization: decisions.DispatchAuthorization,
+    ) -> Self:
+        require_state(self.requires_retry_policy_decision)
+        values.require_type(authorization, decisions.DispatchAuthorization)
+        result = decisions.dispatch(self, started_at)
+        require_state(isinstance(result, decisions.DispatchAuthorization))
+        require(authorization == result)
+        return self._start(attempt_id, destination_id, started_at)
+
+    def _start(
+        self,
+        attempt_id: AttemptId,
+        destination_id: values.TelegramDestinationId,
+        started_at: datetime,
+    ) -> Self:
         started_at = at_or_after(started_at, self.updated_at or self.accepted_at)
-        channel = values.DeliveryChannel.TELEGRAM
         attempt = Attempt(
-            attempt_id, 1, channel, destination_id, started_at, Outcome.IN_PROGRESS
+            attempt_id,
+            self.attempt_count + 1,
+            values.DeliveryChannel.TELEGRAM,
+            destination_id,
+            started_at,
+            Outcome.IN_PROGRESS,
         )
         return replace(
-            self, status=attempt.outcome, attempts=(attempt,), updated_at=started_at
+            self,
+            status=attempt.outcome,
+            attempts=(*self.attempts, attempt),
+            updated_at=started_at,
+            next_attempt_at=None,
+            consecutive_revalidation_deferrals=0,
+            deferral_until=None,
+        )
+
+    def schedule_retry(
+        self, *, next_attempt_at: datetime, recorded_at: datetime
+    ) -> Self:
+        require_state(self.next_attempt_at is None)
+        decision = decisions.evaluate_retry(self, recorded_at)
+        return self._schedule(next_attempt_at, recorded_at, decision)
+
+    def record_revalidation_deferral(
+        self,
+        *,
+        next_attempt_at: datetime,
+        recorded_at: datetime,
+        deferral_count: int,
+        failure: Failure,
+        decision: decisions.Decision,
+    ) -> Self:
+        expected = decisions.evaluate_revalidation(self, recorded_at, failure)
+        require_state(expected.next_attempt_at is not None)
+        values.require_type(decision, decisions.Decision)
+        require(decision == expected)
+        values.require_type(deferral_count, int)
+        require(deferral_count == self.consecutive_revalidation_deferrals + 1)
+        return self._schedule(next_attempt_at, recorded_at, expected)
+
+    def _schedule(
+        self, due: datetime, recorded: datetime, decision: decisions.Decision
+    ) -> Self:
+        minimum = decision.next_attempt_at
+        require_state(minimum is not None and values.utc(due) < self.expires_at)
+        at_or_after(due, values.utc(minimum))
+        return replace(
+            self,
+            updated_at=recorded,
+            next_attempt_at=due,
+            deferral_until=minimum if decision.deferral_count else None,
+            consecutive_revalidation_deferrals=decision.deferral_count,
         )
 
     def record_telegram_acknowledgement(
@@ -139,10 +127,21 @@ class NotificationDeliveryJob:
         return self._finish(finished)
 
     def record_recoverable_failure(
-        self, attempt_id: AttemptId, *, failed_at: datetime, error_code: str
+        self,
+        attempt_id: AttemptId,
+        *,
+        failed_at: datetime,
+        error_code: str,
+        retry_after: timedelta | None = None,
     ) -> Self:
-        outcome = Outcome.RECOVERABLE_FAILURE
-        return self._fail(attempt_id, outcome, failed_at, error_code)
+        finished = replace(
+            self._active_attempt(attempt_id),
+            outcome=Outcome.RECOVERABLE_FAILURE,
+            completed_at=failed_at,
+            outcome_code=error_code,
+            retry_after=retry_after,
+        )
+        return self._finish(finished)
 
     def record_unknown_outcome(
         self, attempt_id: AttemptId, *, recorded_at: datetime, reason_code: str
@@ -155,12 +154,14 @@ class NotificationDeliveryJob:
         return self._fail(attempt_id, Outcome.TERMINAL_FAILURE, failed_at, error_code)
 
     def suppress(self, *, suppressed_at: datetime, reason_code: str) -> Self:
-        if self.status not in history.SUPPRESSIBLE_OUTCOMES:
-            raise values.NotificationStateError("Delivery cannot be suppressed")
+        require_state(self.status in history.SUPPRESSIBLE_OUTCOMES)
         updated = at_or_after(suppressed_at, self.updated_at or self.accepted_at)
         return replace(
             self,
             status=Outcome.SUPPRESSED,
+            next_attempt_at=None,
+            consecutive_revalidation_deferrals=0,
+            deferral_until=None,
             suppressed_at=updated,
             updated_at=updated,
             terminal_reason_code=reason_code,
@@ -193,5 +194,6 @@ class NotificationDeliveryJob:
             attempts=(*self.attempts[:-1], attempt),
             acceptance_evidence=attempt.acceptance_evidence,
             terminal_reason_code=reason,
+            terminated_at=observed if outcome is Outcome.TERMINAL_FAILURE else None,
             updated_at=updated,
         )
