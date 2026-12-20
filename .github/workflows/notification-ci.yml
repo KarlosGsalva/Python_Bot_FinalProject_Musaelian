@@ -81,6 +81,9 @@ jobs:
           module_paths = {
               "notification": "notification/__init__.py",
               "notification.delivery": "notification/delivery/__init__.py",
+              "notification.delivery.application": "notification/delivery/application/__init__.py",
+              "notification.delivery.application.acceptance": "notification/delivery/application/acceptance.py",
+              "notification.delivery.application.ports": "notification/delivery/application/ports.py",
               "notification.delivery.domain": "notification/delivery/domain/__init__.py",
               "notification.delivery.domain.values": "notification/delivery/domain/values.py",
               "notification.delivery.domain.attempt": "notification/delivery/domain/attempt.py",

@@ -10,6 +10,9 @@ def test_notification_import_is_isolated() -> None:
 
         import notification
         import notification.delivery
+        import notification.delivery.application
+        import notification.delivery.application.acceptance
+        import notification.delivery.application.ports
         import notification.delivery.domain
         import notification.delivery.domain.attempt
         import notification.delivery.domain.lifecycle
