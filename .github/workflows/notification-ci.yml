@@ -104,6 +104,10 @@ jobs:
               "notification.delivery.infrastructure.validation": "notification/delivery/infrastructure/validation.py",
               "notification.delivery.infrastructure.repository": "notification/delivery/infrastructure/repository.py",
               "notification.delivery.infrastructure.uow": "notification/delivery/infrastructure/uow.py",
+              "notification.delivery.infrastructure.errors": "notification/delivery/infrastructure/errors.py",
+              "notification.delivery.infrastructure.leases": "notification/delivery/infrastructure/leases.py",
+              "notification.delivery.infrastructure.claims": "notification/delivery/infrastructure/claims.py",
+              "notification.delivery.infrastructure.runner": "notification/delivery/infrastructure/runner.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()

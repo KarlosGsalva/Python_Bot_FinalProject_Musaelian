@@ -5,17 +5,24 @@ from types import TracebackType
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from notification.delivery.infrastructure.errors import translate
+from notification.delivery.infrastructure.leases import LeaseFence
 from notification.delivery.infrastructure.repository import (
     PostgresNotificationDeliveryRepository,
-    translate,
 )
 
 
 class PostgresNotificationDeliveryUnitOfWork:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        *,
+        fence: LeaseFence | None = None,
+    ) -> None:
         if not isinstance(sessions, async_sessionmaker) or not callable(sessions):
             raise TypeError("Expected async session factory")
         self._sessions = sessions
+        self._fence = fence
         self._jobs: PostgresNotificationDeliveryRepository | None = None
 
     @property
@@ -28,7 +35,7 @@ class PostgresNotificationDeliveryUnitOfWork:
         if self._jobs is not None:
             raise RuntimeError("Unit of work already active")
         self._session = self._sessions(autobegin=False)
-        self._jobs = PostgresNotificationDeliveryRepository(self._session)
+        self._jobs = PostgresNotificationDeliveryRepository(self._session, self._fence)
         try:
             await self.jobs.begin()
         except BaseException:
@@ -59,6 +66,8 @@ class PostgresNotificationDeliveryUnitOfWork:
         repo = self.jobs
         try:
             if self._session.in_transaction():
+                if self._fence:
+                    await self._fence.release(self._session)
                 await self._session.commit()
         except BaseException as error:
             await self.rollback()

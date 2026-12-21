@@ -13,6 +13,11 @@ from notification.delivery.infrastructure.tables import delivery_attempts, deliv
 type Row = Mapping[str, Any]
 type Parameters = dict[str, object]
 _MICROSECOND = timedelta(microseconds=1)
+_SNAPSHOT_COLUMNS = set(delivery_jobs.c.keys()) - {
+    "locked_by",
+    "lease_expires_at",
+    "claim_version",
+}
 
 
 def _integer(value: int, *, bits: int = 64, minimum: int = 1) -> int:
@@ -172,7 +177,7 @@ def restore_job(rows: Sequence[Row]) -> tuple[int, Job]:
     try:
         version = _integer(row["row_version"], bits=32)
         for other in rows[1:]:
-            v.require(all(other[key] == row[key] for key in delivery_jobs.c.keys()))
+            v.require(all(other[key] == row[key] for key in _SNAPSHOT_COLUMNS))
         if row["attempt_id"] is None:
             v.require(len(rows) == 1)
             fields = set(delivery_attempts.c.keys()) - {"job_id"}

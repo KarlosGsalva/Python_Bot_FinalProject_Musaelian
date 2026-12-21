@@ -66,9 +66,14 @@ def test_parameter_sets_and_metadata() -> None:
     jobs, attempts = tables.delivery_jobs, tables.delivery_attempts
     assert jobs.metadata is attempts.metadata is tables.NOTIFICATION_METADATA
     assert jobs.schema == "notification"
-    assert len(jobs.c) == 21 and len(attempts.c) == 11
+    assert len(jobs.c) == 24 and len(attempts.c) == 11
     data = mapping.job_insert_values(ACK)
-    assert data.keys() == set(jobs.c.keys()) - {"row_version"}
+    assert data.keys() == set(jobs.c.keys()) - {
+        "row_version",
+        "locked_by",
+        "claim_version",
+        "lease_expires_at",
+    }
     assert data["category"] == CATEGORY.name
     assert data["source_event_type"] == CATEGORY.value
     assert data["status"] == "ACKNOWLEDGED"

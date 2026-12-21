@@ -1,4 +1,4 @@
-"""Revision 0002 checks exercised through the restricted runtime role."""
+"""Revision 0003 checks exercised through the restricted runtime role."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -139,6 +139,24 @@ def test_job_constraints(database: NotificationDatabaseSettings) -> None:
     async def check() -> None:
         async with transaction(database) as session:
             for job, suffix, changes in [
+                (JOB, "claim_version", {"claim_version": -1}),
+                (JOB, "lease_pair", {"locked_by": "x"}),
+                (JOB, "lease_pair", {"lease_expires_at": NOW}),
+                (JOB, "lease_pair", {"locked_by": "x", "lease_expires_at": NOW}),
+                (
+                    JOB,
+                    "lease_pair",
+                    {
+                        "locked_by": "bad id",
+                        "lease_expires_at": NOW,
+                        "claim_version": 1,
+                    },
+                ),
+                (
+                    ACK,
+                    "terminal_unleased",
+                    {"locked_by": "x", "lease_expires_at": NOW, "claim_version": 1},
+                ),
                 (JOB, "category_event", {"category": "LISTING_MODERATION_REJECTED"}),
                 (JOB, "content_version", {"content_version": 0}),
                 (JOB, "correlation_id", {"correlation_id": "bad code"}),
@@ -288,6 +306,15 @@ def test_physical_columns_and_retention_index(
                 )
                 assert set(columns) == set(table.c.keys())
             assert "destination_id" not in jobs.c
+            for suffix, expression, status in [
+                ("claimable_due", "next_attempt_at, accepted_at", "PENDING"),
+                ("in_progress_recovery", "lease_expires_at, updated_at", "IN_PROGRESS"),
+            ]:
+                ddl = await session.scalar(
+                    sa.text("SELECT pg_get_indexdef(cast(:name as regclass))"),
+                    {"name": "notification.ix_delivery_jobs_" + suffix},
+                )
+                assert f"COALESCE({expression}), job_id) WHERE" in ddl and status in ddl
             checks = await session.scalars(
                 sa.text(
                     "SELECT conname FROM pg_constraint WHERE contype='c' "
