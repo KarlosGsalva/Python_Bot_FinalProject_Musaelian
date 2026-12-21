@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 from typing import Never
 
 import sqlalchemy as sa
-from psycopg.errors import UniqueViolation
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,31 +12,24 @@ from notification.delivery.application import ports
 from notification.delivery.domain import values as v
 from notification.delivery.domain.attempt import DeliveryAttemptRecord as Attempt
 from notification.delivery.domain.lifecycle import NotificationDeliveryJob as Job
-from notification.delivery.infrastructure import mapping, validation
+from notification.delivery.infrastructure import mapping, tables, validation
+from notification.delivery.infrastructure.errors import constraint, translate
+from notification.delivery.infrastructure.leases import LeaseFence, is_broker_ack_only
 from notification.delivery.infrastructure.tables import delivery_attempts as attempts
 from notification.delivery.infrastructure.tables import delivery_jobs as jobs
 
 
-def constraint(error: IntegrityError) -> str | None:
-    if isinstance(error.orig, UniqueViolation):
-        return error.orig.diag.constraint_name
-    return None
-
-
-def translate(error: IntegrityError) -> RuntimeError:
-    if constraint(error) == "uq_delivery_jobs_source_event_id":
-        return ports.DuplicateSourceEventError()
-    return ports.ConcurrentNotificationUpdateError()
-
-
 class PostgresNotificationDeliveryRepository:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, fence: LeaseFence | None = None) -> None:
         self._session = session
         self._active = True
+        self._fence = fence
         self._snapshots: dict[v.NotificationJobId, tuple[int, Job]] = {}
         self._staged_by_source: dict[v.SourceEventId, v.NotificationJobId] = {}
 
     def clear(self) -> None:
+        if self._fence:
+            self._fence.clear()
         self._snapshots.clear()
         self._staged_by_source.clear()
 
@@ -70,8 +62,14 @@ class PostgresNotificationDeliveryRepository:
         self._staged_by_source[job.intent.source_event_id] = job.job_id
         return job
 
-    async def get_by_id(self, job_id: v.NotificationJobId) -> Job | None:
+    async def _authorize(self, key: v.NotificationJobId | None = None) -> None:
         self._guard()
+        if self._fence and key != self._fence.lease.job_id:
+            await self.rollback()
+            raise ports.ConcurrentNotificationUpdateError("Stale delivery lease")
+
+    async def get_by_id(self, job_id: v.NotificationJobId) -> Job | None:
+        await self._authorize(job_id)
         v.require_type(job_id, v.NotificationJobId)
         await self._ensure_transaction()
         if job_id in self._snapshots:
@@ -81,7 +79,7 @@ class PostgresNotificationDeliveryRepository:
     async def get_by_source_event_id(
         self, source_event_id: v.SourceEventId
     ) -> Job | None:
-        self._guard()
+        await self._authorize()
         v.require_type(source_event_id, v.SourceEventId)
         await self._ensure_transaction()
         if key := self._staged_by_source.get(source_event_id):
@@ -89,12 +87,14 @@ class PostgresNotificationDeliveryRepository:
         return await self._load(jobs.c.source_event_id == source_event_id.value)
 
     async def _load(self, condition: sa.ColumnElement[bool]) -> Job | None:
-        query = (
-            sa.select(jobs, attempts)
-            .select_from(jobs.outerjoin(attempts, jobs.c.job_id == attempts.c.job_id))
-            .where(condition)
-            .order_by(attempts.c.attempt_number.asc())
-        )
+        if self._fence:
+            try:
+                await self._fence.lock(self._session)
+            except BaseException:
+                await self.rollback()
+                raise
+            condition = self._fence.lease.matches()
+        query = tables.AGGREGATE.where(condition)
         rows = (await self._session.execute(query)).mappings().all()
         if not rows:
             return None
@@ -135,6 +135,7 @@ class PostgresNotificationDeliveryRepository:
 
     async def add(self, job: Job) -> None:
         async with self._stage(job) as records:
+            await self._authorize()
             source = job.intent.source_event_id
             match = jobs.c.source_event_id == source.value
             if source in self._staged_by_source or await self._exists(match):
@@ -164,6 +165,7 @@ class PostgresNotificationDeliveryRepository:
 
     async def save(self, job: Job) -> None:
         async with self._stage(job) as records:
+            await self._authorize(job.job_id)
             snapshot = self._snapshots.get(job.job_id)
             if snapshot is None:
                 await self._reject(job.job_id)
@@ -175,6 +177,10 @@ class PostgresNotificationDeliveryRepository:
                 .values(mapping.job_update_values(job))
                 .values(row_version=jobs.c.row_version + 1)
             )
+            if self._fence:
+                update = self._fence.stage(update, previous, job)
+            elif not is_broker_ack_only(previous, job):
+                update = update.where(jobs.c.locked_by.is_(None))
             connection = await self._session.connection()
             if (await connection.execute(update)).rowcount != 1:
                 await self._reject(job.job_id)
@@ -186,15 +192,8 @@ class PostgresNotificationDeliveryRepository:
             self._remember(version + 1, job)
 
     async def _finish(self, key: v.NotificationJobId, attempt: Attempt) -> None:
-        update = (
-            attempts.update()
-            .where(
-                attempts.c.attempt_id == attempt.attempt_id.value,
-                attempts.c.job_id == key.value,
-                attempts.c.outcome == "IN_PROGRESS",
-            )
-            .values(mapping.attempt_completion_values(attempt))
-        )
+        update = tables.FINISH_ACTIVE.values(mapping.attempt_completion_values(attempt))
+        params = {"active_id": attempt.attempt_id.value, "parent_id": key.value}
         connection = await self._session.connection()
-        if (await connection.execute(update)).rowcount != 1:
+        if (await connection.execute(update, params)).rowcount != 1:
             raise ports.ConcurrentNotificationUpdateError()

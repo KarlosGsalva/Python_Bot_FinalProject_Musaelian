@@ -25,7 +25,7 @@ from notification.db.settings import (
 )
 
 pytestmark = pytest.mark.postgres
-HEAD = ("0002", {"alembic_version", "delivery_jobs", "delivery_attempts"})
+HEAD = ("0003", {"alembic_version", "delivery_jobs", "delivery_attempts"})
 IMMUTABLE = {
     "delivery_jobs": (
         "job_id",
@@ -108,14 +108,18 @@ def test_migration_round_trip_and_guards(
 ) -> None:
     config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
     head = ScriptDirectory.from_config(config).get_current_head()
-    assert head == "0002"
+    assert head == "0003"
 
     command.upgrade(config, "head")
     assert asyncio.run(_read_schema()) == HEAD
     command.downgrade(config, "0001")
     assert asyncio.run(_read_schema()) == ("0001", {"alembic_version"})
     command.upgrade(config, "0002")
+    assert asyncio.run(_read_schema()) == ("0002", HEAD[1])
+    command.upgrade(config, "0003")
     assert asyncio.run(_read_schema()) == HEAD
+    command.downgrade(config, "0002")
+    assert asyncio.run(_read_schema()) == ("0002", HEAD[1])
     command.downgrade(config, "0001")
     assert asyncio.run(_read_schema()) == ("0001", {"alembic_version"})
     command.downgrade(config, "base")
