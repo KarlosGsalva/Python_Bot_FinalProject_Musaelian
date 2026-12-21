@@ -1,0 +1,22 @@
+name: notification-db
+
+services:
+  notification-db:
+    image: postgres:17-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
+    environment:
+      POSTGRES_PASSWORD: ${NOTIFICATION_POSTGRES_PASSWORD:?Set a local Notification bootstrap password}
+      NOTIFICATION_MIGRATOR_PASSWORD: ${NOTIFICATION_MIGRATOR_PASSWORD:?Set the Notification migrator password}
+      NOTIFICATION_APP_PASSWORD: ${NOTIFICATION_APP_PASSWORD:?Set the Notification runtime password}
+    ports:
+      - "127.0.0.1:${NOTIFICATION_DB_PORT:-5433}:5432"
+    volumes:
+      - notification_db_data:/var/lib/postgresql/data
+      - ./notification-postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "notification"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  notification_db_data:

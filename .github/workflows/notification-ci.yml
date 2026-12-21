@@ -60,7 +60,7 @@ jobs:
       - name: Unit tests and core line coverage
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.notification-line" \
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres" \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/notification/tests \
             --cov --cov-config=services/notification/pyproject.toml \
             --cov-report=term-missing --cov-fail-under=90
@@ -80,6 +80,9 @@ jobs:
           site_packages = Path(get_path("purelib")).resolve()
           module_paths = {
               "notification": "notification/__init__.py",
+              "notification.db": "notification/db/__init__.py",
+              "notification.db.engine": "notification/db/engine.py",
+              "notification.db.settings": "notification/db/settings.py",
               "notification.delivery": "notification/delivery/__init__.py",
               "notification.delivery.application": "notification/delivery/application/__init__.py",
               "notification.delivery.application.acceptance": "notification/delivery/application/acceptance.py",
@@ -100,7 +103,20 @@ jobs:
               installed_path = Path(import_module(module_name).__file__).resolve()
               assert installed_path == site_packages / relative_path, installed_path
           installed = {dist.name.lower().replace("_", "-") for dist in distributions()}
-          assert installed == {"notification"}, installed
+          expected = {
+              "notification",
+              "alembic",
+              "greenlet",
+              "mako",
+              "markupsafe",
+              "psycopg",
+              "psycopg-binary",
+              "sqlalchemy",
+              "typing-extensions",
+          }
+          assert installed == expected, installed ^ expected
+          for module in ("sqlalchemy", "psycopg", "alembic", "greenlet"):
+              import_module(module)
           print(f"Verified Notification wheel imports from {site_packages}")
           PY
 
@@ -134,7 +150,7 @@ jobs:
       - name: Core branch coverage
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.notification-branch" \
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres" \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/notification/tests \
             --cov --cov-config=services/notification/pyproject.toml \
             --cov-branch --cov-report=term-missing -W error::pytest_cov.PytestCovWarning

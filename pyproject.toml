@@ -24,7 +24,7 @@ members = ["services/marketplace", "services/telegram_gateway", "services/notifi
 [tool.pytest]
 addopts = ["--import-mode=importlib"]
 markers = [
-    "postgres: requires disposable Marketplace PostgreSQL test URLs",
+    "postgres: requires disposable PostgreSQL test URLs",
     "redis: requires disposable Marketplace Redis test URL",
 ]
 strict_markers = true
