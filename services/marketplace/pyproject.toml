@@ -3,6 +3,7 @@ name = "marketplace"
 version = "0.1.0"
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "aio-pika==10.2.7",
     "alembic==1.20.1",
     "fastapi==0.168.0",
     "psycopg[binary]==3.3.10",
