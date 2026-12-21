@@ -60,7 +60,7 @@ jobs:
       - name: Unit tests and core line coverage
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.notification-line" \
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres and not rabbitmq" \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/notification/tests \
             --cov --cov-config=services/notification/pyproject.toml \
             --cov-report=term-missing --cov-fail-under=90
@@ -107,25 +107,36 @@ jobs:
               "notification.delivery.infrastructure.errors": "notification/delivery/infrastructure/errors.py",
               "notification.delivery.infrastructure.leases": "notification/delivery/infrastructure/leases.py",
               "notification.delivery.infrastructure.claims": "notification/delivery/infrastructure/claims.py",
+              "notification.delivery.infrastructure.envelope": "notification/delivery/infrastructure/envelope.py",
               "notification.delivery.infrastructure.runner": "notification/delivery/infrastructure/runner.py",
+              "notification.rabbitmq": "notification/rabbitmq/__init__.py",
+              "notification.rabbitmq.protocols": "notification/rabbitmq/protocols.py",
+              "notification.rabbitmq.settings": "notification/rabbitmq/settings.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
               assert installed_path == site_packages / relative_path, installed_path
           installed = {dist.name.lower().replace("_", "-") for dist in distributions()}
           expected = {
-              "notification",
+              "aio-pika",
+              "aiormq",
               "alembic",
               "greenlet",
+              "idna",
               "mako",
               "markupsafe",
+              "multidict",
+              "notification",
+              "pamqp",
+              "propcache",
               "psycopg",
               "psycopg-binary",
               "sqlalchemy",
               "typing-extensions",
+              "yarl",
           }
           assert installed == expected, installed ^ expected
-          for module in ("sqlalchemy", "psycopg", "alembic", "greenlet"):
+          for module in ("aio_pika", "aiormq", "alembic", "greenlet", "pamqp", "psycopg", "sqlalchemy", "yarl"):
               import_module(module)
           print(f"Verified Notification wheel imports from {site_packages}")
           PY
@@ -160,7 +171,7 @@ jobs:
       - name: Core branch coverage
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.notification-branch" \
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres and not rabbitmq" \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/notification/tests \
             --cov --cov-config=services/notification/pyproject.toml \
             --cov-branch --cov-report=term-missing -W error::pytest_cov.PytestCovWarning
