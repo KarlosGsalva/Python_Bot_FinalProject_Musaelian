@@ -1,0 +1,27 @@
+name: marketplace-rabbitmq
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.4-alpine@sha256:7238c0fb55d0f18f338b675113e8d09222a2bf9749cd3bccc74e88a8fae99151
+    hostname: rabbitmq
+    entrypoint: /usr/local/lib/marketplace-rabbitmq/entrypoint.sh
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./rabbitmq:/usr/local/lib/marketplace-rabbitmq:ro
+    tmpfs:
+      - /tmp
+    environment:
+      MARKETPLACE_RABBITMQ_PASSWORD: ${MARKETPLACE_RABBITMQ_PASSWORD:?required}
+      NOTIFICATION_RABBITMQ_PASSWORD: ${NOTIFICATION_RABBITMQ_PASSWORD:?required}
+      MARKETPLACE_TEST_RABBITMQ_PASSWORD: ${MARKETPLACE_TEST_RABBITMQ_PASSWORD:?required}
+      NOTIFICATION_TEST_RABBITMQ_PASSWORD: ${NOTIFICATION_TEST_RABBITMQ_PASSWORD:?required}
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_port_connectivity"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  rabbitmq_data:
