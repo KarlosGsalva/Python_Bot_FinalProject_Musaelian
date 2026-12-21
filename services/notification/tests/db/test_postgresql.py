@@ -25,6 +25,29 @@ from notification.db.settings import (
 )
 
 pytestmark = pytest.mark.postgres
+HEAD = ("0002", {"alembic_version", "delivery_jobs", "delivery_attempts"})
+IMMUTABLE = {
+    "delivery_jobs": (
+        "job_id",
+        "source_event_id",
+        "source_event_type",
+        "category",
+        "recipient_user_id",
+        "target_entity_id",
+        "content_version",
+        "occurred_at",
+        "correlation_id",
+        "accepted_at",
+    ),
+    "delivery_attempts": (
+        "attempt_id",
+        "job_id",
+        "attempt_number",
+        "channel",
+        "destination_id",
+        "started_at",
+    ),
+}
 
 
 async def _read_schema() -> tuple[str | None, set[str]]:
@@ -42,13 +65,13 @@ async def _read_schema() -> tuple[str | None, set[str]]:
                     "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis')"
                 )
             )
-            owner = await connection.scalar(
+            owners = await connection.scalars(
                 text(
                     "SELECT relowner::regrole::text FROM pg_class "
-                    "WHERE oid = 'notification.alembic_version'::regclass"
+                    "WHERE relnamespace = 'notification'::regnamespace"
                 )
             )
-            assert owner == "notification_migrator"
+            assert set(owners) == {"notification_migrator"}
             version = await connection.scalar(
                 text("SELECT version_num FROM notification.alembic_version")
             )
@@ -85,14 +108,20 @@ def test_migration_round_trip_and_guards(
 ) -> None:
     config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
     head = ScriptDirectory.from_config(config).get_current_head()
-    assert head == "0001"
+    assert head == "0002"
 
     command.upgrade(config, "head")
+    assert asyncio.run(_read_schema()) == HEAD
+    command.downgrade(config, "0001")
+    assert asyncio.run(_read_schema()) == ("0001", {"alembic_version"})
+    command.upgrade(config, "0002")
+    assert asyncio.run(_read_schema()) == HEAD
+    command.downgrade(config, "0001")
     assert asyncio.run(_read_schema()) == ("0001", {"alembic_version"})
     command.downgrade(config, "base")
     assert asyncio.run(_read_schema()) == (None, {"alembic_version"})
     command.upgrade(config, "head")
-    assert asyncio.run(_read_schema()) == ("0001", {"alembic_version"})
+    assert asyncio.run(_read_schema()) == HEAD
 
     with pytest.raises(RuntimeError, match="live database connection"):
         command.upgrade(config, "head", sql=True)
@@ -115,7 +144,7 @@ def test_live_alembic_role_guard_rejects_runtime_role(
 ) -> None:
     config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
     command.upgrade(config, "head")
-    assert asyncio.run(_read_schema()) == ("0001", {"alembic_version"})
+    assert asyncio.run(_read_schema()) == HEAD
 
     with monkeypatch.context() as override:
         override.setattr(
@@ -125,7 +154,7 @@ def test_live_alembic_role_guard_rejects_runtime_role(
         with pytest.raises(ValueError, match="notification_migrator"):
             command.downgrade(config, "base")
 
-    assert asyncio.run(_read_schema()) == ("0001", {"alembic_version"})
+    assert asyncio.run(_read_schema()) == HEAD
 
 
 async def _assert_insufficient_privilege(
@@ -170,6 +199,17 @@ async def _verify_runtime_and_least_privilege(
                 text("SELECT has_schema_privilege('notification', 'CREATE')")
             )
 
+        for table, columns in IMMUTABLE.items():
+            await _assert_insufficient_privilege(
+                app_engine, f"DELETE FROM notification.{table}"
+            )
+            await _assert_insufficient_privilege(
+                app_engine, f"TRUNCATE notification.{table}"
+            )
+            for column in columns:
+                await _assert_insufficient_privilege(
+                    app_engine, f"UPDATE notification.{table} SET {column} = {column}"
+                )
         for statement in (
             "CREATE TABLE notification.forbidden (id integer)",
             "CREATE TABLE public.forbidden (id integer)",
