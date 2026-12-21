@@ -1,0 +1,1 @@
+"""Marketplace RabbitMQ configuration."""

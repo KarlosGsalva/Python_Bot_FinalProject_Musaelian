@@ -26,6 +26,7 @@ addopts = ["--import-mode=importlib"]
 markers = [
     "postgres: requires disposable PostgreSQL test URLs",
     "redis: requires disposable Marketplace Redis test URL",
+    "rabbitmq: requires disposable RabbitMQ test URLs",
 ]
 strict_markers = true
 testpaths = ["services/marketplace/tests", "services/telegram_gateway/tests", "services/notification/tests"]

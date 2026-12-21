@@ -60,7 +60,7 @@ jobs:
       - name: Unit tests and core line coverage
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.marketplace-line" \
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres and not redis" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres and not redis and not rabbitmq" \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/marketplace/tests \
             --cov --cov-config=pyproject.toml --cov-report=term-missing --cov-fail-under=90
 
@@ -99,6 +99,7 @@ jobs:
               "marketplace.db.engine": "marketplace/db/engine.py",
               "marketplace.redis.settings": "marketplace/redis/settings.py",
               "marketplace.redis.client": "marketplace/redis/client.py",
+              "marketplace.rabbitmq.settings": "marketplace/rabbitmq/settings.py",
               "marketplace.identity.infrastructure.tables": "marketplace/identity/infrastructure/tables.py",
               "marketplace.identity.infrastructure.mapping": "marketplace/identity/infrastructure/mapping.py",
               "marketplace.identity.infrastructure.repository": "marketplace/identity/infrastructure/repository.py",
@@ -153,6 +154,8 @@ jobs:
               "marketplace.outbox.application": "marketplace/outbox/application.py",
               "marketplace.outbox.infrastructure.tables": "marketplace/outbox/infrastructure/tables.py",
               "marketplace.outbox.infrastructure.repository": "marketplace/outbox/infrastructure/repository.py",
+              "marketplace.outbox.infrastructure.rabbitmq_envelope": "marketplace/outbox/infrastructure/rabbitmq_envelope.py",
+              "marketplace.outbox.infrastructure.rabbitmq_publisher": "marketplace/outbox/infrastructure/rabbitmq_publisher.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
@@ -160,11 +163,11 @@ jobs:
           assert files("marketplace.discovery.infrastructure").joinpath("city_seed.json").is_file()
           installed = {dist.metadata["Name"].lower().replace("_", "-") for dist in distributions()}
           required = {"marketplace", "sqlalchemy", "psycopg", "psycopg-binary", "alembic", "greenlet", "redis"}
-          required.update({"fastapi", "pydantic", "uvicorn"})
+          required.update({"fastapi", "pydantic", "uvicorn", "aio-pika", "aiormq", "pamqp"})
           dev = {"httpx", "pytest", "pytest-cov", "coverage", "ruff", "ty"}
           assert required <= installed, required - installed
           assert installed.isdisjoint(dev), installed & dev
-          for module in ("sqlalchemy", "psycopg", "alembic", "greenlet", "redis.asyncio", "fastapi", "pydantic", "uvicorn"):
+          for module in ("sqlalchemy", "psycopg", "alembic", "greenlet", "redis.asyncio", "fastapi", "pydantic", "uvicorn", "aio_pika"):
               import_module(module)
           print(f"Verified Marketplace wheel imports from {site_packages}")
           PY
@@ -199,7 +202,7 @@ jobs:
       - name: Core branch coverage
         run: |
           COVERAGE_FILE="$RUNNER_TEMP/.coverage.marketplace-branch" \
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres and not redis" \
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "not postgres and not redis and not rabbitmq" \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" services/marketplace/tests \
             --cov --cov-config=pyproject.toml --cov-branch --cov-report=term-missing \
             -W error::pytest_cov.PytestCovWarning
@@ -270,7 +273,7 @@ jobs:
 
       - name: Run PostgreSQL tests and reject skipped or empty suites
         run: |
-          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m postgres services/marketplace/tests \
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "postgres and not rabbitmq" services/marketplace/tests \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/postgres-junit.xml"
           "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/postgres-junit.xml" <<'PY'
           import sys
