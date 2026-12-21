@@ -102,6 +102,8 @@ jobs:
               "notification.delivery.infrastructure.tables": "notification/delivery/infrastructure/tables.py",
               "notification.delivery.infrastructure.mapping": "notification/delivery/infrastructure/mapping.py",
               "notification.delivery.infrastructure.validation": "notification/delivery/infrastructure/validation.py",
+              "notification.delivery.infrastructure.repository": "notification/delivery/infrastructure/repository.py",
+              "notification.delivery.infrastructure.uow": "notification/delivery/infrastructure/uow.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
