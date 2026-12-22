@@ -621,6 +621,7 @@ def test_runtime_moderation_commands_postgres(
     monkeypatch.setattr(logging.getLogger("uvicorn.access"), "disabled", False)
     env = {
         "MARKETPLACE_GATEWAY_SERVICE_TOKEN": "test",
+        "MARKETPLACE_NOTIFICATION_SERVICE_TOKEN": "test-notification",
         "MARKETPLACE_REQUIRED_TERMS_VERSION": "terms",
         "MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION": "privacy",
         "MARKETPLACE_DATABASE_URL": clean_http_database.database_url,

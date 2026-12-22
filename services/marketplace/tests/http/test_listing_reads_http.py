@@ -325,6 +325,7 @@ async def test_runtime_registers_contract_routes() -> None:
     app = create_runtime_app(
         {
             "MARKETPLACE_GATEWAY_SERVICE_TOKEN": TOKEN,
+            "MARKETPLACE_NOTIFICATION_SERVICE_TOKEN": f"{TOKEN}-ntf",
             "MARKETPLACE_REQUIRED_TERMS_VERSION": "terms",
             "MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION": "privacy",
             "MARKETPLACE_DATABASE_URL": "postgresql+psycopg://app:dummy@localhost/test",

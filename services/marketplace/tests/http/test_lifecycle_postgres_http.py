@@ -62,6 +62,7 @@ def runtime_env(
     monkeypatch.setattr(app, "create_redis_client", lambda _settings: redis)
     return {
         "MARKETPLACE_GATEWAY_SERVICE_TOKEN": TOKEN,
+        "MARKETPLACE_NOTIFICATION_SERVICE_TOKEN": f"{TOKEN}-ntf",
         "MARKETPLACE_REQUIRED_TERMS_VERSION": VERSIONS.terms_version,
         "MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION": VERSIONS.privacy_notice_version,
         "MARKETPLACE_DATABASE_URL": database_settings.database_url,
