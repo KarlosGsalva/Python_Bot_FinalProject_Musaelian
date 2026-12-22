@@ -23,8 +23,9 @@ from marketplace.http.drafts import DraftEndpoints
 from marketplace.http.identity import install_identity_routes
 from marketplace.http.lifecycle import install_lifecycle_routes
 from marketplace.http.listing_reads import install_listing_read_routes
-from marketplace.http.logging import configure_http_logging, request_correlation_id
+from marketplace.http.logging import configure_http_logging
 from marketplace.http.moderation import install_moderation_routes
+from marketplace.http.notifications import install_notification_routes
 from marketplace.http.security import error_response, install_security
 from marketplace.http.settings import MarketplaceHttpSettings
 from marketplace.identity.application.grants import ModeratorGrantService
@@ -39,11 +40,11 @@ from marketplace.listings.application.lifecycle import ListingLifecycleService
 from marketplace.listings.application.moderation import ListingModerationService
 from marketplace.listings.application.ports import ListingDraftUnitOfWork
 from marketplace.listings.application.reads import ListingReadService
+from marketplace.listings.application.revalidation import (
+    ModerationNotificationRevalidationService,
+)
 from marketplace.listings.application.submission import ListingSubmissionService
 from marketplace.listings.domain import values
-from marketplace.listings.infrastructure.moderation_repository import (
-    PostgresModerationUnitOfWork,
-)
 from marketplace.listings.infrastructure.read_repository import (
     PostgresListingReadUnitOfWork,
 )
@@ -66,6 +67,7 @@ def create_app(
     moderation_service: ListingModerationService | None = None,
     lifecycle_service: ListingLifecycleService | None = None,
     listing_read_service: ListingReadService | None = None,
+    revalidation_service: ModerationNotificationRevalidationService | None = None,
 ) -> FastAPI:
     app = runtime.create_http_app(lifespan)
     install_security(app, settings)
@@ -76,6 +78,7 @@ def create_app(
     install_moderation_routes(app, settings, submission_service, moderation_service)
     install_lifecycle_routes(app, settings, lifecycle_service)
     install_listing_read_routes(app, settings, listing_read_service)
+    install_notification_routes(app, settings, revalidation_service)
     _install_probes(app, readiness_check)
     return app
 
@@ -136,7 +139,6 @@ def _compose_runtime_app(
     sessions = create_session_factory(engine)
     factory = partial(PostgresIdentityUnitOfWork, sessions)
     rate_limiter = PreventiveRateLimitService(RedisRateLimitStore(redis))
-    read_uow = partial(PostgresListingReadUnitOfWork, sessions)
     return create_app(
         settings=settings,
         identity_service=IdentityService(
@@ -150,13 +152,10 @@ def _compose_runtime_app(
         lifespan=partial(runtime.runtime_lifespan, engine=engine, redis=redis),
         listing_uow_factory=partial(PostgresListingDraftUnitOfWork, sessions),
         submission_service=runtime.runtime_submission_service(sessions, rate_limiter),
-        moderation_service=ListingModerationService(
-            lambda: PostgresModerationUnitOfWork(
-                sessions, correlation_id=request_correlation_id()
-            ),
-            clock=lambda: datetime.now(UTC),
-            decision_id_factory=lambda: values.ModerationDecisionId(uuid4()),
-        ),
+        moderation_service=runtime.runtime_moderation_service(sessions),
         lifecycle_service=runtime.runtime_lifecycle_service(sessions),
-        listing_read_service=ListingReadService(read_uow),
+        listing_read_service=ListingReadService(
+            partial(PostgresListingReadUnitOfWork, sessions)
+        ),
+        revalidation_service=runtime.runtime_revalidation_service(sessions),
     )

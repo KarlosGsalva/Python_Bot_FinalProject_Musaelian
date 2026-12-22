@@ -29,6 +29,7 @@ pytestmark = pytest.mark.anyio
 LEVEL = "MARKETPLACE_LOG_LEVEL"
 ENV = {
     "MARKETPLACE_GATEWAY_SERVICE_TOKEN": "fixture-credential",
+    "MARKETPLACE_NOTIFICATION_SERVICE_TOKEN": "fixture-notification-credential",
     "MARKETPLACE_REQUIRED_TERMS_VERSION": "terms-fixture",
     "MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION": "privacy-fixture",
 }

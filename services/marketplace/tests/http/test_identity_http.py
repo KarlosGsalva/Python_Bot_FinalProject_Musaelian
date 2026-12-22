@@ -32,9 +32,15 @@ from marketplace.identity.domain.user import RegisteredUser
 from marketplace.identity.domain.values import TelegramUserId, UserId
 
 TOKEN = "MARKETPLACE_GATEWAY_SERVICE_TOKEN"
+NTF_TOKEN = "MARKETPLACE_NOTIFICATION_SERVICE_TOKEN"
 TERMS = "MARKETPLACE_REQUIRED_TERMS_VERSION"
 PRIVACY = "MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION"
-ENV = {TOKEN: "test!~", TERMS: "terms-v1", PRIVACY: "privacy-v1"}
+ENV = {
+    TOKEN: "test!~",
+    NTF_TOKEN: "ntf!~",
+    TERMS: "terms-v1",
+    PRIVACY: "privacy-v1",
+}
 pytestmark = pytest.mark.anyio
 ENTER = "/api/v1/identity/enter"
 REGISTER = "/api/v1/identity/register"

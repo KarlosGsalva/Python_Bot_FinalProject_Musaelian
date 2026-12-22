@@ -14,10 +14,20 @@ from starlette.types import Lifespan
 from marketplace.http.logging import request_correlation_id
 from marketplace.identity.application.rate_limits import PreventiveRateLimitService
 from marketplace.listings.application.lifecycle import ListingLifecycleService
+from marketplace.listings.application.moderation import ListingModerationService
+from marketplace.listings.application.revalidation import (
+    ModerationNotificationRevalidationService,
+)
 from marketplace.listings.application.submission import ListingSubmissionService
 from marketplace.listings.domain import values
 from marketplace.listings.domain.eligibility import ListingAdminActionId
 from marketplace.listings.infrastructure import lifecycle_repository
+from marketplace.listings.infrastructure.moderation_repository import (
+    PostgresModerationUnitOfWork,
+)
+from marketplace.listings.infrastructure.revalidation_uow import (
+    PostgresNotificationRevalidationUnitOfWork,
+)
 from marketplace.listings.infrastructure.submission_repository import (
     PostgresListingSubmissionUnitOfWork,
 )
@@ -63,4 +73,24 @@ def runtime_lifecycle_service(
         ),
         clock=lambda: datetime.now(UTC),
         audit_id_factory=lambda: ListingAdminActionId(uuid4()),
+    )
+
+
+def runtime_moderation_service(
+    sessions: async_sessionmaker[AsyncSession],
+) -> ListingModerationService:
+    return ListingModerationService(
+        lambda: PostgresModerationUnitOfWork(
+            sessions, correlation_id=request_correlation_id()
+        ),
+        clock=lambda: datetime.now(UTC),
+        decision_id_factory=lambda: values.ModerationDecisionId(uuid4()),
+    )
+
+
+def runtime_revalidation_service(
+    sessions: async_sessionmaker[AsyncSession],
+) -> ModerationNotificationRevalidationService:
+    return ModerationNotificationRevalidationService(
+        partial(PostgresNotificationRevalidationUnitOfWork, sessions)
     )

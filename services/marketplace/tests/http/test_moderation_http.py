@@ -541,6 +541,7 @@ async def test_denied_queue_does_not_read_or_disclose_entries(actor: int) -> Non
 async def test_runtime_installs_routes_and_submits_through_production_redis() -> None:
     env = {
         "MARKETPLACE_GATEWAY_SERVICE_TOKEN": TOKEN,
+        "MARKETPLACE_NOTIFICATION_SERVICE_TOKEN": f"{TOKEN}-ntf",
         "MARKETPLACE_REQUIRED_TERMS_VERSION": "terms",
         "MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION": "privacy",
         "MARKETPLACE_DATABASE_URL": "postgresql+psycopg://app:dummy@localhost/test",

@@ -93,6 +93,8 @@ jobs:
               "marketplace.http.drafts": "marketplace/http/drafts.py",
               "marketplace.http.moderation_schemas": "marketplace/http/moderation_schemas.py",
               "marketplace.http.moderation": "marketplace/http/moderation.py",
+              "marketplace.http.notification_schemas": "marketplace/http/notification_schemas.py",
+              "marketplace.http.notifications": "marketplace/http/notifications.py",
               "marketplace.http.lifecycle": "marketplace/http/lifecycle.py",
               "marketplace.http.lifecycle_schemas": "marketplace/http/lifecycle_schemas.py",
               "marketplace.db.settings": "marketplace/db/settings.py",

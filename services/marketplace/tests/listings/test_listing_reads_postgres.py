@@ -79,6 +79,7 @@ def runtime(
     return app.create_runtime_app(
         {
             "MARKETPLACE_GATEWAY_SERVICE_TOKEN": TOKEN,
+            "MARKETPLACE_NOTIFICATION_SERVICE_TOKEN": f"{TOKEN}-ntf",
             "MARKETPLACE_REQUIRED_TERMS_VERSION": VERSIONS.terms_version,
             "MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION": VERSIONS.privacy_notice_version,
             "MARKETPLACE_DATABASE_URL": database_settings.database_url,

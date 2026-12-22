@@ -22,10 +22,13 @@ from marketplace.http.settings import MarketplaceHttpSettings
 from marketplace.identity.application import ports, rate_limits
 from marketplace.identity.domain import permissions, values
 from marketplace.listings.application import ports as listing_ports
+from marketplace.listings.application import revalidation_ports
 from marketplace.listings.domain import lifecycle, moderation, money, submission
 from marketplace.listings.domain.values import ListingValidationError
 
 _TRACE = "X-Correlation-Id"
+_NOTIFICATION_PATHS = frozenset({"/api/v1/internal/notifications/revalidate"})
+_ACTOR_HEADER_PREFIX = "x-actor-telegram-"
 _ERRORS = {
     values.IdentityValidationError: (400, "VALIDATION_ERROR"),
     ListingValidationError: (400, "VALIDATION_ERROR"),
@@ -33,6 +36,7 @@ _ERRORS = {
     location.LocationValidationError: (400, "VALIDATION_ERROR"),
     location.UnknownCityError: (400, "VALIDATION_ERROR"),
     location.InactiveCityError: (400, "VALIDATION_ERROR"),
+    revalidation_ports.RevalidationValidationError: (400, "VALIDATION_ERROR"),
     RequestValidationError: (422, "VALIDATION_ERROR"),
     values.ActorMismatchError: (403, "ACTOR_MISMATCH"),
     values.RequiredLegalRecordsError: (403, "LEGAL_RECORDS_REQUIRED"),
@@ -55,6 +59,8 @@ _ERRORS = {
     lifecycle.ListingLifecycleStateError: (409, "CONFLICT"),
     rate_limits.RateLimitExceededError: (429, "RATE_LIMITED"),
     rate_limits.RateLimiterUnavailableError: (503, "UNAVAILABLE"),
+    revalidation_ports.RevalidationStorageUnavailableError: (503, "UNAVAILABLE"),
+    revalidation_ports.CorruptedRevalidationStateError: (500, "UNAVAILABLE"),
 }
 
 
@@ -68,11 +74,26 @@ def authenticate(headers: Headers, settings: MarketplaceHttpSettings) -> str:
     credentials = headers.getlist("authorization")
     if len(credentials) == 1 and credentials[0].startswith("Bearer "):
         token = credentials[0].removeprefix("Bearer ")
-        if token.isascii() and hmac.compare_digest(
-            token, settings.gateway_service_token
-        ):
-            return "telegram_gateway"
+        if token.isascii():
+            is_gw = hmac.compare_digest(token, settings.gateway_service_token)
+            ntf = settings.notification_service_token
+            is_ntf = ntf is not None and hmac.compare_digest(token, ntf)
+            if is_gw:
+                return "telegram_gateway"
+            if is_ntf:
+                return "notification_service"
     raise HTTPException(401)
+
+
+def _authorize_scope(caller: str, path: str, headers: Headers) -> None:
+    if caller == "notification_service":
+        if path not in _NOTIFICATION_PATHS or any(
+            name.lower().startswith(_ACTOR_HEADER_PREFIX) for name in headers
+        ):
+            raise HTTPException(403)
+        return
+    if path == "/api/v1/internal" or path.startswith("/api/v1/internal/"):
+        raise HTTPException(403)
 
 
 def trusted_actor(headers: Headers) -> values.TrustedTelegramIdentity:
@@ -140,7 +161,9 @@ async def _dispatch(
         if path.startswith(root + "/"):
             path = path.removeprefix(root)
         if path.startswith("/api/v1/"):
-            request.state.caller = authenticate(request.headers, settings)
+            caller = authenticate(request.headers, settings)
+            request.state.caller = caller
+            _authorize_scope(caller, path, request.headers)
         return await call_next(request)
     except Exception as exc:
         # Handle unexpected failures here so the server never logs a raw traceback.
