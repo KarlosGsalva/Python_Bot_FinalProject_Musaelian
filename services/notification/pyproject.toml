@@ -3,6 +3,7 @@ name = "notification"
 version = "0.1.0"
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "aio-pika==10.2.7",
     "alembic==1.20.1",
     "psycopg[binary]==3.3.10",
     "sqlalchemy[asyncio]==2.1.10",
