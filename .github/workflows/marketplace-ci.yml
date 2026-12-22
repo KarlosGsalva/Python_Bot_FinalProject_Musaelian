@@ -139,6 +139,8 @@ jobs:
               "marketplace.listings.application.lifecycle": "marketplace/listings/application/lifecycle.py",
               "marketplace.listings.application.submission": "marketplace/listings/application/submission.py",
               "marketplace.listings.infrastructure.read_repository": "marketplace/listings/infrastructure/read_repository.py",
+              "marketplace.listings.infrastructure.revalidation_repository": "marketplace/listings/infrastructure/revalidation_repository.py",
+              "marketplace.listings.infrastructure.revalidation_uow": "marketplace/listings/infrastructure/revalidation_uow.py",
               "marketplace.listings.infrastructure.tables": "marketplace/listings/infrastructure/tables.py",
               "marketplace.listings.infrastructure.mapping": "marketplace/listings/infrastructure/mapping.py",
               "marketplace.listings.infrastructure.repository": "marketplace/listings/infrastructure/repository.py",
