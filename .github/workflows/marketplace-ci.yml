@@ -420,3 +420,146 @@ jobs:
           MARKETPLACE_TEST_REDIS_PASSWORD: marketplace-test-teardown
           GATEWAY_TEST_REDIS_PASSWORD: gateway-test-teardown
         run: docker compose --env-file /dev/null -p ci-marketplace-redis -f docker/redis.compose.yml down -v
+
+  marketplace-rabbitmq-integration:
+    name: Marketplace RabbitMQ Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install managed Python and sync dev dependencies
+        run: |
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/marketplace-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Start disposable Marketplace PostgreSQL and RabbitMQ
+        run: |
+          db_project="ci-mp-rmq-db-$(openssl rand -hex 6)"
+          rmq_project="ci-mp-rmq-$(openssl rand -hex 6)"
+          printf 'MP_RMQ_DB_PROJECT=%s\nMP_RMQ_PROJECT=%s\n' "$db_project" "$rmq_project" >> "$GITHUB_ENV"
+
+          db_vars=(POSTGRES_PASSWORD MARKETPLACE_MIGRATOR_PASSWORD MARKETPLACE_APP_PASSWORD)
+          rmq_vars=(MARKETPLACE_RABBITMQ_PASSWORD NOTIFICATION_RABBITMQ_PASSWORD MARKETPLACE_TEST_RABBITMQ_PASSWORD NOTIFICATION_TEST_RABBITMQ_PASSWORD)
+          for var in "${db_vars[@]}" "${rmq_vars[@]}"; do
+            val=$(openssl rand -hex 32)
+            printf '::add-mask::%s\n' "$val"
+            export "$var=$val"
+          done
+          unset val
+          test "$(printf '%s\n' "$POSTGRES_PASSWORD" "$MARKETPLACE_MIGRATOR_PASSWORD" "$MARKETPLACE_APP_PASSWORD" | sort -u | wc -l)" -eq 3
+          test "$(printf '%s\n' "$MARKETPLACE_RABBITMQ_PASSWORD" "$NOTIFICATION_RABBITMQ_PASSWORD" "$MARKETPLACE_TEST_RABBITMQ_PASSWORD" "$NOTIFICATION_TEST_RABBITMQ_PASSWORD" | sort -u | wc -l)" -eq 4
+
+          export MARKETPLACE_DB_PORT=0 RABBITMQ_PORT=0
+          docker compose --env-file /dev/null -p "$db_project" -f docker/marketplace-db.compose.yml up -d --wait --wait-timeout 90
+          docker compose --env-file /dev/null -p "$rmq_project" -f docker/rabbitmq.compose.yml up -d --wait --wait-timeout 90
+
+          db_cid=$(docker compose --env-file /dev/null -p "$db_project" -f docker/marketplace-db.compose.yml ps -q db)
+          rmq_cid=$(docker compose --env-file /dev/null -p "$rmq_project" -f docker/rabbitmq.compose.yml ps -q rabbitmq)
+          db_port=$(docker port "$db_cid" 5432/tcp | head -n 1 | awk -F: '{print $NF}')
+          rmq_port=$(docker port "$rmq_cid" 5672/tcp | head -n 1 | awk -F: '{print $NF}')
+          [[ "$db_port" =~ ^[0-9]+$ && "$rmq_port" =~ ^[0-9]+$ && -n "$rmq_cid" ]]
+
+          app_url="postgresql+psycopg://marketplace_app:$MARKETPLACE_APP_PASSWORD@127.0.0.1:$db_port/marketplace_test"
+          migration_url="postgresql+psycopg://marketplace_migrator:$MARKETPLACE_MIGRATOR_PASSWORD@127.0.0.1:$db_port/marketplace_test"
+          pub_url="amqp://marketplace_test_publisher:$MARKETPLACE_TEST_RABBITMQ_PASSWORD@127.0.0.1:$rmq_port/marketplace_test"
+          con_url="amqp://notification_test_consumer:$NOTIFICATION_TEST_RABBITMQ_PASSWORD@127.0.0.1:$rmq_port/marketplace_test"
+          printf '::add-mask::%s\n' "$app_url" "$migration_url" "$pub_url" "$con_url"
+          printf '%s\n' \
+            "MARKETPLACE_TEST_DATABASE_URL=$app_url" \
+            "MARKETPLACE_TEST_MIGRATION_DATABASE_URL=$migration_url" \
+            "MARKETPLACE_TEST_RABBITMQ_URL=$pub_url" \
+            "NOTIFICATION_TEST_RABBITMQ_URL=$con_url" \
+            "MP_RMQ_CONTAINER=$rmq_cid" >> "$GITHUB_ENV"
+
+      - name: Verify passive RabbitMQ publisher probe
+        run: |
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
+          import asyncio, os
+          from marketplace.outbox.infrastructure.rabbitmq_publisher import RabbitMQOutboxPublisher
+          from marketplace.rabbitmq.settings import MarketplaceRabbitMQSettings
+
+          async def probe() -> None:
+              settings = MarketplaceRabbitMQSettings.from_env({"MARKETPLACE_RABBITMQ_URL": os.environ["MARKETPLACE_TEST_RABBITMQ_URL"]})
+              async with RabbitMQOutboxPublisher(settings):
+                  pass
+
+          asyncio.run(probe())
+          PY
+
+      - name: Run Marketplace RabbitMQ tests and enforce JUnit gate
+        run: |
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m rabbitmq services/marketplace/tests \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/marketplace-rmq-junit.xml"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/marketplace-rmq-junit.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+
+          suites = ET.parse(sys.argv[1]).findall("testsuite")
+          counts = {k: sum(int(s.attrib[k]) for s in suites) for k in ("tests", "skipped", "failures", "errors")}
+          passed = {
+              (tc.attrib.get("classname"), tc.attrib.get("name"))
+              for s in suites for tc in s.findall("testcase")
+              if not any(tc.find(tag) is not None for tag in ("skipped", "failure", "error"))
+          }
+          pub = "services.marketplace.tests.rabbitmq.test_rabbitmq_publisher"
+          required = {
+              ("services.marketplace.tests.rabbitmq.test_postgres_rabbitmq_preservation", "test_committed_business_and_outbox_survive_broker_failure_then_publish"),
+              ("services.marketplace.tests.rabbitmq.test_postgres_rabbitmq_relay", "test_relay_end_to_end_unroutable_f1_post_confirm_crash_and_f5_outage"),
+              (pub, "test_accepted_publish_preserves_full_ntf01_envelope_and_whole_second_amqp_ts[ModerationEventKind.LISTING_APPROVED]"),
+              (pub, "test_accepted_publish_preserves_full_ntf01_envelope_and_whole_second_amqp_ts[ModerationEventKind.LISTING_REJECTED]"),
+              (pub, "test_unroutable_availability_returns_unroutable_and_enqueues_nothing"),
+              (pub, "test_unauthorized_routing_key_returns_access_refused_and_recovers"),
+              (pub, "test_unreachable_broker_and_dropped_transport_return_unknown_and_recover"),
+          }
+          missing = sorted(required - passed)
+          print({"counts": counts, "passed": len(passed), "missing": missing})
+          if counts["tests"] <= 0 or counts["skipped"] or counts["failures"] or counts["errors"] or len(passed) != counts["tests"] or missing:
+              sys.exit("Marketplace RabbitMQ JUnit gate failed")
+          PY
+
+      - name: Verify development database and RabbitMQ vhost stayed untouched
+        run: |
+          for var in "${!PG@}"; do unset "$var"; done
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
+          import os
+          from urllib.parse import unquote, urlsplit
+          import psycopg
+
+          app = urlsplit(os.environ["MARKETPLACE_TEST_DATABASE_URL"])
+          with psycopg.connect(host=app.hostname, port=app.port, user=unquote(app.username or ""), password=unquote(app.password or ""), dbname="marketplace") as conn:
+              count, = conn.execute("SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'marketplace'").fetchone()
+              assert count == 0, count
+          PY
+          queues=$(docker exec "$MP_RMQ_CONTAINER" rabbitmqctl -q --no-table-headers list_queues -p marketplace_dev name messages)
+          [[ "$queues" == $'notification.listing_moderation.v1\t0' ]]
+
+      - name: Remove disposable Marketplace PostgreSQL and RabbitMQ stacks
+        if: always()
+        run: |
+          for v in POSTGRES_PASSWORD MARKETPLACE_MIGRATOR_PASSWORD MARKETPLACE_APP_PASSWORD \
+            MARKETPLACE_RABBITMQ_PASSWORD NOTIFICATION_RABBITMQ_PASSWORD \
+            MARKETPLACE_TEST_RABBITMQ_PASSWORD NOTIFICATION_TEST_RABBITMQ_PASSWORD; do
+            export "$v=teardown-$v"
+          done
+          status=0
+          for entry in "${MP_RMQ_DB_PROJECT:-}:docker/marketplace-db.compose.yml" "${MP_RMQ_PROJECT:-}:docker/rabbitmq.compose.yml"; do
+            proj=${entry%%:*} file=${entry#*:}
+            if [[ "$proj" =~ ^ci-[a-z0-9-]+$ ]]; then
+              docker compose --env-file /dev/null -p "$proj" -f "$file" down -v || status=1
+            fi
+          done
+          exit "$status"
