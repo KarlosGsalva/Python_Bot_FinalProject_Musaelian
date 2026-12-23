@@ -18,6 +18,7 @@ from notification.delivery.infrastructure.consumer_disposition import (
     UoWFactory,
     process_delivery_message,
 )
+from notification.delivery.infrastructure.delivery_logging import warn_consumer
 from notification.rabbitmq import protocols as rp
 from notification.rabbitmq.settings import (
     NOTIFICATION_LISTING_MODERATION_QUEUE,
@@ -147,7 +148,8 @@ class RabbitMQNotificationConsumer:
             raise
         except (*ct.TRANSPORT_ERRORS, TimeoutError):
             await self._invalidate_transport()
-            _LOGGER.warning(
+            warn_consumer(
+                _LOGGER,
                 "notification.consumer.broker_failure outcome_code=%s",
                 ct.TRANSIENT_BROKER_FAILURE,
             )

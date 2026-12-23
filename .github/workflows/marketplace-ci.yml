@@ -162,6 +162,7 @@ jobs:
               "marketplace.outbox.infrastructure.tables": "marketplace/outbox/infrastructure/tables.py",
               "marketplace.outbox.infrastructure.repository": "marketplace/outbox/infrastructure/repository.py",
               "marketplace.outbox.infrastructure.uow": "marketplace/outbox/infrastructure/uow.py",
+              "marketplace.outbox.infrastructure.relay_logging": "marketplace/outbox/infrastructure/relay_logging.py",
               "marketplace.outbox.infrastructure.relay": "marketplace/outbox/infrastructure/relay.py",
               "marketplace.outbox.infrastructure.rabbitmq_envelope": "marketplace/outbox/infrastructure/rabbitmq_envelope.py",
               "marketplace.outbox.infrastructure.rabbitmq_publisher": "marketplace/outbox/infrastructure/rabbitmq_publisher.py",

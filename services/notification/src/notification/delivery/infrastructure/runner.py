@@ -15,6 +15,7 @@ from notification.delivery.application.worker_outcomes import (
 )
 from notification.delivery.application.worker_outcomes import WorkerOutcomeKind as Kind
 from notification.delivery.domain import values as v
+from notification.delivery.infrastructure import delivery_logging as dl
 from notification.delivery.infrastructure.claims import (
     PostgresDeliveryClaimStore as Store,
 )
@@ -85,11 +86,14 @@ class PostgresDeliveryWorkerRunner:
             v.require(duration > timedelta(0))
 
     async def recover_interrupted(self, *, limit: int = 20) -> tuple[Result, ...]:
-        return await self.store.recover_interrupted_jobs(
+        results = await self.store.recover_interrupted_jobs(
             now=self.clock(),
             attempt_lease_duration=self.attempt_lease_duration,
             limit=limit,
         )
+        for result in results:
+            dl.log_worker_result(result, recovered_interrupted=True)
+        return results
 
     async def run_batch(self, *, limit: int = 20) -> tuple[Result, ...]:
         leases = await self.store.claim_due_jobs(
@@ -102,6 +106,7 @@ class PostgresDeliveryWorkerRunner:
         for index, lease in enumerate(leases):
             try:
                 result = await self._process(lease)
+                dl.log_worker_result(result)
                 if result.kind in (
                     Kind.NOT_DUE_YET,
                     Kind.ALREADY_TERMINAL,

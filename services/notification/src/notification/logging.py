@@ -193,6 +193,7 @@ def log_delivery_event(
     )
     level = _EVENT_LEVELS.get(event.value, logging.INFO)
     msg = " ".join(f"{k}={val}" for k, val in fields.items())
-    logging.getLogger(f"notification.delivery.{event.value}").log(
-        level, msg, extra={"correlation_id": corr, **fields}
-    )
+    with suppress(Exception):
+        logging.getLogger(f"notification.delivery.{event.value}").log(
+            level, msg, extra={"correlation_id": corr, **fields}
+        )
