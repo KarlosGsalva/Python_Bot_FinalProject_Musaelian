@@ -4,11 +4,13 @@ import re
 from dataclasses import dataclass, field
 from decimal import Context, Decimal
 from enum import Enum
-from math import asin, cos, radians, sin, sqrt
+from math import atan2, cos, hypot, radians, sin
 from unicodedata import category
 from uuid import UUID
 
-_EARTH_RADIUS_KM = 6371.0088
+_WGS84_SEMI_MAJOR_M = 6_378_137.0
+_WGS84_SEMI_MINOR_M = _WGS84_SEMI_MAJOR_M * (1 - 1 / 298.257223563)
+_MEAN_RADIUS_M = (2 * _WGS84_SEMI_MAJOR_M + _WGS84_SEMI_MINOR_M) / 3
 _COORDINATE_QUANTUM = Decimal("0.000001")
 _ZERO_COORDINATE = Decimal("0.000000")
 
@@ -69,17 +71,20 @@ class GeoPoint:
         )
 
     def distance_km_to(self, other: GeoPoint) -> float:
-        """Return the Haversine great-circle distance in kilometers."""
+        return self.distance_m_to(other) / 1000.0
+
+    def distance_m_to(self, other: GeoPoint) -> float:
+        """Reference great-circle distance on the WGS84 mean sphere."""
         latitude = radians(float(self.latitude))
         other_latitude = radians(float(other.latitude))
-        latitude_delta = other_latitude - latitude
         longitude_delta = radians(float(other.longitude) - float(self.longitude))
-        haversine = (
-            sin(latitude_delta / 2) ** 2
-            + cos(latitude) * cos(other_latitude) * sin(longitude_delta / 2) ** 2
-        )
-        # Floating-point error near antipodes can put the Haversine above one.
-        return 2 * _EARTH_RADIUS_KM * asin(sqrt(min(1.0, haversine)))
+        # atan2 of the cross-product magnitude and dot product stays stable
+        # near antipodes, where the Haversine can round to one.
+        projected = cos(other_latitude) * cos(longitude_delta)
+        east = cos(other_latitude) * sin(longitude_delta)
+        north = cos(latitude) * sin(other_latitude) - sin(latitude) * projected
+        dot = sin(latitude) * sin(other_latitude) + cos(latitude) * projected
+        return _MEAN_RADIUS_M * atan2(hypot(east, north), dot)
 
 
 def _normalize_city_text(value: str, limit: int, name: str) -> str:

@@ -89,8 +89,12 @@ def test_great_circle_distance_handles_antipodes_and_date_line() -> None:
     west = GeoPoint(Decimal("0"), Decimal("-179"))
 
     assert ORIGIN.distance_km_to(ORIGIN) == 0.0
-    assert ORIGIN.distance_km_to(antipode) == pytest.approx(pi * 6371.0088)
-    assert east.distance_km_to(west) == pytest.approx(pi * 6371.0088 / 90)
+    assert ORIGIN.distance_km_to(antipode) == pytest.approx(
+        pi * 6371.00877141506, abs=1e-8
+    )
+    assert east.distance_km_to(west) == pytest.approx(
+        pi * 6371.00877141506 / 90, abs=1e-8
+    )
     assert east.distance_km_to(west) == pytest.approx(west.distance_km_to(east))
 
 
