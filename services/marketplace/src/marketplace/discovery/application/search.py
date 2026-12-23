@@ -3,11 +3,14 @@
 from typing import Protocol
 
 from marketplace.discovery.application.catalog import CityCatalogService
-from marketplace.discovery.domain.criteria import (
-    SearchCriteria,
-    SearchCriteriaValidationError,
+from marketplace.discovery.domain.criteria import SearchCriteria
+from marketplace.discovery.domain.location import InactiveCityError, UnknownCityError
+from marketplace.discovery.domain.results import (
+    SearchPage,
+    SearchRequest,
+    SearchRow,
+    SearchSort,
 )
-from marketplace.discovery.domain.matching import SearchCandidate, matches_listing
 from marketplace.identity.application.authorization import (
     require_current_actor,
     validate_authorization_request,
@@ -15,12 +18,12 @@ from marketplace.identity.application.authorization import (
 from marketplace.identity.application.ports import (
     AuthorizationDeniedError,
     IdentityLookup,
+    UnregisteredUserError,
 )
 from marketplace.identity.application.rate_limits import PreventiveRateLimitService
 from marketplace.identity.domain.legal import RequiredLegalVersions
 from marketplace.identity.domain.rate_limits import RateLimitAction
 from marketplace.identity.domain.values import TrustedTelegramIdentity, UserId
-from marketplace.listings.domain.values import ListingId
 
 
 class SearchAccess(Protocol):
@@ -29,16 +32,22 @@ class SearchAccess(Protocol):
     async def may_search(self, user_id: UserId) -> bool: ...
 
 
-class ListingSearchQuery(Protocol):
-    """Read one current snapshot per candidate, omitting deleted listings.
+class SearchUnavailableError(RuntimeError):
+    """The search could not produce a trustworthy current page."""
 
-    Include every possible match. Availability, restrictions and content must
-    describe the same revision. Never substitute a previous approved version.
+
+class ListingSearchQuery(Protocol):
+    """Read unique current matches in one consistent, authoritative query.
+
+    Revalidate any selected city in this read, even for an empty page.
+    Raise UnknownCityError or InactiveCityError for an invalid selection.
+    Apply eligibility and all filters before ranking. From request.offset,
+    return at most request.fetch_limit rows including the lookahead. Include
+    the same measurement used for radius filtering only on radius searches.
+    Resolve city disambiguation across the catalog, independently of the page.
     """
 
-    async def candidates(
-        self, criteria: SearchCriteria
-    ) -> tuple[SearchCandidate, ...]: ...
+    async def fetch(self, request: SearchRequest) -> tuple[SearchRow, ...]: ...
 
 
 class PublicSearch:
@@ -64,27 +73,33 @@ class PublicSearch:
         *,
         actor: TrustedTelegramIdentity,
         criteria: SearchCriteria,
+        sort: SearchSort = SearchSort.NEWEST,
+        limit: int = 5,
+        offset: int = 0,
         claimed_telegram_user_id: int | None = None,
-    ) -> tuple[ListingId, ...]:
-        """Return internal match IDs only, without exposing candidate data."""
+    ) -> SearchPage:
+        """Reauthorize each page independently, even when the offset is unchanged."""
         validate_authorization_request(actor, self._versions, claimed_telegram_user_id)
-        if not isinstance(criteria, SearchCriteria):
-            raise SearchCriteriaValidationError(
-                "Validated search criteria are required"
-            )
+        request = SearchRequest(criteria, sort, limit, offset)
         action = (
             RateLimitAction.LISTING_RADIUS_SEARCH
             if criteria.radius is not None
             else RateLimitAction.LISTING_SEARCH
         )
         await self._limits.enforce(actor=actor, action=action)
-        user = await require_current_actor(self._identities, actor, self._versions)
-        if await self._access.may_search(user.user_id) is not True:
-            raise AuthorizationDeniedError("Search access denied")
-        await self._catalog.resolve_city_filter(criteria.city_id)
-        candidates = await self._listings.candidates(criteria)
-        return tuple(
-            row.availability.listing_id
-            for row in candidates
-            if matches_listing(criteria, row)
-        )
+        try:
+            user = await require_current_actor(self._identities, actor, self._versions)
+            if await self._access.may_search(user.user_id) is not True:
+                raise AuthorizationDeniedError("Search access denied")
+            await self._catalog.resolve_city_filter(criteria.city_id)
+            rows = await self._listings.fetch(request)
+            return request.page(rows)
+        except AuthorizationDeniedError, UnregisteredUserError:
+            raise
+        except UnknownCityError:
+            raise UnknownCityError("City is missing from the catalog") from None
+        except InactiveCityError:
+            raise InactiveCityError("City is unavailable for selection") from None
+        except Exception:
+            # Query failures may contain private coordinates or search text.
+            raise SearchUnavailableError("Search unavailable") from None

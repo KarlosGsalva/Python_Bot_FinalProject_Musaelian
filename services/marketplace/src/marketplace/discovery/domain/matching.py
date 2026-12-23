@@ -49,25 +49,42 @@ def matches_listing(
     calculate: DistanceCalculator = GeoPoint.distance_m_to,
 ) -> bool:
     """Callers own city selection policy and authorization for their workflow."""
+    return evaluate_listing(criteria, candidate, calculate=calculate) is not None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ListingMatch:
+    """A match without a radius has no distance band."""
+
+    distance_bucket_km: int | None
+
+
+def evaluate_listing(
+    criteria: SearchCriteria,
+    candidate: SearchCandidate | None,
+    *,
+    calculate: DistanceCalculator,
+) -> ListingMatch | None:
+    """Keep the band from the very measurement used for radius inclusion."""
     if not isinstance(criteria, SearchCriteria):
         raise SearchCriteriaValidationError("Validated search criteria are required")
     if candidate is None:
-        return False
+        return None
     if not isinstance(candidate, SearchCandidate):
         raise SearchCriteriaValidationError("A validated search candidate is required")
     if not is_publicly_eligible(candidate.availability):
-        return False
+        return None
     if criteria.city_id is not None and not CityFilter(criteria.city_id).matches(
         candidate.location
     ):
-        return False
+        return None
     if not criteria.matches_price(candidate.price):
-        return False
+        return None
     if not criteria.matches_keyword(
         title=candidate.title, description=candidate.description
     ):
-        return False
-    return (
-        criteria.radius is None
-        or criteria.radius.matching_bucket_km(candidate.location, calculate) is not None
-    )
+        return None
+    if criteria.radius is None:
+        return ListingMatch(None)
+    bucket = criteria.radius.matching_bucket_km(candidate.location, calculate)
+    return ListingMatch(bucket) if bucket is not None else None
