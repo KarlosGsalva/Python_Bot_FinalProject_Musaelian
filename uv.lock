@@ -555,6 +555,7 @@ source = { editable = "services/notification" }
 dependencies = [
     { name = "aio-pika" },
     { name = "alembic" },
+    { name = "httpx" },
     { name = "psycopg", extra = ["binary"] },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
@@ -563,6 +564,7 @@ dependencies = [
 requires-dist = [
     { name = "aio-pika", specifier = "==10.2.7" },
     { name = "alembic", specifier = "==1.20.1" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.10" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = "==2.1.10" },
 ]
