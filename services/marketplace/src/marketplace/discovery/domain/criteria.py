@@ -1,7 +1,8 @@
-"""Shared search criteria and exact rental-price matching."""
+"""Shared search criteria for keyword and rental-price matching."""
 
 from dataclasses import dataclass
 from decimal import Decimal
+from unicodedata import category, normalize
 
 from marketplace.listings.domain.eligibility import (
     ListingAvailabilityState,
@@ -15,10 +16,15 @@ from marketplace.listings.domain.money import (
     normalize_price_amount,
     validate_price_unit,
 )
+from marketplace.listings.domain.values import (
+    ListingValidationError,
+    normalize_description,
+    normalize_title,
+)
 
 
 class SearchCriteriaValidationError(ValueError):
-    """Search criteria or candidate price inputs violate approved matching rules."""
+    """Search criteria or candidate inputs violate approved matching rules."""
 
 
 def _normalize_optional_bound(amount: Decimal | None) -> Decimal | None:
@@ -91,11 +97,44 @@ class PriceFilter:
         )
 
 
+def _normalize_keyword_text(text: str) -> str:
+    folded = normalize("NFC", text).casefold()
+    composed = normalize("NFC", folded).replace("ё", "е")
+    return " ".join(composed.split())
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class KeywordFilter:
+    """Unique literal tokens in order of first occurrence."""
+
+    tokens: tuple[str, ...]
+
+    def __init__(self, raw: str) -> None:
+        if not isinstance(raw, str) or len(raw) > 256:
+            raise SearchCriteriaValidationError(
+                "Keyword must be a string of at most 256 characters"
+            )
+        if any(category(char) in {"Cc", "Zl", "Zp", "Cs"} for char in raw):
+            raise SearchCriteriaValidationError(
+                "Keyword contains a forbidden character"
+            )
+        normalized = _normalize_keyword_text(raw)
+        if not 2 <= len(normalized) <= 100:
+            raise SearchCriteriaValidationError(
+                "Normalized keyword must have 2 to 100 characters"
+            )
+        tokens = normalized.split(" ")
+        if len(tokens) > 8:
+            raise SearchCriteriaValidationError("Keyword exceeds eight tokens")
+        object.__setattr__(self, "tokens", tuple(dict.fromkeys(tokens)))
+
+
 @dataclass(frozen=True, slots=True)
 class SearchCriteria:
     """Shared viewer-independent search criteria for discovery and saved searches."""
 
     price: PriceFilter | None = None
+    keyword: KeywordFilter | None = None
 
     def __post_init__(self) -> None:
         if self.price is not None and not isinstance(self.price, PriceFilter):
@@ -103,9 +142,30 @@ class SearchCriteria:
                 "Price filter must be a validated PriceFilter"
             )
 
+        if self.keyword is not None and not isinstance(self.keyword, KeywordFilter):
+            raise SearchCriteriaValidationError(
+                "Keyword filter must be a validated KeywordFilter"
+            )
+
     @property
     def is_unfiltered(self) -> bool:
-        return self.price is None
+        return self.price is None and self.keyword is None
+
+    def matches_keyword(self, *, title: str, description: str) -> bool:
+        try:
+            title = normalize_title(title)
+            description = normalize_description(description)
+        except ListingValidationError as exc:
+            raise SearchCriteriaValidationError(str(exc)) from exc
+
+        if self.keyword is None:
+            return True
+        normalized_title = _normalize_keyword_text(title)
+        normalized_description = _normalize_keyword_text(description)
+        return all(
+            token in normalized_title or token in normalized_description
+            for token in self.keyword.tokens
+        )
 
     def matches_price(self, price: RentalPrice) -> bool:
         if not isinstance(price, RentalPrice):
@@ -121,7 +181,7 @@ def matches_eligible_price_criteria(
     availability: ListingAvailabilityState | None,
     price: RentalPrice | None,
 ) -> bool:
-    """Apply canonical LST-005 eligibility and shared price-criteria matching."""
+    """Check only LST-005 eligibility and price, independent of other filters."""
     if not isinstance(criteria, SearchCriteria):
         raise SearchCriteriaValidationError("Validated search criteria are required")
     if availability is not None and not isinstance(
