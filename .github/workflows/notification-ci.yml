@@ -111,6 +111,11 @@ jobs:
               "notification.delivery.infrastructure.consumer_disposition": "notification/delivery/infrastructure/consumer_disposition.py",
               "notification.delivery.infrastructure.consumer_types": "notification/delivery/infrastructure/consumer_types.py",
               "notification.delivery.infrastructure.envelope": "notification/delivery/infrastructure/envelope.py",
+              "notification.delivery.infrastructure.revalidation_client": "notification/delivery/infrastructure/revalidation_client.py",
+              "notification.delivery.infrastructure.revalidation_parsing": "notification/delivery/infrastructure/revalidation_parsing.py",
+              "notification.delivery.infrastructure.revalidation_retry_after": "notification/delivery/infrastructure/revalidation_retry_after.py",
+              "notification.delivery.infrastructure.revalidation_settings": "notification/delivery/infrastructure/revalidation_settings.py",
+              "notification.delivery.infrastructure.revalidation_transport": "notification/delivery/infrastructure/revalidation_transport.py",
               "notification.delivery.infrastructure.runner": "notification/delivery/infrastructure/runner.py",
               "notification.rabbitmq": "notification/rabbitmq/__init__.py",
               "notification.rabbitmq.protocols": "notification/rabbitmq/protocols.py",
@@ -124,7 +129,12 @@ jobs:
               "aio-pika",
               "aiormq",
               "alembic",
+              "anyio",
+              "certifi",
               "greenlet",
+              "h11",
+              "httpcore",
+              "httpx",
               "idna",
               "mako",
               "markupsafe",
@@ -139,7 +149,7 @@ jobs:
               "yarl",
           }
           assert installed == expected, installed ^ expected
-          for module in ("aio_pika", "aiormq", "alembic", "greenlet", "pamqp", "psycopg", "sqlalchemy", "yarl"):
+          for module in ("aio_pika", "aiormq", "alembic", "greenlet", "httpx", "pamqp", "psycopg", "sqlalchemy", "yarl"):
               import_module(module)
           print(f"Verified Notification wheel imports from {site_packages}")
           PY
