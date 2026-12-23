@@ -20,6 +20,7 @@ from marketplace.outbox.domain import (
     normalize_outbox_label,
     normalize_outbox_timestamp,
 )
+from marketplace.outbox.infrastructure.relay_logging import log_relay_outcome
 
 _MAX_POLL_INTERVAL_INT = 60
 _MAX_POLL_INTERVAL_SECONDS = 60.0
@@ -121,6 +122,7 @@ class OutboxRelayRunner:
         event = self._validate_claimed_event(raw_event)
         assert event.lease_expires_at is not None
         if self._utc_now() >= event.lease_expires_at:
+            log_relay_outcome(event, outcome="lease_expired_before_publish")
             return "stale_fenced"
         result = await self._publisher.publish(event)
         if not isinstance(result, PublishResult):
@@ -129,17 +131,29 @@ class OutboxRelayRunner:
 
     async def _record_outcome(self, event: OutboxEvent, result: PublishResult) -> str:
         done_now = self._utc_now()
+        if result.status is PublishOutcomeStatus.ACCEPTED:
+            return await self._record_accepted(event, done_now)
+        return await self._record_failure(event, result, done_now)
+
+    async def _record_accepted(self, event: OutboxEvent, done_now: datetime) -> str:
         async with self._uow_factory() as uow:
-            if result.status is PublishOutcomeStatus.ACCEPTED:
-                updated = await uow.outbox.mark_published(
-                    event_id=event.event_id,
-                    worker_id=self._worker_id,
-                    claimed_attempt=event.publish_attempts,
-                    published_at=done_now,
-                )
-                await uow.commit()
-                return "published" if updated else "stale_fenced"
-            assert result.error_code is not None
+            updated = await uow.outbox.mark_published(
+                event_id=event.event_id,
+                worker_id=self._worker_id,
+                claimed_attempt=event.publish_attempts,
+                published_at=done_now,
+            )
+            await uow.commit()
+        log_relay_outcome(
+            event, outcome="published" if updated else "broker_accepted_stale_fenced"
+        )
+        return "published" if updated else "stale_fenced"
+
+    async def _record_failure(
+        self, event: OutboxEvent, result: PublishResult, done_now: datetime
+    ) -> str:
+        assert result.error_code is not None
+        async with self._uow_factory() as uow:
             updated = await uow.outbox.release_lease(
                 event_id=event.event_id,
                 worker_id=self._worker_id,
@@ -151,9 +165,14 @@ class OutboxRelayRunner:
             )
             await uow.commit()
         if not updated:
+            log_relay_outcome(
+                event, outcome="retry_stale_fenced", error_code=result.error_code
+            )
             return "stale_fenced"
-        return (
+        outcome = (
             "unroutable"
             if result.status is PublishOutcomeStatus.UNROUTABLE
             else "unknown"
         )
+        log_relay_outcome(event, outcome=outcome, error_code=result.error_code)
+        return outcome
