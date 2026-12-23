@@ -3,6 +3,7 @@
 from collections import Counter
 from typing import Protocol
 
+from marketplace.discovery.domain.city_matching import CityFilter
 from marketplace.discovery.domain.location import (
     CityCatalogEntry,
     CityId,
@@ -33,6 +34,13 @@ class CityCatalogService:
         if city.status is not CityStatus.ACTIVE:
             raise InactiveCityError("City is unavailable for selection")
         return city
+
+    async def resolve_city_filter(self, city_id: CityId | None) -> CityFilter | None:
+        """Resolve a new interactive or saved-search selection without redirects."""
+        if city_id is None:
+            return None
+        city = await self.resolve_active_city(city_id)
+        return CityFilter.from_active_city(city)
 
     async def resolve_existing_city(self, city_id: CityId) -> CityCatalogEntry:
         """Read the exact catalog reference, including retired and merged cities."""
