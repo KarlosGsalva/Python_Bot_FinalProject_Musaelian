@@ -1,5 +1,5 @@
 from asyncio import run
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -10,7 +10,11 @@ from uuid import UUID
 import pytest
 
 from marketplace.discovery.application.catalog import CityCatalogService
-from marketplace.discovery.application.search import PublicSearch
+from marketplace.discovery.application.search import (
+    PublicSearch,
+    SearchUnavailableError,
+)
+from marketplace.discovery.domain.city_matching import CityFilter
 from marketplace.discovery.domain.criteria import (
     KeywordFilter,
     PriceFilter,
@@ -24,9 +28,11 @@ from marketplace.discovery.domain.location import (
     GeoPoint,
     InactiveCityError,
     ListingLocation,
+    UnknownCityError,
 )
 from marketplace.discovery.domain.matching import SearchCandidate, matches_listing
 from marketplace.discovery.domain.radius_matching import RadiusFilter
+from marketplace.discovery.domain.results import SearchRequest, SearchRow, SearchSort
 from marketplace.identity.application.ports import (
     AuthorizationDeniedError,
     UnregisteredUserError,
@@ -53,7 +59,7 @@ from marketplace.listings.domain.eligibility import (
     ListingStatus,
 )
 from marketplace.listings.domain.money import Currency, RentalPeriodUnit, RentalPrice
-from marketplace.listings.domain.values import ListingId
+from marketplace.listings.domain.values import ListingCategory, ListingId
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 ACTOR = TrustedTelegramIdentity(TelegramUserId(123))
@@ -136,9 +142,29 @@ class Reads:
     ) -> tuple[CityCatalogEntry, ...]:
         raise AssertionError
 
-    async def candidates(self, criteria: SearchCriteria) -> tuple[SearchCandidate, ...]:
+    async def fetch(self, request: SearchRequest) -> tuple[SearchRow, ...]:
         self.calls.append("query")
-        return self.rows
+        if request.criteria.city_id is not None:
+            CityFilter.from_active_city(self.city)
+        rows = []
+        for candidate in self.rows:
+            radius = request.criteria.radius
+            point = candidate.location.coordinates
+            distance = (
+                radius.search_center.distance_m_to(point) if radius and point else None
+            )
+            rows.append(
+                SearchRow(
+                    candidate,
+                    ListingCategory.PHOTO_VIDEO,
+                    NOW,
+                    replace(self.city, city_id=candidate.location.city_id),
+                    True,
+                    2,
+                    distance,
+                )
+            )
+        return request.fetch_matches(rows)
 
 
 class Scenario:
@@ -155,8 +181,11 @@ class Scenario:
             required_versions=RequiredLegalVersions("1", "1"),
         )
 
-    def execute(self, criteria: SearchCriteria = ALL) -> tuple[ListingId, ...]:
-        return run(self.search.execute(actor=ACTOR, criteria=criteria))
+    def execute(
+        self, criteria: SearchCriteria = ALL, *, offset: int = 0
+    ) -> tuple[ListingId, ...]:
+        page = run(self.search.execute(actor=ACTOR, criteria=criteria, offset=offset))
+        return tuple(item.listing_id for item in page.items)
 
 
 def test_only_current_public_matches_leave_query() -> None:
@@ -287,3 +316,221 @@ def test_malformed_snapshots_and_criteria_fail_validation() -> None:
         matches_listing(cast(SearchCriteria, None), ROW)
     with pytest.raises(SearchCriteriaValidationError):
         matches_listing(ALL, cast(SearchCandidate, object()))
+
+
+def test_default_page_and_later_empty_page() -> None:
+    case = Scenario()
+    case.reads.rows = tuple(
+        replace(ROW, availability=replace(STATE, listing_id=ListingId(UUID(int=i))))
+        for i in range(1, 7)
+    )
+    first = run(case.search.execute(actor=ACTOR, criteria=ALL))
+    assert [item.listing_id.value.int for item in first.items] == [6, 5, 4, 3, 2]
+    assert first.has_more and first.next_offset == 5
+    assert not first.navigation_limit_reached
+    last = run(case.search.execute(actor=ACTOR, criteria=ALL, offset=5))
+    assert [item.listing_id.value.int for item in last.items] == [1]
+    assert not last.has_more and last.next_offset is None
+    case.reads.rows = ()
+    empty = run(case.search.execute(actor=ACTOR, criteria=ALL, offset=5))
+    assert empty.items == () and empty.next_offset is None
+    assert not empty.has_more and not empty.navigation_limit_reached
+
+
+@pytest.mark.parametrize(
+    "limit,offset",
+    [(True, 0), (0, 0), (21, 0), (1, False), (1, -1), (1, 1000), (1.0, 0), (1, "0")],
+)
+def test_bad_navigation_precedes_quota_and_reads(limit: object, offset: object) -> None:
+    case = Scenario()
+    with pytest.raises(SearchCriteriaValidationError):
+        run(
+            case.search.execute(
+                actor=ACTOR,
+                criteria=ALL,
+                limit=cast(int, limit),
+                offset=cast(int, offset),
+            )
+        )
+    assert not case.reads.calls and not case.store.calls
+
+
+@pytest.mark.parametrize(
+    "sort",
+    [
+        SearchSort.PRICE_ASC,
+        SearchSort.PRICE_DESC,
+        SearchSort.DISTANCE_ASC,
+        "NEWEST",
+        None,
+    ],
+)
+def test_sort_prerequisites_before_protected_work(sort: object) -> None:
+    case = Scenario()
+    with pytest.raises(SearchCriteriaValidationError):
+        run(
+            case.search.execute(
+                actor=ACTOR, criteria=SearchCriteria(), sort=cast(SearchSort, sort)
+            )
+        )
+    assert not case.reads.calls and not case.store.calls
+
+
+def test_public_summary_allowlist() -> None:
+    case = Scenario()
+    page = run(
+        case.search.execute(actor=ACTOR, criteria=ALL, sort=SearchSort.DISTANCE_ASC)
+    )
+    (item,) = page.items
+    assert {field.name: getattr(item, field.name) for field in fields(item)} == {
+        "listing_id": STATE.listing_id,
+        "title": ROW.title,
+        "category": ListingCategory.PHOTO_VIDEO,
+        "price": ROW.price,
+        "city_label": "Москва, Москва",
+        "photo_count": 2,
+        "created_at": NOW,
+        "distance_bucket_km": 1,
+    }
+    assert {field.name for field in fields(page)} == {
+        "items",
+        "next_offset",
+        "navigation_limit_reached",
+    }
+    plain = run(case.search.execute(actor=ACTOR, criteria=SearchCriteria()))
+    assert plain.items == (replace(item, distance_bucket_km=None),)
+
+
+def test_later_page_revalidates_current_state_and_permission() -> None:
+    case = Scenario()
+    other = replace(ROW, availability=replace(STATE, listing_id=ListingId(UUID(int=4))))
+    case.reads.rows = (ROW, other)
+    first = run(case.search.execute(actor=ACTOR, criteria=ALL, limit=1))
+    assert first.next_offset == 1
+    assert case.execute(offset=1) == (STATE.listing_id,)
+    case.reads.rows = (
+        replace(ROW, availability=replace(STATE, is_restricted=True)),
+        other,
+    )
+    assert case.execute(offset=1) == ()
+    case.reads.calls.clear()
+    case.reads.allowed = False
+    with pytest.raises(AuthorizationDeniedError):
+        case.execute(offset=1)
+    assert case.reads.calls == ["identity", "access"]
+    case.reads.calls.clear()
+    case.reads.user = replace(USER, terms_acceptance=None)
+    with pytest.raises(AuthorizationDeniedError):
+        case.execute(offset=1)
+    assert case.reads.calls == ["identity"]
+
+
+@pytest.mark.parametrize("criteria,limit", [(ALL, 5), (SearchCriteria(), 30)])
+def test_page_requests_share_quota_with_first_page(
+    criteria: SearchCriteria, limit: int
+) -> None:
+    case = Scenario()
+    assert case.execute(criteria)
+    for offset in range(1, limit):
+        assert case.execute(criteria, offset=offset) == ()
+    case.reads.calls.clear()
+    with pytest.raises(RateLimitExceededError) as error:
+        case.execute(criteria, offset=limit)
+    assert error.value.retry_after_seconds == 60
+    assert not case.reads.calls
+    case.now += timedelta(seconds=60)
+    assert case.execute(criteria, offset=limit) == ()
+    case.reads.calls.clear()
+    case.store.unavailable = True
+    with pytest.raises(RateLimiterUnavailableError):
+        case.execute(criteria, offset=limit)
+    assert not case.reads.calls
+
+
+@pytest.mark.parametrize("failure", ["outage", "stale"])
+def test_query_failure_is_sanitized_and_distinct_from_empty(
+    failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Scenario()
+
+    async def broken(request: SearchRequest) -> tuple[SearchRow, ...]:
+        if failure == "outage":
+            raise TimeoutError("private query 55.75")
+        visible = SearchRow(ROW, ListingCategory.PHOTO_VIDEO, NOW, CITY, False, 0, 0.0)
+        hidden = replace(
+            ROW,
+            availability=replace(
+                STATE, is_active=False, listing_id=ListingId(UUID(int=2))
+            ),
+        )
+        return visible, replace(visible, candidate=hidden)
+
+    monkeypatch.setattr(case.reads, "fetch", broken)
+    with pytest.raises(SearchUnavailableError, match="Search unavailable") as exc:
+        run(case.search.execute(actor=ACTOR, criteria=ALL, limit=1))
+    assert "55.75" not in str(exc.value)
+    assert exc.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "operation", ["get_by_telegram_user_id", "may_search", "get_by_id"]
+)
+def test_failed_prerequisite_reads_abort_search(
+    operation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Scenario()
+
+    async def unavailable(*args: object) -> None:
+        raise TimeoutError("sensitive diagnostic")
+
+    monkeypatch.setattr(case.reads, operation, unavailable)
+    with pytest.raises(SearchUnavailableError, match="Search unavailable"):
+        case.execute(offset=1)
+    assert "query" not in case.reads.calls
+
+
+@pytest.mark.parametrize("status", [CityStatus.RETIRED, CityStatus.MERGED])
+@pytest.mark.parametrize("position", ["item", "lookahead", "empty"])
+def test_selected_city_changes_during_query(
+    status: CityStatus, position: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Scenario()
+    city = replace(
+        CITY,
+        status=status,
+        merged_into_city_id=CityId(UUID(int=7))
+        if status is CityStatus.MERGED
+        else None,
+    )
+
+    async def changed(request: SearchRequest) -> tuple[SearchRow, ...]:
+        if position == "empty":
+            raise InactiveCityError("City is unavailable for selection")
+        stale = SearchRow(ROW, ListingCategory.PHOTO_VIDEO, NOW, city, False, 0)
+        if position == "item":
+            return (stale,)
+        first = replace(
+            ROW, availability=replace(STATE, listing_id=ListingId(UUID(int=4)))
+        )
+        return replace(stale, candidate=first, city=CITY), stale
+
+    monkeypatch.setattr(case.reads, "fetch", changed)
+    with pytest.raises(InactiveCityError):
+        run(
+            case.search.execute(
+                actor=ACTOR, criteria=SearchCriteria(city_id=CITY.city_id), limit=1
+            )
+        )
+    if position == "item":
+        assert case.execute(SearchCriteria()) == (STATE.listing_id,)
+
+
+def test_missing_city_in_query_is_sanitized(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = Scenario()
+
+    async def missing(request: SearchRequest) -> tuple[SearchRow, ...]:
+        raise UnknownCityError("internal city identifier")
+
+    monkeypatch.setattr(case.reads, "fetch", missing)
+    with pytest.raises(UnknownCityError, match="City is missing from the catalog"):
+        case.execute()
