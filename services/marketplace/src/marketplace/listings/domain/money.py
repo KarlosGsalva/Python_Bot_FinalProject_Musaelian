@@ -30,7 +30,7 @@ class RentalPeriodUnit(Enum):
     MONTH = "MONTH"
 
 
-def _normalize_amount(amount: Decimal) -> Decimal:
+def normalize_price_amount(amount: Decimal) -> Decimal:
     if type(amount) is not Decimal:
         raise MoneyValidationError("Price amount must be an exact Decimal")
     exponent = amount.as_tuple().exponent
@@ -45,7 +45,7 @@ def _normalize_amount(amount: Decimal) -> Decimal:
     return amount.quantize(_AMOUNT_QUANTUM, context=Context(prec=18))
 
 
-def _validate_price_unit(currency: Currency, period_unit: RentalPeriodUnit) -> None:
+def validate_price_unit(currency: Currency, period_unit: RentalPeriodUnit) -> None:
     if not isinstance(currency, Currency):
         raise MoneyValidationError("A supported currency is required")
     if not isinstance(period_unit, RentalPeriodUnit):
@@ -59,8 +59,8 @@ class RentalPrice:
     period_unit: RentalPeriodUnit
 
     def __post_init__(self) -> None:
-        _validate_price_unit(self.currency, self.period_unit)
-        object.__setattr__(self, "amount", _normalize_amount(self.amount))
+        validate_price_unit(self.currency, self.period_unit)
+        object.__setattr__(self, "amount", normalize_price_amount(self.amount))
 
     @property
     def is_free(self) -> bool:
@@ -92,9 +92,9 @@ class RentalPrice:
         min_amount: Decimal | None = None,
         max_amount: Decimal | None = None,
     ) -> bool:
-        _validate_price_unit(currency, period_unit)
-        minimum = None if min_amount is None else _normalize_amount(min_amount)
-        maximum = None if max_amount is None else _normalize_amount(max_amount)
+        validate_price_unit(currency, period_unit)
+        minimum = None if min_amount is None else normalize_price_amount(min_amount)
+        maximum = None if max_amount is None else normalize_price_amount(max_amount)
         if minimum is not None and maximum is not None and minimum > maximum:
             raise MoneyValidationError("Minimum price cannot exceed maximum price")
         return (
