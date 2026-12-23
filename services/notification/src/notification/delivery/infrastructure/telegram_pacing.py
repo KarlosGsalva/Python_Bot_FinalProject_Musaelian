@@ -84,7 +84,7 @@ class LocalTelegramPacer:
             raise RuntimeError("Monotonic clock returned non-finite timestamp")
         return float(now)
 
-    def _prune_and_grant(self, chat_key: int, now: float) -> float:
+    def _delay_for(self, chat_key: int, now: float) -> float:
         while self._chat_next and next(iter(self._chat_next.values())) <= now:
             self._chat_next.pop(next(iter(self._chat_next)))
         g_due = now if self._global_next is None else self._global_next
@@ -95,14 +95,37 @@ class LocalTelegramPacer:
             and len(self._chat_next) >= self._max_chats
         )
         cap_due = next(iter(self._chat_next.values())) if at_cap else now
-        earliest = max(now, g_due, c_due, cap_due)
-        if earliest > now:
-            return earliest - now
+        return max(0.0, max(g_due, c_due, cap_due) - now)
+
+    def _stamp(self, chat_key: int, now: float) -> None:
         self._global_next = now + self._global_interval
         if self._per_chat > 0.0:
             self._chat_next.pop(chat_key, None)
             self._chat_next[chat_key] = now + self._per_chat
-        return 0.0
+
+    def try_acquire_now(self, destination_id: TelegramDestinationId) -> bool:
+        """Atomically stamp a dispatch slot now if pacing permits without waiting."""
+        if type(destination_id) is not TelegramDestinationId:
+            raise TypeError("Expected TelegramDestinationId")
+        now = self._read_clock()
+        chat_key = destination_id.value
+        if self._delay_for(chat_key, now) > 0.0:
+            return False
+        self._stamp(chat_key, now)
+        return True
+
+    async def wait_until_ready(self, destination_id: TelegramDestinationId) -> float:
+        """Wait until pacing permits dispatch without stamping a cooldown yet."""
+        if type(destination_id) is not TelegramDestinationId:
+            raise TypeError("Expected TelegramDestinationId")
+        chat_key, waited = destination_id.value, 0.0
+        while True:
+            async with self._lock:
+                wait = self._delay_for(chat_key, self._read_clock())
+                if wait == 0.0:
+                    return waited
+            await self._sleep(wait)
+            waited += wait
 
     async def acquire(self, destination_id: TelegramDestinationId) -> float:
         """Wait until global and per-chat pacing allow dispatch; return waited seconds."""
@@ -111,8 +134,36 @@ class LocalTelegramPacer:
         chat_key, waited = destination_id.value, 0.0
         while True:
             async with self._lock:
-                wait = self._prune_and_grant(chat_key, self._read_clock())
+                now = self._read_clock()
+                wait = self._delay_for(chat_key, now)
                 if wait == 0.0:
+                    self._stamp(chat_key, now)
                     return waited
             await self._sleep(wait)
             waited += wait
+
+    async def acquire_with_guard(
+        self,
+        destination_id: TelegramDestinationId,
+        before_dispatch: Callable[[], Awaitable[None]] | None = None,
+        *,
+        on_throttle: Callable[[], None] | None = None,
+    ) -> None:
+        """Pace dispatch, verify guard after waits, and stamp cooldown at dispatch."""
+        if type(destination_id) is not TelegramDestinationId:
+            raise TypeError("Expected TelegramDestinationId")
+        if before_dispatch is None:
+            if await self.acquire(destination_id) > 0.0 and on_throttle is not None:
+                on_throttle()
+            return
+        if not callable(before_dispatch):
+            raise TypeError("Expected callable before_dispatch")
+        throttled = False
+        while True:
+            if await self.wait_until_ready(destination_id) > 0.0 and not throttled:
+                throttled = True
+                if on_throttle is not None:
+                    on_throttle()
+            await before_dispatch()
+            if self.try_acquire_now(destination_id):
+                return

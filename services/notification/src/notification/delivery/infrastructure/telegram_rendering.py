@@ -1,12 +1,14 @@
 """Safe Russian Telegram message rendering for listing moderation notices."""
 
 import html
+import json
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal
 
 from notification.delivery.application.worker_ports import ModerationContext
 from notification.delivery.domain.values import NotificationCategory as Category
+from notification.delivery.domain.values import TelegramDestinationId
 
 MAX_TELEGRAM_TEXT_LENGTH = 4096
 REJECTION_REASON_LABELS = MappingProxyType(
@@ -73,3 +75,21 @@ def render_moderation_notice(context: ModerationContext) -> RenderedTelegramMess
         f"Комментарий модератора: {reason}"
     )
     return RenderedTelegramMessage(text=text)
+
+
+def encode_send_message_payload(
+    destination_id: TelegramDestinationId, rendered: RenderedTelegramMessage
+) -> bytes:
+    """Serialize a rendered moderation notice to a Telegram sendMessage JSON body."""
+    if type(destination_id) is not TelegramDestinationId:
+        raise TypeError("Expected TelegramDestinationId")
+    if type(rendered) is not RenderedTelegramMessage:
+        raise TypeError("Expected RenderedTelegramMessage")
+    return json.dumps(
+        {
+            "chat_id": destination_id.value,
+            "text": rendered.text,
+            "parse_mode": rendered.parse_mode,
+            "link_preview_options": {"is_disabled": rendered.disable_link_preview},
+        }
+    ).encode("utf-8")

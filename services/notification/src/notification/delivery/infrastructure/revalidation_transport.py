@@ -29,8 +29,10 @@ async def discard_redirect_target(response: httpx.Response) -> None:
 async def read_bounded_raw(response: httpx.Response, max_bytes: int) -> bytes | None:
     if response.is_stream_consumed:
         return response.content if len(response.content) <= max_bytes else None
+    if not isinstance(response.stream, httpx.AsyncByteStream):
+        raise RuntimeError("Expected async response stream")
     buf = bytearray()
-    async for chunk in response.aiter_raw():
+    async for chunk in response.stream:
         if chunk:
             if len(buf) + len(chunk) > max_bytes:
                 return None
