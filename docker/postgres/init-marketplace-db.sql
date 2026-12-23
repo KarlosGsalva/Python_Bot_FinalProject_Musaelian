@@ -19,10 +19,12 @@ GRANT CONNECT ON DATABASE marketplace, marketplace_test TO marketplace_migrator,
 
 \connect marketplace
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA public;
 CREATE SCHEMA IF NOT EXISTS marketplace AUTHORIZATION marketplace_migrator;
 GRANT USAGE ON SCHEMA marketplace TO marketplace_app;
 
 \connect marketplace_test
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA public;
 CREATE SCHEMA IF NOT EXISTS marketplace AUTHORIZATION marketplace_migrator;
 GRANT USAGE ON SCHEMA marketplace TO marketplace_app;
