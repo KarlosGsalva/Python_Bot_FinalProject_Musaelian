@@ -1,9 +1,10 @@
-"""Shared search criteria for keyword, radius and rental-price matching."""
+"""Shared search criteria for keyword, city, radius and rental-price matching."""
 
 from dataclasses import dataclass
 from decimal import Decimal
 from unicodedata import category, normalize
 
+from marketplace.discovery.domain.location import CityId
 from marketplace.discovery.domain.radius_matching import RadiusFilter
 from marketplace.listings.domain.eligibility import (
     ListingAvailabilityState,
@@ -137,6 +138,7 @@ class SearchCriteria:
     price: PriceFilter | None = None
     keyword: KeywordFilter | None = None
     radius: RadiusFilter | None = None
+    city_id: CityId | None = None
 
     def __post_init__(self) -> None:
         if self.price is not None and not isinstance(self.price, PriceFilter):
@@ -149,6 +151,9 @@ class SearchCriteria:
                 "Keyword filter must be a validated KeywordFilter"
             )
 
+        if self.city_id is not None and not isinstance(self.city_id, CityId):
+            raise SearchCriteriaValidationError("A validated city ID is required")
+
         if self.radius is not None and not isinstance(self.radius, RadiusFilter):
             raise SearchCriteriaValidationError(
                 "Radius filter must be a validated RadiusFilter"
@@ -156,7 +161,12 @@ class SearchCriteria:
 
     @property
     def is_unfiltered(self) -> bool:
-        return self.price is None and self.keyword is None and self.radius is None
+        return (
+            self.price is None
+            and self.keyword is None
+            and self.radius is None
+            and self.city_id is None
+        )
 
     def matches_keyword(self, *, title: str, description: str) -> bool:
         try:

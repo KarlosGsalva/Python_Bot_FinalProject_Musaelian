@@ -79,6 +79,8 @@ REGISTER = RateLimitAction.IDENTITY_REGISTER
 PROFILE = RateLimitAction.IDENTITY_PROFILE_UPDATE
 CONSENT = RateLimitAction.IDENTITY_CONSENT_UPDATE
 SUBMIT = RateLimitAction.LISTING_SUBMIT
+SEARCH = RateLimitAction.LISTING_SEARCH
+RADIUS = RateLimitAction.LISTING_RADIUS_SEARCH
 CLOSED = RateLimitFailureMode.FAIL_CLOSED
 OPEN = RateLimitFailureMode.FAIL_OPEN
 ACTOR = TrustedTelegramIdentity(TelegramUserId(12345), "@First_Name")
@@ -92,6 +94,8 @@ def test_approved_rules() -> None:
         PROFILE: RateLimitRule(PROFILE, 10, 60, CLOSED),
         CONSENT: RateLimitRule(CONSENT, 10, 60, CLOSED),
         SUBMIT: RateLimitRule(SUBMIT, 10, 3600, CLOSED),
+        SEARCH: RateLimitRule(SEARCH, 30, 60, CLOSED),
+        RADIUS: RateLimitRule(RADIUS, 5, 60, CLOSED),
     }
     assert isinstance(IDENTITY_RATE_LIMIT_RULES, MappingProxyType)
     rule = rule_for_action(REGISTER)
