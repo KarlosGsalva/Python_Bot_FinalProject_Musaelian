@@ -1,0 +1,188 @@
+name: Broker Delivery Integration CI
+
+on:
+  pull_request:
+    branches: [refactor/rebuild-marketplace]
+  push:
+    branches: [refactor/rebuild-marketplace]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUFF_NO_CACHE: "true"
+
+jobs:
+  broker-delivery-vertical-slice:
+    name: Moderation-Notification Broker Vertical Slice
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install managed Python and sync dev dependencies
+        id: sync
+        run: |
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/broker-slice-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Ruff lint (tests/integration)
+        run: '"$UV_PROJECT_ENVIRONMENT/bin/ruff" check tests/integration'
+
+      - name: Ruff format check (tests/integration)
+        run: '"$UV_PROJECT_ENVIRONMENT/bin/ruff" format --check tests/integration'
+
+      - name: ty type check (tests/integration)
+        run: |
+          "$UV_PROJECT_ENVIRONMENT/bin/ty" check --python "$UV_PROJECT_ENVIRONMENT" \
+            --config 'src.include=["tests/integration"]' tests/integration
+
+      - name: McCabe complexity diagnostic (C901)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: |
+          printf '### McCabe complexity (C901 — tests/integration)\n\n```text\n' >> "$GITHUB_STEP_SUMMARY"
+          "$UV_PROJECT_ENVIRONMENT/bin/ruff" check --select C901 --exit-zero tests/integration \
+            2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start disposable Marketplace DB, Notification DB and RabbitMQ
+        run: |
+          mp_db_project="ci-slice-mp-db-$(openssl rand -hex 6)"
+          ntf_db_project="ci-slice-ntf-db-$(openssl rand -hex 6)"
+          rmq_project="ci-slice-rmq-$(openssl rand -hex 6)"
+          printf 'SLICE_MP_DB_PROJECT=%s\nSLICE_NTF_DB_PROJECT=%s\nSLICE_RMQ_PROJECT=%s\n' \
+            "$mp_db_project" "$ntf_db_project" "$rmq_project" >> "$GITHUB_ENV"
+
+          mp_vars=(POSTGRES_PASSWORD MARKETPLACE_MIGRATOR_PASSWORD MARKETPLACE_APP_PASSWORD)
+          ntf_vars=(NOTIFICATION_POSTGRES_PASSWORD NOTIFICATION_MIGRATOR_PASSWORD NOTIFICATION_APP_PASSWORD)
+          rmq_vars=(MARKETPLACE_RABBITMQ_PASSWORD NOTIFICATION_RABBITMQ_PASSWORD MARKETPLACE_TEST_RABBITMQ_PASSWORD NOTIFICATION_TEST_RABBITMQ_PASSWORD)
+          for var in "${mp_vars[@]}" "${ntf_vars[@]}" "${rmq_vars[@]}"; do
+            val=$(openssl rand -hex 32)
+            printf '::add-mask::%s\n' "$val"
+            export "$var=$val"
+          done
+          unset val
+          test "$(printf '%s\n' "$POSTGRES_PASSWORD" "$MARKETPLACE_MIGRATOR_PASSWORD" "$MARKETPLACE_APP_PASSWORD" | sort -u | wc -l)" -eq 3
+          test "$(printf '%s\n' "$NOTIFICATION_POSTGRES_PASSWORD" "$NOTIFICATION_MIGRATOR_PASSWORD" "$NOTIFICATION_APP_PASSWORD" | sort -u | wc -l)" -eq 3
+          test "$(printf '%s\n' "$MARKETPLACE_RABBITMQ_PASSWORD" "$NOTIFICATION_RABBITMQ_PASSWORD" "$MARKETPLACE_TEST_RABBITMQ_PASSWORD" "$NOTIFICATION_TEST_RABBITMQ_PASSWORD" | sort -u | wc -l)" -eq 4
+
+          export MARKETPLACE_DB_PORT=0 NOTIFICATION_DB_PORT=0 RABBITMQ_PORT=0
+          docker compose --env-file /dev/null -p "$mp_db_project" -f docker/marketplace-db.compose.yml up -d --wait --wait-timeout 90
+          docker compose --env-file /dev/null -p "$ntf_db_project" -f docker/notification-db.compose.yml up -d --wait --wait-timeout 90
+          docker compose --env-file /dev/null -p "$rmq_project" -f docker/rabbitmq.compose.yml up -d --wait --wait-timeout 90
+
+          mp_cid=$(docker compose --env-file /dev/null -p "$mp_db_project" -f docker/marketplace-db.compose.yml ps -q db)
+          ntf_cid=$(docker compose --env-file /dev/null -p "$ntf_db_project" -f docker/notification-db.compose.yml ps -q notification-db)
+          rmq_cid=$(docker compose --env-file /dev/null -p "$rmq_project" -f docker/rabbitmq.compose.yml ps -q rabbitmq)
+          mp_port=$(docker port "$mp_cid" 5432/tcp | head -n 1 | awk -F: '{print $NF}')
+          ntf_port=$(docker port "$ntf_cid" 5432/tcp | head -n 1 | awk -F: '{print $NF}')
+          rmq_port=$(docker port "$rmq_cid" 5672/tcp | head -n 1 | awk -F: '{print $NF}')
+          [[ "$mp_port" =~ ^[0-9]+$ && "$ntf_port" =~ ^[0-9]+$ && "$rmq_port" =~ ^[0-9]+$ && -n "$rmq_cid" ]]
+
+          mp_app_url="postgresql+psycopg://marketplace_app:$MARKETPLACE_APP_PASSWORD@127.0.0.1:$mp_port/marketplace_test"
+          mp_mig_url="postgresql+psycopg://marketplace_migrator:$MARKETPLACE_MIGRATOR_PASSWORD@127.0.0.1:$mp_port/marketplace_test"
+          ntf_app_url="postgresql+psycopg://notification_app:$NOTIFICATION_APP_PASSWORD@127.0.0.1:$ntf_port/notification_test"
+          ntf_mig_url="postgresql+psycopg://notification_migrator:$NOTIFICATION_MIGRATOR_PASSWORD@127.0.0.1:$ntf_port/notification_test"
+          pub_url="amqp://marketplace_test_publisher:$MARKETPLACE_TEST_RABBITMQ_PASSWORD@127.0.0.1:$rmq_port/marketplace_test"
+          con_url="amqp://notification_test_consumer:$NOTIFICATION_TEST_RABBITMQ_PASSWORD@127.0.0.1:$rmq_port/marketplace_test"
+          printf '::add-mask::%s\n' "$mp_app_url" "$mp_mig_url" "$ntf_app_url" "$ntf_mig_url" "$pub_url" "$con_url"
+          printf '%s\n' \
+            "MARKETPLACE_TEST_DATABASE_URL=$mp_app_url" \
+            "MARKETPLACE_TEST_MIGRATION_DATABASE_URL=$mp_mig_url" \
+            "NOTIFICATION_TEST_DATABASE_URL=$ntf_app_url" \
+            "NOTIFICATION_TEST_MIGRATION_DATABASE_URL=$ntf_mig_url" \
+            "MARKETPLACE_TEST_RABBITMQ_URL=$pub_url" \
+            "NOTIFICATION_TEST_RABBITMQ_URL=$con_url" \
+            "NOTIFICATION_TEST_RABBITMQ_CONTAINER=$rmq_cid" >> "$GITHUB_ENV"
+
+      - name: Run vertical-slice broker tests and enforce JUnit gate
+        run: |
+          for var in "${!PG@}"; do unset "$var"; done
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "postgres and rabbitmq" tests/integration \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/broker-slice-junit.xml"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/broker-slice-junit.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+
+          suites = ET.parse(sys.argv[1]).findall("testsuite")
+          counts = {k: sum(int(s.attrib[k]) for s in suites) for k in ("tests", "skipped", "failures", "errors")}
+          passed = {
+              (tc.attrib.get("classname"), tc.attrib.get("name"))
+              for s in suites for tc in s.findall("testcase")
+              if not any(tc.find(tag) is not None for tag in ("skipped", "failure", "error"))
+          }
+          mod = "tests.integration.test_moderation_notification_vertical_slice"
+          required = {
+              (mod, "test_committed_rejection_happy_path_trace_sanitization_and_no_return_events"),
+              (mod, "test_approval_public_eligibility_suppression_and_mandatory_rejection_p1"),
+              (mod, "test_rollback_broker_outage_duplicate_delivery_and_runtime_restart"),
+              (mod, "test_revalidation_failures_telegram_429_ambiguous_and_terminal_rejection"),
+          }
+          missing = sorted(required - passed)
+          print({"counts": counts, "passed": len(passed), "missing": missing})
+          if counts["tests"] <= 0 or counts["skipped"] or counts["failures"] or counts["errors"] or len(passed) != counts["tests"] or missing:
+              sys.exit("Broker vertical-slice JUnit gate failed")
+          PY
+
+      - name: Verify development databases and RabbitMQ vhost stayed untouched
+        run: |
+          for var in "${!PG@}"; do unset "$var"; done
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
+          import os
+          from urllib.parse import unquote, urlsplit
+          import psycopg
+
+          for env_var, dbname, schema in (
+              ("MARKETPLACE_TEST_DATABASE_URL", "marketplace", "marketplace"),
+              ("NOTIFICATION_TEST_DATABASE_URL", "notification", "notification"),
+          ):
+              app = urlsplit(os.environ[env_var])
+              with psycopg.connect(host=app.hostname, port=app.port, user=unquote(app.username or ""), password=unquote(app.password or ""), dbname=dbname) as conn:
+                  count, = conn.execute("SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = %s", (schema,)).fetchone()
+                  assert count == 0, (dbname, count)
+          PY
+          queues=$(docker exec "$NOTIFICATION_TEST_RABBITMQ_CONTAINER" rabbitmqctl -q --no-table-headers list_queues -p marketplace_dev name messages)
+          [[ "$queues" == $'notification.listing_moderation.v1\t0' ]]
+
+      - name: Remove disposable vertical-slice stacks
+        if: always()
+        run: |
+          for v in POSTGRES_PASSWORD MARKETPLACE_MIGRATOR_PASSWORD MARKETPLACE_APP_PASSWORD \
+            NOTIFICATION_POSTGRES_PASSWORD NOTIFICATION_MIGRATOR_PASSWORD NOTIFICATION_APP_PASSWORD \
+            MARKETPLACE_RABBITMQ_PASSWORD NOTIFICATION_RABBITMQ_PASSWORD \
+            MARKETPLACE_TEST_RABBITMQ_PASSWORD NOTIFICATION_TEST_RABBITMQ_PASSWORD; do
+            export "$v=teardown-$v"
+          done
+          status=0
+          for entry in \
+            "${SLICE_MP_DB_PROJECT:-}:docker/marketplace-db.compose.yml" \
+            "${SLICE_NTF_DB_PROJECT:-}:docker/notification-db.compose.yml" \
+            "${SLICE_RMQ_PROJECT:-}:docker/rabbitmq.compose.yml"; do
+            proj=${entry%%:*} file=${entry#*:}
+            if [[ "$proj" =~ ^ci-[a-z0-9-]+$ ]]; then
+              docker compose --env-file /dev/null -p "$proj" -f "$file" down -v || status=1
+            fi
+          done
+          exit "$status"

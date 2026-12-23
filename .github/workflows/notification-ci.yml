@@ -207,3 +207,175 @@ jobs:
           "$UV_PROJECT_ENVIRONMENT/bin/ruff" check --select C901 --exit-zero services/notification \
             2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+
+  notification-postgres-rabbitmq-integration:
+    name: Notification PostgreSQL & RabbitMQ Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install managed Python and sync dev dependencies
+        run: |
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/notification-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Start disposable Notification PostgreSQL and RabbitMQ
+        run: |
+          db_project="ci-ntf-db-$(openssl rand -hex 6)"
+          rmq_project="ci-ntf-rmq-$(openssl rand -hex 6)"
+          printf 'NTF_DB_PROJECT=%s\nNTF_RMQ_PROJECT=%s\n' "$db_project" "$rmq_project" >> "$GITHUB_ENV"
+
+          db_vars=(NOTIFICATION_POSTGRES_PASSWORD NOTIFICATION_MIGRATOR_PASSWORD NOTIFICATION_APP_PASSWORD)
+          rmq_vars=(MARKETPLACE_RABBITMQ_PASSWORD NOTIFICATION_RABBITMQ_PASSWORD MARKETPLACE_TEST_RABBITMQ_PASSWORD NOTIFICATION_TEST_RABBITMQ_PASSWORD)
+          for var in "${db_vars[@]}" "${rmq_vars[@]}"; do
+            val=$(openssl rand -hex 32)
+            printf '::add-mask::%s\n' "$val"
+            export "$var=$val"
+          done
+          unset val
+          test "$(printf '%s\n' "$NOTIFICATION_POSTGRES_PASSWORD" "$NOTIFICATION_MIGRATOR_PASSWORD" "$NOTIFICATION_APP_PASSWORD" | sort -u | wc -l)" -eq 3
+          test "$(printf '%s\n' "$MARKETPLACE_RABBITMQ_PASSWORD" "$NOTIFICATION_RABBITMQ_PASSWORD" "$MARKETPLACE_TEST_RABBITMQ_PASSWORD" "$NOTIFICATION_TEST_RABBITMQ_PASSWORD" | sort -u | wc -l)" -eq 4
+
+          export NOTIFICATION_DB_PORT=0 RABBITMQ_PORT=0
+          docker compose --env-file /dev/null -p "$db_project" -f docker/notification-db.compose.yml up -d --wait --wait-timeout 90
+          docker compose --env-file /dev/null -p "$rmq_project" -f docker/rabbitmq.compose.yml up -d --wait --wait-timeout 90
+
+          db_cid=$(docker compose --env-file /dev/null -p "$db_project" -f docker/notification-db.compose.yml ps -q notification-db)
+          rmq_cid=$(docker compose --env-file /dev/null -p "$rmq_project" -f docker/rabbitmq.compose.yml ps -q rabbitmq)
+          db_port=$(docker port "$db_cid" 5432/tcp | head -n 1 | awk -F: '{print $NF}')
+          rmq_port=$(docker port "$rmq_cid" 5672/tcp | head -n 1 | awk -F: '{print $NF}')
+          [[ "$db_port" =~ ^[0-9]+$ && "$rmq_port" =~ ^[0-9]+$ && -n "$db_cid" && -n "$rmq_cid" ]]
+
+          app_url="postgresql+psycopg://notification_app:$NOTIFICATION_APP_PASSWORD@127.0.0.1:$db_port/notification_test"
+          migration_url="postgresql+psycopg://notification_migrator:$NOTIFICATION_MIGRATOR_PASSWORD@127.0.0.1:$db_port/notification_test"
+          pub_url="amqp://marketplace_test_publisher:$MARKETPLACE_TEST_RABBITMQ_PASSWORD@127.0.0.1:$rmq_port/marketplace_test"
+          con_url="amqp://notification_test_consumer:$NOTIFICATION_TEST_RABBITMQ_PASSWORD@127.0.0.1:$rmq_port/marketplace_test"
+          printf '::add-mask::%s\n' "$app_url" "$migration_url" "$pub_url" "$con_url"
+          printf '%s\n' \
+            "NOTIFICATION_TEST_DATABASE_URL=$app_url" \
+            "NOTIFICATION_TEST_MIGRATION_DATABASE_URL=$migration_url" \
+            "MARKETPLACE_TEST_RABBITMQ_URL=$pub_url" \
+            "NOTIFICATION_TEST_RABBITMQ_URL=$con_url" \
+            "NTF_DB_CONTAINER=$db_cid" \
+            "NTF_RMQ_CONTAINER=$rmq_cid" >> "$GITHUB_ENV"
+
+      - name: Verify Notification Alembic round trip and idempotent init
+        run: |
+          for var in "${!PG@}"; do unset "$var"; done
+          export NOTIFICATION_MIGRATION_DATABASE_URL="$NOTIFICATION_TEST_MIGRATION_DATABASE_URL"
+          unset NOTIFICATION_TEST_DATABASE_URL NOTIFICATION_TEST_MIGRATION_DATABASE_URL
+          alembic=("$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m alembic -c services/notification/alembic.ini)
+          "${alembic[@]}" upgrade head
+          "${alembic[@]}" downgrade 0002
+          "${alembic[@]}" downgrade 0001
+          "${alembic[@]}" downgrade base
+          "${alembic[@]}" upgrade head
+          docker exec "$NTF_DB_CONTAINER" psql -U postgres -d postgres -f /docker-entrypoint-initdb.d/init-notification-db.sql
+          docker exec "$NTF_DB_CONTAINER" psql -U postgres -d notification_test \
+            -Atc 'SELECT version_num FROM notification.alembic_version' | grep -Fx 0003
+
+      - name: Run Notification PostgreSQL tests and enforce JUnit gate
+        run: |
+          for var in "${!PG@}"; do unset "$var"; done
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "postgres and not rabbitmq" services/notification/tests \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/notification-pg-junit.xml"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/notification-pg-junit.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+
+          suites = ET.parse(sys.argv[1]).findall("testsuite")
+          counts = {k: sum(int(s.attrib[k]) for s in suites) for k in ("tests", "skipped", "failures", "errors")}
+          passed = {
+              (tc.attrib.get("classname"), tc.attrib.get("name"))
+              for s in suites for tc in s.findall("testcase")
+              if not any(tc.find(tag) is not None for tag in ("skipped", "failure", "error"))
+          }
+          required = {
+              ("services.notification.tests.db.test_postgresql", "test_migration_round_trip_and_guards"),
+              ("services.notification.tests.db.test_postgresql", "test_foreign_database_access_denied"),
+              ("services.notification.tests.delivery.test_postgres_persistence", "test_redelivery"),
+              ("services.notification.tests.delivery.test_postgres_persistence", "test_restart"),
+              ("services.notification.tests.delivery.test_postgres_claim_recovery", "test_skip_locked_and_overlapping_batches"),
+              ("services.notification.tests.delivery.test_postgres_claim_recovery", "test_cancel_recover_retry_and_restart"),
+              ("services.notification.tests.delivery.test_postgres_claim_recovery", "test_slow_worker_after_recovery"),
+          }
+          missing = sorted(required - passed)
+          print({"counts": counts, "passed": len(passed), "missing": missing})
+          if counts["tests"] <= 0 or counts["skipped"] or counts["failures"] or counts["errors"] or len(passed) != counts["tests"] or missing:
+              sys.exit("Notification PostgreSQL JUnit gate failed")
+          PY
+
+      - name: Run Notification RabbitMQ consumer tests and enforce JUnit gate
+        run: |
+          for var in "${!PG@}"; do unset "$var"; done
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m rabbitmq services/notification/tests \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/notification-rmq-junit.xml"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/notification-rmq-junit.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+
+          suites = ET.parse(sys.argv[1]).findall("testsuite")
+          counts = {k: sum(int(s.attrib[k]) for s in suites) for k in ("tests", "skipped", "failures", "errors")}
+          passed = {
+              (tc.attrib.get("classname"), tc.attrib.get("name"))
+              for s in suites for tc in s.findall("testcase")
+              if not any(tc.find(tag) is not None for tag in ("skipped", "failure", "error"))
+          }
+          mod = "services.notification.tests.rabbitmq.test_postgres_rabbitmq_consumer"
+          required = {
+              (mod, "test_end_to_end_approved_rejected_minimization_and_restart"),
+              (mod, "test_concurrent_identical_deliveries_and_duplicate_preserves_attempts"),
+              (mod, "test_cancellation_before_after_commit_post_ack_failure_and_retry_timestamp"),
+              (mod, "test_sustained_db_outage_backoff_invalid_overflow_and_broker_reconnect"),
+          }
+          missing = sorted(required - passed)
+          print({"counts": counts, "passed": len(passed), "missing": missing})
+          if counts["tests"] <= 0 or counts["skipped"] or counts["failures"] or counts["errors"] or len(passed) != counts["tests"] or missing:
+              sys.exit("Notification RabbitMQ JUnit gate failed")
+          PY
+
+      - name: Verify development database and RabbitMQ vhost stayed untouched
+        run: |
+          for var in "${!PG@}"; do unset "$var"; done
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
+          import os
+          from urllib.parse import unquote, urlsplit
+          import psycopg
+
+          app = urlsplit(os.environ["NOTIFICATION_TEST_DATABASE_URL"])
+          with psycopg.connect(host=app.hostname, port=app.port, user=unquote(app.username or ""), password=unquote(app.password or ""), dbname="notification") as conn:
+              count, = conn.execute("SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'notification'").fetchone()
+              assert count == 0, count
+          PY
+          queues=$(docker exec "$NTF_RMQ_CONTAINER" rabbitmqctl -q --no-table-headers list_queues -p marketplace_dev name messages)
+          [[ "$queues" == $'notification.listing_moderation.v1\t0' ]]
+
+      - name: Remove disposable Notification PostgreSQL and RabbitMQ stacks
+        if: always()
+        run: |
+          for v in NOTIFICATION_POSTGRES_PASSWORD NOTIFICATION_MIGRATOR_PASSWORD NOTIFICATION_APP_PASSWORD \
+            MARKETPLACE_RABBITMQ_PASSWORD NOTIFICATION_RABBITMQ_PASSWORD \
+            MARKETPLACE_TEST_RABBITMQ_PASSWORD NOTIFICATION_TEST_RABBITMQ_PASSWORD; do
+            export "$v=teardown-$v"
+          done
+          status=0
+          for entry in "${NTF_DB_PROJECT:-}:docker/notification-db.compose.yml" "${NTF_RMQ_PROJECT:-}:docker/rabbitmq.compose.yml"; do
+            proj=${entry%%:*} file=${entry#*:}
+            if [[ "$proj" =~ ^ci-[a-z0-9-]+$ ]]; then
+              docker compose --env-file /dev/null -p "$proj" -f "$file" down -v || status=1
+            fi
+          done
+          exit "$status"
