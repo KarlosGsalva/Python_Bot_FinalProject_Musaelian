@@ -2,6 +2,7 @@
 
 import logging
 import re
+import traceback
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -45,6 +46,46 @@ def sanitize_text(text: str) -> str:
     text = _BOT_PATH_RE.sub("/bot[REDACTED]", text)
     text = _BOT_TOKEN_RE.sub("[REDACTED_BOT_TOKEN]", text)
     return _BEARER_RE.sub("Bearer [REDACTED]", text).translate(_CONTROLS)
+
+
+def contains_bot_token(text: str) -> bool:
+    return bool(_BOT_PATH_RE.search(text) or _BOT_TOKEN_RE.search(text))
+
+
+def _exception_contains_token(record: logging.LogRecord) -> bool:
+    for cached in (record.exc_text, record.stack_info):
+        if cached is not None and (
+            type(cached) is not str or contains_bot_token(cached)
+        ):
+            return True
+    exc_info = record.exc_info
+    if not exc_info:
+        return False
+    try:
+        if isinstance(exc_info, tuple) and len(exc_info) == 3:
+            formatted = "".join(
+                traceback.format_exception(exc_info[0], exc_info[1], exc_info[2])
+            )
+        elif isinstance(exc_info, BaseException):
+            formatted = "".join(traceback.format_exception(exc_info))
+        else:
+            return True
+    except Exception:
+        return True
+    return "<exception str() failed>" in formatted or contains_bot_token(formatted)
+
+
+class HttpxTokenDropFilter(logging.Filter):
+    """Drop HTTPX/HTTPCore log records containing Telegram bot tokens."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return False
+        if contains_bot_token(msg):
+            return False
+        return not _exception_contains_token(record)
 
 
 def _valid_p5_str(key: str, val: str) -> bool:

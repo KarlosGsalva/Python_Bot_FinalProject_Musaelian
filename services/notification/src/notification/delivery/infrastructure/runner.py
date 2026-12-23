@@ -37,7 +37,7 @@ class LeasedTelegramDeliveryTransport:
     inner: wp.TelegramDeliveryTransport
     failure: RuntimeError | None = field(default=None, init=False)
 
-    async def send(self, request: wp.TelegramSendRequest) -> wp.TelegramSendResult:
+    async def _verify(self, request: wp.TelegramSendRequest) -> None:
         # Worker maps transport exceptions to UNKNOWN. Fail closed even when
         # verification itself raises, before the outcome transaction can open.
         self.failure = DeliveryLeaseVerificationError(
@@ -53,6 +53,13 @@ class LeasedTelegramDeliveryTransport:
             )
             raise self.failure
         self.failure = None
+
+    async def send(self, request: wp.TelegramSendRequest) -> wp.TelegramSendResult:
+        if callable(getattr(type(self.inner), "send_guarded", None)):
+            send_guarded = getattr(self.inner, "send_guarded", None)
+            if callable(send_guarded):
+                return await send_guarded(request, lambda: self._verify(request))
+        await self._verify(request)
         return await self.inner.send(request)
 
 

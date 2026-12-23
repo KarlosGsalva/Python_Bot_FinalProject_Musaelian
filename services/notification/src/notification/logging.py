@@ -98,13 +98,36 @@ def _protect_existing(flt: NotificationSanitizingFilter) -> None:
                     target.addFilter(flt)
 
 
+_HTTPX_LOGGERS = (
+    "httpx",
+    "httpcore",
+    "httpcore.connection",
+    "httpcore.http11",
+    "httpcore.http2",
+    "httpcore.proxy",
+)
+
+
+def protect_httpx_logging() -> None:
+    """Clamp HTTPX/HTTPCore loggers and filter token-bearing records at logger level."""
+    targets = [logging.getLogger(name) for name in _HTTPX_LOGGERS]
+    for name, obj in list(logging.root.manager.loggerDict.items()):
+        if isinstance(obj, logging.Logger) and name.startswith(("httpx.", "httpcore.")):
+            if obj not in targets:
+                targets.append(obj)
+    for ext in targets:
+        if ext.name in ("httpx", "httpcore") or (
+            ext.level != logging.NOTSET and ext.level < logging.WARNING
+        ):
+            ext.setLevel(max(ext.level, logging.WARNING))
+        if not any(isinstance(f, ls.HttpxTokenDropFilter) for f in ext.filters):
+            ext.addFilter(ls.HttpxTokenDropFilter())
+
+
 def configure_notification_logging(
     *, level: int = logging.INFO, stream: TextIO | None = None
 ) -> logging.Logger:
-    # HTTPX/HTTPCore INFO/DEBUG records can contain /bot<token>/sendMessage URLs.
-    for name in ("httpx", "httpcore"):
-        ext = logging.getLogger(name)
-        ext.setLevel(max(ext.level, logging.WARNING))
+    protect_httpx_logging()
     ls.install_notification_logger_class(
         lambda rec: ls.sanitize_record(rec, current_correlation_id())
     )
