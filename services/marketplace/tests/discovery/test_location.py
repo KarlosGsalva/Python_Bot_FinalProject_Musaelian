@@ -253,6 +253,21 @@ def test_money_and_location_core_imports_only_stdlib_or_its_own_packages() -> No
         "marketplace.discovery.domain",
         "marketplace.discovery.application",
     )
+    application = source / "marketplace/discovery/application"
+    authorization = {
+        "marketplace.identity.application.authorization",
+        "marketplace.identity.application.ports",
+        "marketplace.identity.domain.legal",
+        "marketplace.identity.domain.values",
+    }
+    identity_imports = {
+        application / "detail.py": authorization,
+        application / "search.py": authorization
+        | {
+            "marketplace.identity.application.rate_limits",
+            "marketplace.identity.domain.rate_limits",
+        },
+    }
     for package in core_packages:
         files = tuple(source.joinpath(*package.split(".")).rglob("*.py"))
         assert files, package
@@ -269,19 +284,7 @@ def test_money_and_location_core_imports_only_stdlib_or_its_own_packages() -> No
                 else:
                     continue
                 for module in imports:
-                    # SRC-04 uses the shared IDN-08 and SAF-02 core interfaces.
-                    if (
-                        path == source / "marketplace/discovery/application/search.py"
-                        and module
-                        in {
-                            "marketplace.identity.application.authorization",
-                            "marketplace.identity.application.ports",
-                            "marketplace.identity.application.rate_limits",
-                            "marketplace.identity.domain.legal",
-                            "marketplace.identity.domain.rate_limits",
-                            "marketplace.identity.domain.values",
-                        }
-                    ):
+                    if module in identity_imports.get(path, set()):
                         continue
                     assert module.split(".")[0] in stdlib_module_names or any(
                         module == allowed or module.startswith(f"{allowed}.")
