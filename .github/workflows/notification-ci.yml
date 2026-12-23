@@ -80,6 +80,8 @@ jobs:
           site_packages = Path(get_path("purelib")).resolve()
           module_paths = {
               "notification": "notification/__init__.py",
+              "notification.log_sanitization": "notification/log_sanitization.py",
+              "notification.logging": "notification/logging.py",
               "notification.db": "notification/db/__init__.py",
               "notification.db.engine": "notification/db/engine.py",
               "notification.db.settings": "notification/db/settings.py",
@@ -117,6 +119,9 @@ jobs:
               "notification.delivery.infrastructure.revalidation_settings": "notification/delivery/infrastructure/revalidation_settings.py",
               "notification.delivery.infrastructure.revalidation_transport": "notification/delivery/infrastructure/revalidation_transport.py",
               "notification.delivery.infrastructure.runner": "notification/delivery/infrastructure/runner.py",
+              "notification.delivery.infrastructure.telegram_pacing": "notification/delivery/infrastructure/telegram_pacing.py",
+              "notification.delivery.infrastructure.telegram_rendering": "notification/delivery/infrastructure/telegram_rendering.py",
+              "notification.delivery.infrastructure.telegram_settings": "notification/delivery/infrastructure/telegram_settings.py",
               "notification.rabbitmq": "notification/rabbitmq/__init__.py",
               "notification.rabbitmq.protocols": "notification/rabbitmq/protocols.py",
               "notification.rabbitmq.settings": "notification/rabbitmq/settings.py",
