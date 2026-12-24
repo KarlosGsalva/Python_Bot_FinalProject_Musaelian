@@ -19,6 +19,10 @@ from telegram_gateway.listings.draft_values import (
 from telegram_gateway.listings.lifecycle_contract import is_canonical_uuid
 
 MAX_WINDOW = 1000
+MIN_TITLE_LENGTH = 3
+MAX_TITLE_LENGTH = 120
+MAX_CITY_LABEL_LENGTH = 100 + len(", ") + 120  # City name and optional region.
+MAX_PHOTO_COUNT = 10
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -56,20 +60,38 @@ class SearchItem:
             return band is None
         return type(band) is int and band in RADII_KM and band <= radius
 
+    def _valid_title(self) -> bool:
+        return (
+            single_line(self.title)
+            and self.title == self.title.strip()
+            and MIN_TITLE_LENGTH <= len(self.title) <= MAX_TITLE_LENGTH
+        )
+
+    def _valid_city_label(self) -> bool:
+        return (
+            single_line(self.city_label)
+            and 1 <= len(self.city_label) <= MAX_CITY_LABEL_LENGTH
+            and self.city_label == self.city_label.strip()
+        )
+
+    def _valid_photo_count(self) -> bool:
+        return (
+            type(self.photo_count) is int and 0 <= self.photo_count <= MAX_PHOTO_COUNT
+        )
+
+    def _valid_created_at(self) -> bool:
+        if type(self.created_at) is not datetime:
+            return False
+        return self.created_at.utcoffset() == timedelta(0)
+
     def valid_for(self, draft: SearchDraft) -> bool:
         return (
             is_canonical_uuid(self.listing_id)
             and type(self.category) is GatewayListingCategory
-            and single_line(self.title)
-            and self.title == self.title.strip()
-            and 3 <= len(self.title) <= 120
-            and single_line(self.city_label)
-            and 1 <= len(self.city_label) <= 222
-            and self.city_label == self.city_label.strip()
-            and type(self.photo_count) is int
-            and 0 <= self.photo_count <= 10
-            and type(self.created_at) is datetime
-            and self.created_at.utcoffset() == timedelta(0)
+            and self._valid_title()
+            and self._valid_city_label()
+            and self._valid_photo_count()
+            and self._valid_created_at()
             and self._valid_distance(draft.radius_km)
             and self._valid_price(draft)
         )

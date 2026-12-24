@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import cast
 from uuid import UUID
@@ -63,6 +63,42 @@ ITEM = SearchItem(
     distance_bucket_km=5,
 )
 FIRST = SearchPage((ITEM,), next_offset=1)
+
+
+def test_search_item_accepts_inclusive_summary_limits() -> None:
+    shortest = replace(ITEM, title="Лот", city_label="А", photo_count=0)
+    longest = replace(
+        ITEM,
+        title="Я" * 120,
+        city_label="А" * 100 + ", " + "Б" * 120,
+        photo_count=10,
+    )
+    assert shortest.valid_for(COMBINED)
+    assert longest.valid_for(COMBINED)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        replace(ITEM, title="Я" * 2),
+        replace(ITEM, title="Я" * 121),
+        replace(ITEM, title=" Лот"),
+        replace(ITEM, title=cast(str, None)),
+        replace(ITEM, city_label=""),
+        replace(ITEM, city_label="А" * 223),
+        replace(ITEM, city_label="Киров "),
+        replace(ITEM, city_label="Город\nРегион"),
+        replace(ITEM, city_label=cast(str, None)),
+        replace(ITEM, photo_count=-1),
+        replace(ITEM, photo_count=True),
+        replace(ITEM, created_at=cast(datetime, None)),
+        replace(
+            ITEM, created_at=ITEM.created_at.astimezone(timezone(timedelta(hours=3)))
+        ),
+    ],
+)
+def test_search_item_rejects_invalid_summary_fields(item: SearchItem) -> None:
+    assert item.valid_for(COMBINED) is False
 
 
 class FakeMarketplace:
