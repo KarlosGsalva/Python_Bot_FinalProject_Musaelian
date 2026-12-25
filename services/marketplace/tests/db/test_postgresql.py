@@ -21,7 +21,7 @@ from marketplace.db.settings import DatabaseSettings, migration_url_from_env
 pytestmark = pytest.mark.postgres
 
 
-async def read_schema() -> tuple[str | None, set[str]]:
+async def read_schema() -> tuple[str | None, set[str], bool]:
     engine = create_async_engine(migration_url_from_env(os.environ))
     try:
         async with engine.begin() as connection:
@@ -51,7 +51,17 @@ async def read_schema() -> tuple[str | None, set[str]]:
             tables = await connection.scalars(
                 text("SELECT tablename FROM pg_tables WHERE schemaname = 'marketplace'")
             )
-            return result.scalar_one_or_none(), set(tables)
+            has_spatial_index = await connection.scalar(
+                text(
+                    "SELECT EXISTS ("
+                    "SELECT 1 FROM pg_indexes "
+                    "WHERE schemaname = 'marketplace' "
+                    "AND tablename = 'listings' "
+                    "AND indexname = 'ix_listings_public_eligible_location'"
+                    ")"
+                )
+            )
+            return result.scalar_one_or_none(), set(tables), bool(has_spatial_index)
     finally:
         await engine.dispose()
 
@@ -60,7 +70,7 @@ async def read_schema() -> tuple[str | None, set[str]]:
 def test_migration_round_trip() -> None:
     config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
     head = ScriptDirectory.from_config(config).get_current_head()
-    assert head == "0008"
+    assert head == "0009"
     tables = {
         "alembic_version",
         "users",
@@ -78,7 +88,11 @@ def test_migration_round_trip() -> None:
         "listing_admin_audit_records",
     }
     command.upgrade(config, "head")
-    assert asyncio.run(read_schema()) == (head, tables)
+    assert asyncio.run(read_schema()) == (head, tables, True)
+    command.downgrade(config, "0008")
+    assert asyncio.run(read_schema()) == ("0008", tables, False)
+    command.upgrade(config, "head")
+    assert asyncio.run(read_schema()) == (head, tables, True)
     command.downgrade(config, "0007")
     assert asyncio.run(read_schema()) == (
         "0007",
@@ -88,13 +102,14 @@ def test_migration_round_trip() -> None:
             "listing_moderation_decisions",
             "listing_admin_audit_records",
         },
+        False,
     )
     command.upgrade(config, "head")
-    assert asyncio.run(read_schema()) == (head, tables)
+    assert asyncio.run(read_schema()) == (head, tables, True)
     command.downgrade(config, "base")
-    assert asyncio.run(read_schema()) == (None, {"alembic_version"})
+    assert asyncio.run(read_schema()) == (None, {"alembic_version"}, False)
     command.upgrade(config, "head")
-    assert asyncio.run(read_schema()) == (head, tables)
+    assert asyncio.run(read_schema()) == (head, tables, True)
 
 
 @pytest.mark.usefixtures("database_settings")
