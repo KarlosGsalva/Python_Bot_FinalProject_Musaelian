@@ -4,9 +4,11 @@ import asyncio
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
-from uuid import UUID
+from typing import cast
+from uuid import UUID, SafeUUID
 
 import pytest
 
@@ -31,6 +33,7 @@ from telegram_gateway.identity.domain.navigation import (
     EntryNavigationView,
     build_entry_view,
     build_error_view,
+    is_valid_user_summary,
     sanitize_deep_link,
 )
 from telegram_gateway.identity.domain.navigation import (
@@ -406,3 +409,334 @@ def test_core_imports_without_site_packages() -> None:
         cwd=Path(__file__).resolve().parents[2] / "src",
         check=True,
     )
+
+
+class _StrSubclass(str):
+    pass
+
+
+class _SpoofedInt(int):
+    pass
+
+
+class _RaisingUuidSubclass(UUID):
+    @property
+    def int(self) -> object:
+        raise AssertionError("UUID subclass .int must not be read")
+
+    @property
+    def is_safe(self) -> object:
+        raise AssertionError("UUID subclass .is_safe must not be read")
+
+
+class _RaisingEntryResponseSubclass(GatewayEntryResponse):
+    @property
+    def state(self) -> State:
+        raise AssertionError("EntryResponse subclass .state must not be read")
+
+    @property
+    def user(self) -> GatewayUserSummary | None:
+        raise AssertionError("EntryResponse subclass .user must not be read")
+
+
+class _RaisingUserSummarySubclass(GatewayUserSummary):
+    @property
+    def user_id(self) -> UUID:
+        raise AssertionError("UserSummary subclass .user_id must not be read")
+
+    @property
+    def display_name(self) -> str:
+        raise AssertionError("UserSummary subclass .display_name must not be read")
+
+    @property
+    def telegram_username(self) -> str | None:
+        raise AssertionError("UserSummary subclass .telegram_username must not be read")
+
+    @property
+    def is_super_moderator(self) -> bool:
+        raise AssertionError(
+            "UserSummary subclass .is_super_moderator must not be read"
+        )
+
+    @property
+    def permissions(self) -> frozenset[Permission]:
+        raise AssertionError("UserSummary subclass .permissions must not be read")
+
+
+class _PermissionsProbe:
+    def __init__(self) -> None:
+        self.checks = 0
+
+    def __contains__(self, item: object) -> bool:
+        self.checks += 1
+        return True
+
+    def __iter__(self) -> Iterator[Permission]:
+        self.checks += 1
+        return iter(())
+
+
+class _FrozensetProbe(frozenset[Permission]):
+    checks: int
+
+    def __new__(cls, items: tuple[Permission, ...]) -> _FrozensetProbe:
+        obj = super().__new__(cls, items)
+        obj.checks = 0
+        return obj
+
+    def __contains__(self, item: object) -> bool:
+        self.checks += 1
+        return super().__contains__(item)
+
+    def __iter__(self) -> Iterator[Permission]:
+        self.checks += 1
+        return super().__iter__()
+
+
+class _EqProbe:
+    def __init__(self) -> None:
+        self.checks = 0
+
+    def __hash__(self) -> int:
+        return hash(Permission.MODERATE_LISTINGS)
+
+    def __eq__(self, other: object) -> bool:
+        self.checks += 1
+        return False
+
+
+def _summary_missing_slot(missing: str) -> GatewayUserSummary:
+    summary = object.__new__(GatewayUserSummary)
+    defaults: dict[str, object] = {
+        "user_id": UUID(int=1),
+        "display_name": "Анна",
+        "telegram_username": None,
+        "is_super_moderator": False,
+        "permissions": frozenset(),
+    }
+    for name, value in defaults.items():
+        if name != missing:
+            object.__setattr__(summary, name, value)
+    return summary
+
+
+def _response_missing_slot(
+    *, state: State | None = None, user: object = None, set_state: bool, set_user: bool
+) -> GatewayEntryResponse:
+    response = object.__new__(GatewayEntryResponse)
+    if set_state:
+        object.__setattr__(response, "state", state)
+    if set_user:
+        object.__setattr__(response, "user", user)
+    return response
+
+
+def test_is_valid_user_summary_accepts_legitimate_defaults_and_rejects_missing_slots() -> (
+    None
+):
+    legitimate_minimal = GatewayUserSummary(
+        UUID(int=1),
+        "Анна Смирнова",
+        telegram_username=None,
+        is_super_moderator=False,
+        permissions=frozenset(),
+    )
+    legitimate_admin = GatewayUserSummary(
+        UUID(int=2),
+        "<b>Модератор</b>",
+        telegram_username="mod_user_1",
+        is_super_moderator=True,
+        permissions=frozenset(Permission),
+    )
+    assert is_valid_user_summary(legitimate_minimal) is True
+    assert is_valid_user_summary(legitimate_admin) is True
+
+    # Each missing slot fails closed, distinguishing missing slots from legitimate None/False/frozenset().
+    assert is_valid_user_summary(object.__new__(GatewayUserSummary)) is False
+    for slot in (
+        "user_id",
+        "display_name",
+        "telegram_username",
+        "is_super_moderator",
+        "permissions",
+    ):
+        assert is_valid_user_summary(_summary_missing_slot(slot)) is False
+
+    partial_uuid_no_safe = object.__new__(UUID)
+    object.__setattr__(partial_uuid_no_safe, "int", 1)
+    bad_uuid_int = object.__new__(UUID)
+    object.__setattr__(bad_uuid_int, "int", _SpoofedInt(1))
+    object.__setattr__(bad_uuid_int, "is_safe", SafeUUID.unknown)
+    out_of_range_uuid = object.__new__(UUID)
+    object.__setattr__(out_of_range_uuid, "int", -1)
+    object.__setattr__(out_of_range_uuid, "is_safe", SafeUUID.unknown)
+    bad_uuid_safe = object.__new__(UUID)
+    object.__setattr__(bad_uuid_safe, "int", 1)
+    object.__setattr__(bad_uuid_safe, "is_safe", "unknown")
+
+    for bad_user in (
+        None,
+        "invalid",
+        object.__new__(_RaisingUserSummarySubclass),
+        replace(USER, user_id=object.__new__(UUID)),
+        replace(USER, user_id=partial_uuid_no_safe),
+        replace(USER, user_id=bad_uuid_int),
+        replace(USER, user_id=out_of_range_uuid),
+        replace(USER, user_id=bad_uuid_safe),
+        replace(USER, user_id=object.__new__(_RaisingUuidSubclass)),
+        replace(USER, display_name="   "),
+        replace(USER, display_name="А" * 101),
+        replace(USER, display_name="А\nБ"),
+        replace(USER, display_name="А\ud800Б"),
+        replace(USER, display_name=_StrSubclass("Анна")),
+        replace(USER, telegram_username=""),
+        replace(USER, telegram_username="@user"),
+        replace(USER, telegram_username="bad user"),
+        replace(USER, telegram_username=_StrSubclass("user42")),
+        replace(USER, is_super_moderator=cast(bool, 1)),
+        replace(USER, is_super_moderator=cast(bool, None)),
+        replace(USER, permissions=cast(frozenset[Permission], None)),
+        replace(USER, permissions=cast(frozenset[Permission], 42)),
+        replace(USER, permissions=cast(frozenset[Permission], set())),
+        replace(
+            USER,
+            permissions=cast(frozenset[Permission], [Permission.MODERATE_LISTINGS]),
+        ),
+        replace(
+            USER,
+            permissions=cast(frozenset[Permission], frozenset({"MODERATE_LISTINGS"})),
+        ),
+        replace(
+            USER,
+            permissions=cast(
+                frozenset[Permission],
+                frozenset({Permission.MODERATE_LISTINGS, None}),
+            ),
+        ),
+    ):
+        assert is_valid_user_summary(bad_user) is False
+
+
+def test_malformed_permissions_never_consumed_by_navigation_or_entry_service() -> None:
+    raw_probe = _PermissionsProbe()
+    frozenset_probe = _FrozensetProbe((Permission.MODERATE_LISTINGS,))
+    eq_probe = _EqProbe()
+    cases: list[
+        tuple[GatewayUserSummary, _PermissionsProbe | _FrozensetProbe | _EqProbe]
+    ] = [
+        (replace(USER, permissions=cast(frozenset[Permission], raw_probe)), raw_probe),
+        (
+            replace(USER, permissions=cast(frozenset[Permission], frozenset_probe)),
+            frozenset_probe,
+        ),
+        (
+            replace(
+                USER, permissions=cast(frozenset[Permission], frozenset({eq_probe}))
+            ),
+            eq_probe,
+        ),
+    ]
+    for bad_user, probe in cases:
+        direct = build_entry_view(
+            GatewayEntryResponse(State.REGISTERED_CURRENT, bad_user),
+            pending_deep_link=LINK,
+        )
+        port = FakeIdentityPort()
+        port.response = GatewayEntryResponse(State.REGISTERED_CURRENT, bad_user)
+        port.registered_user = bad_user
+        service = EntryInteractionService(port)
+        started = asyncio.run(service.handle_start(ACTOR, pending_deep_link=LINK))
+        registered = submit(service)
+        for view in (direct, started, registered):
+            assert_error(view, ErrorCode.INVALID_RESPONSE)
+            assert view.pending_deep_link == LINK
+            assert "Регистрация завершена" not in view.message
+        assert probe.checks == 0
+
+
+@pytest.mark.parametrize(
+    "bad_summary",
+    [
+        _summary_missing_slot("permissions"),
+        _summary_missing_slot("user_id"),
+        _summary_missing_slot("display_name"),
+        _summary_missing_slot("telegram_username"),
+        _summary_missing_slot("is_super_moderator"),
+        object.__new__(GatewayUserSummary),
+        object.__new__(_RaisingUserSummarySubclass),
+        replace(USER, permissions=cast(frozenset[Permission], None)),
+        replace(USER, permissions=cast(frozenset[Permission], 42)),
+    ],
+)
+def test_malformed_current_user_slots_and_permissions_fail_closed_in_entry_service(
+    bad_summary: GatewayUserSummary,
+) -> None:
+    port = FakeIdentityPort()
+    port.response = GatewayEntryResponse(State.REGISTERED_CURRENT, bad_summary)
+    port.registered_user = bad_summary
+    service = EntryInteractionService(port)
+
+    for view in (
+        build_entry_view(port.response, pending_deep_link=LINK),
+        asyncio.run(service.handle_start(ACTOR, pending_deep_link=LINK)),
+        submit(service),
+    ):
+        assert_error(view, ErrorCode.INVALID_RESPONSE)
+        assert view.pending_deep_link == LINK
+        assert "Регистрация завершена" not in view.message
+
+
+def test_malformed_entry_responses_and_missing_slots_distinguished_from_none() -> None:
+    # Legitimate None user on prerequisite states still succeeds.
+    assert (
+        build_entry_view(GatewayEntryResponse(State.UNREGISTERED, None)).screen
+        is Screen.REGISTRATION_REQUIRED
+    )
+    assert (
+        build_entry_view(
+            GatewayEntryResponse(State.REGISTERED_REQUIRES_LEGAL_RECORDS, None)
+        ).screen
+        is Screen.LEGAL_UPDATE_REQUIRED
+    )
+
+    bad_responses: list[object] = [
+        None,
+        "bad-response",
+        object.__new__(GatewayEntryResponse),
+        object.__new__(_RaisingEntryResponseSubclass),
+        _response_missing_slot(
+            state=State.UNREGISTERED, set_state=True, set_user=False
+        ),
+        _response_missing_slot(
+            state=State.REGISTERED_REQUIRES_LEGAL_RECORDS,
+            set_state=True,
+            set_user=False,
+        ),
+        _response_missing_slot(
+            state=State.REGISTERED_CURRENT, set_state=True, set_user=False
+        ),
+        _response_missing_slot(user=None, set_state=False, set_user=True),
+        _response_missing_slot(user=USER, set_state=False, set_user=True),
+        GatewayEntryResponse(cast(State, None), None),
+        GatewayEntryResponse(cast(State, "REGISTERED_CURRENT"), USER),
+    ]
+    for bad_response in bad_responses:
+        port = FakeIdentityPort()
+        port.response = cast(GatewayEntryResponse, bad_response)
+        service = EntryInteractionService(port)
+        for view in (
+            build_entry_view(
+                cast(GatewayEntryResponse, bad_response), pending_deep_link=LINK
+            ),
+            asyncio.run(service.handle_start(ACTOR, pending_deep_link=LINK)),
+        ):
+            assert_error(view, ErrorCode.INVALID_RESPONSE)
+            assert view.pending_deep_link == LINK
+
+
+def test_build_error_view_maps_non_error_code_and_rejects_str_subclass_link() -> None:
+    assert sanitize_deep_link(_StrSubclass(LINK)) is None
+    for bad_code in (None, "FORBIDDEN", 42):
+        view = build_error_view(cast(ErrorCode, bad_code), pending_deep_link=LINK)
+        assert_error(view, ErrorCode.INVALID_RESPONSE)
+        assert view.pending_deep_link == LINK

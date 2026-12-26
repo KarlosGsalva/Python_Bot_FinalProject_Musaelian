@@ -3,6 +3,9 @@
 import re
 from dataclasses import dataclass
 from enum import Enum, auto
+from typing import TypeGuard
+from unicodedata import category
+from uuid import UUID, SafeUUID
 
 from telegram_gateway.identity.contract import (
     GatewayAdminPermission,
@@ -129,8 +132,61 @@ _ERROR_MESSAGES = {
 }
 
 
+_FORBIDDEN_TEXT = frozenset({"Cc", "Zl", "Zp", "Cs"})
+_USERNAME_RE = re.compile(r"[A-Za-z0-9_]+")
+
+
+def _is_canonical_uuid(value: object) -> bool:
+    if type(value) is not UUID:
+        return False
+    try:
+        integer, safe = value.int, value.is_safe
+    except AttributeError:
+        return False
+    return type(integer) is int and 0 <= integer < 2**128 and type(safe) is SafeUUID
+
+
+def is_valid_user_summary(user: object) -> TypeGuard[GatewayUserSummary]:
+    if type(user) is not GatewayUserSummary:
+        return False
+    try:
+        uid = user.user_id
+        name = user.display_name
+        username = user.telegram_username
+        is_super = user.is_super_moderator
+        permissions = user.permissions
+    except AttributeError:
+        return False
+    valid_name = (
+        type(name) is str
+        and bool(name.strip())
+        and len(name) <= 100
+        and all(category(ch) not in _FORBIDDEN_TEXT for ch in name)
+    )
+    valid_username = username is None or (
+        type(username) is str and bool(_USERNAME_RE.fullmatch(username))
+    )
+    return (
+        _is_canonical_uuid(uid)
+        and valid_name
+        and valid_username
+        and type(is_super) is bool
+        and type(permissions) is frozenset
+        and all(type(item) is GatewayAdminPermission for item in permissions)
+    )
+
+
+def _unpack_entry_response(response: object) -> tuple[object, object]:
+    if type(response) is not GatewayEntryResponse:
+        return None, None
+    try:
+        return response.state, response.user
+    except AttributeError:
+        return None, None
+
+
 def sanitize_deep_link(raw: str | None) -> str | None:
-    if not isinstance(raw, str):
+    if type(raw) is not str:
         return None
     token = raw.strip()
     return token if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", token) else None
@@ -139,12 +195,17 @@ def sanitize_deep_link(raw: str | None) -> str | None:
 def build_error_view(
     code: GatewayContractErrorCode, *, pending_deep_link: str | None = None
 ) -> EntryNavigationView:
+    safe_code = (
+        code
+        if type(code) is GatewayContractErrorCode
+        else GatewayContractErrorCode.INVALID_RESPONSE
+    )
     return EntryNavigationView(
         NavigationScreen.ERROR,
-        _ERROR_MESSAGES[code],
+        _ERROR_MESSAGES[safe_code],
         (_RETRY, _HELP),
         pending_deep_link=sanitize_deep_link(pending_deep_link),
-        error_code=code,
+        error_code=safe_code,
     )
 
 
@@ -152,7 +213,8 @@ def build_entry_view(
     response: GatewayEntryResponse, *, pending_deep_link: str | None = None
 ) -> EntryNavigationView:
     link = sanitize_deep_link(pending_deep_link)
-    if response.state is GatewayRegistrationState.UNREGISTERED:
+    state, user = _unpack_entry_response(response)
+    if state is GatewayRegistrationState.UNREGISTERED:
         return EntryNavigationView(
             NavigationScreen.REGISTRATION_REQUIRED,
             "Добро пожаловать! Для регистрации укажите имя, примите условия использования "
@@ -161,7 +223,7 @@ def build_entry_view(
             (_REGISTER, *_DOCUMENTS, _HELP),
             pending_deep_link=link,
         )
-    if response.state is GatewayRegistrationState.REGISTERED_REQUIRES_LEGAL_RECORDS:
+    if state is GatewayRegistrationState.REGISTERED_REQUIRES_LEGAL_RECORDS:
         return EntryNavigationView(
             NavigationScreen.LEGAL_UPDATE_REQUIRED,
             "Вы уже зарегистрированы. Чтобы продолжить, примите обновлённые условия "
@@ -171,13 +233,13 @@ def build_entry_view(
             pending_deep_link=link,
         )
     if (
-        response.state is not GatewayRegistrationState.REGISTERED_CURRENT
-        or not isinstance(response.user, GatewayUserSummary)
+        state is not GatewayRegistrationState.REGISTERED_CURRENT
+        or not is_valid_user_summary(user)
     ):
         return build_error_view(
             GatewayContractErrorCode.INVALID_RESPONSE, pending_deep_link=link
         )
-    return _main_menu(response.user, link)
+    return _main_menu(user, link)
 
 
 def _main_menu(user: GatewayUserSummary, link: str | None) -> EntryNavigationView:
