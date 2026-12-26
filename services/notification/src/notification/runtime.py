@@ -183,6 +183,17 @@ class NotificationDeliveryRuntime:
         if error is not None and not suppress_error:
             raise error
 
+    async def check_dependencies(self) -> None:
+        self._require_open()
+        await db.check_notification_database_connection(self._engine)
+        await self._consumer.open()
+
+    async def run_consumer_until_stopped(self, *, stop_event: asyncio.Event) -> None:
+        self._require_open()
+        if not isinstance(stop_event, asyncio.Event):
+            raise TypeError("Expected asyncio.Event")
+        await self._consumer.run_until_stopped(stop_event=stop_event)
+
     async def consume_once(self) -> ConsumeMessageResult:
         self._require_open()
         return await self._consumer.consume_once()

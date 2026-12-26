@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+import psycopg
 import pytest
 import sqlalchemy as sa
 from alembic import command
@@ -41,6 +42,9 @@ from notification.delivery.infrastructure.claims import (
 from notification.delivery.infrastructure.leases import DeliveryClaimLease as Lease
 from notification.delivery.infrastructure.repository import (
     PostgresNotificationDeliveryRepository as Repo,
+)
+from notification.delivery.infrastructure.runner import (
+    DeliveryLeaseVerificationError,
 )
 from notification.delivery.infrastructure.runner import (
     LeasedTelegramDeliveryTransport as Guard,
@@ -751,3 +755,126 @@ async def test_completion_cannot_append_finished_retry(db: Case) -> None:
             await unit.jobs.save(finished)
         await unit.commit()
     assert await db.load(job) == job
+
+
+@scenario
+async def test_fatal_mid_batch_cleanup_and_verification_classification(
+    db: Case,
+) -> None:
+    # 1. Pending-stage fatal ProgrammingError releases all pending leases in PostgreSQL.
+    pending_a, pending_b = await db.seed(2)
+    fatal_pending = exc.ProgrammingError(
+        "SELECT 1", {}, psycopg.errors.UndefinedTable("missing")
+    )
+    orig_factory = db.store.leased_uow_factory
+
+    class _FailEnterUnit:
+        async def __aenter__(self) -> object:
+            raise fatal_pending
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    with patch.object(
+        db.store,
+        "leased_uow_factory",
+        side_effect=lambda *_a, **_kw: lambda: _FailEnterUnit(),
+    ):
+        with pytest.raises(exc.ProgrammingError):
+            await db.runner.run_batch(limit=2)
+    db.transport.send.assert_not_awaited()
+    for job in (pending_a, pending_b):
+        row = await db.row(job)
+        assert row.status == "PENDING"
+        assert row.locked_by is None and row.lease_expires_at is None
+    # Process pending_a and pending_b cleanly so later parts claim fresh jobs only.
+    assert len(await db.runner.run_batch(limit=2)) == 2
+
+    # 2. Post-IN_PROGRESS fatal ProgrammingError retains active lease & releases pending.
+    active_a, waiting_b = await db.seed(2)
+    opens = 0
+    fatal_outcome = exc.ProgrammingError(
+        "UPDATE 1", {}, psycopg.errors.InsufficientPrivilege("denied")
+    )
+
+    class _FailOutcomeUnit:
+        async def __aenter__(self) -> object:
+            raise fatal_outcome
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    def fail_third_uow(
+        lease: Lease,
+        *,
+        clock: Callable[[], datetime],
+        attempt_lease_duration: timedelta,
+    ) -> Callable[[], object]:
+        inner = orig_factory(
+            lease, clock=clock, attempt_lease_duration=attempt_lease_duration
+        )
+
+        def open_unit() -> object:
+            nonlocal opens
+            opens += 1
+            return _FailOutcomeUnit() if opens == 3 else inner()
+
+        return open_unit
+
+    with patch.object(db.store, "leased_uow_factory", side_effect=fail_third_uow):
+        with pytest.raises(exc.ProgrammingError):
+            await db.runner.run_batch(limit=2)
+    waiting_row = await db.row(waiting_b)
+    assert waiting_row.status == "PENDING"
+    assert waiting_row.locked_by is None and waiting_row.lease_expires_at is None
+    active_row = await db.row(active_a)
+    assert active_row.status == "IN_PROGRESS" and active_row.locked_by == "a"
+    db.now += ACTIVE
+    recovered = await db.recover()
+    assert recovered.job.job_id == active_a.job_id
+    assert recovered.job.attempts[-1].outcome_code == "TELEGRAM_INTERRUPTED"
+    assert recovered.next_attempt_at is not None
+    db.now = recovered.next_attempt_at
+    assert len(await db.runner.run_batch(limit=2)) == 2
+
+    # 3. Lease verification classification preserves transient bool & zero cause/context.
+    for injected, expected_transient in (
+        (
+            exc.ProgrammingError(
+                "SELECT 1", {}, psycopg.errors.InsufficientPrivilege("denied")
+            ),
+            False,
+        ),
+        (
+            exc.OperationalError(
+                "SELECT 1", {}, psycopg.errors.DeadlockDetected("deadlock")
+            ),
+            True,
+        ),
+    ):
+        db.transport.send.reset_mock()
+        v_active, v_waiting = await db.seed(2)
+        with patch.object(
+            db.store, "verify_active_attempt_lease", side_effect=injected
+        ):
+            with pytest.raises(
+                DeliveryLeaseVerificationError,
+                match="^Delivery lease verification failed$",
+            ) as caught:
+                await db.runner.run_batch(limit=2)
+        assert caught.value.transient is expected_transient
+        assert caught.value.__cause__ is None
+        assert caught.value.__context__ is None
+        db.transport.send.assert_not_awaited()
+        w_row = await db.row(v_waiting)
+        assert w_row.status == "PENDING"
+        assert w_row.locked_by is None and w_row.lease_expires_at is None
+        a_row = await db.row(v_active)
+        assert a_row.status == "IN_PROGRESS" and a_row.locked_by == "a"
+        db.now += ACTIVE
+        rec = await db.recover()
+        assert rec.job.job_id == v_active.job_id
+        assert rec.job.attempts[-1].outcome_code == "TELEGRAM_INTERRUPTED"
+        assert rec.next_attempt_at is not None
+        db.now = rec.next_attempt_at
+        assert len(await db.runner.run_batch(limit=2)) == 2
