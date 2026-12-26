@@ -1,0 +1,250 @@
+name: marketplace-local
+
+services:
+  marketplace-db:
+    image: postgis/postgis:17-3.6@sha256:1ac10b2551ba84ae05db8e7da477afcd0a3fede99bcb7705da2ee157390cb095
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a local Marketplace bootstrap password}
+      MARKETPLACE_MIGRATOR_PASSWORD: ${MARKETPLACE_MIGRATOR_PASSWORD:?Set the Marketplace migrator password}
+      MARKETPLACE_APP_PASSWORD: ${MARKETPLACE_APP_PASSWORD:?Set the Marketplace runtime password}
+    volumes:
+      - marketplace_db_data:/var/lib/postgresql/data
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "marketplace"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - marketplace_db_net
+
+  notification-db:
+    image: postgres:17-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
+    environment:
+      POSTGRES_PASSWORD: ${NOTIFICATION_POSTGRES_PASSWORD:?Set a local Notification bootstrap password}
+      NOTIFICATION_MIGRATOR_PASSWORD: ${NOTIFICATION_MIGRATOR_PASSWORD:?Set the Notification migrator password}
+      NOTIFICATION_APP_PASSWORD: ${NOTIFICATION_APP_PASSWORD:?Set the Notification runtime password}
+    volumes:
+      - notification_db_data:/var/lib/postgresql/data
+      - ./notification-postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "notification"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - notification_db_net
+
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    user: redis
+    entrypoint: ["/bin/sh", "/usr/local/bin/marketplace-redis-entrypoint.sh"]
+    volumes:
+      - ./redis/entrypoint.sh:/usr/local/bin/marketplace-redis-entrypoint.sh:ro
+    tmpfs:
+      - /tmp
+      - /data
+    environment:
+      MARKETPLACE_REDIS_PASSWORD: ${MARKETPLACE_REDIS_PASSWORD:?Set a local Marketplace Redis password}
+      GATEWAY_REDIS_PASSWORD: ${GATEWAY_REDIS_PASSWORD:?Set a local Gateway Redis password}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$${MARKETPLACE_REDIS_PASSWORD}" redis-cli -h 127.0.0.1 --user marketplace_rl PING | grep -qx PONG
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - redis_net
+
+  rabbitmq:
+    image: rabbitmq:4.4-alpine@sha256:7238c0fb55d0f18f338b675113e8d09222a2bf9749cd3bccc74e88a8fae99151
+    hostname: rabbitmq
+    entrypoint: /usr/local/lib/marketplace-rabbitmq/entrypoint.sh
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./rabbitmq:/usr/local/lib/marketplace-rabbitmq:ro
+    tmpfs:
+      - /tmp
+    environment:
+      MARKETPLACE_RABBITMQ_PASSWORD: ${MARKETPLACE_RABBITMQ_PASSWORD:?Set the Marketplace RabbitMQ password}
+      NOTIFICATION_RABBITMQ_PASSWORD: ${NOTIFICATION_RABBITMQ_PASSWORD:?Set the Notification RabbitMQ password}
+      MARKETPLACE_TEST_RABBITMQ_PASSWORD: ${MARKETPLACE_TEST_RABBITMQ_PASSWORD:?Set the Marketplace test RabbitMQ password}
+      NOTIFICATION_TEST_RABBITMQ_PASSWORD: ${NOTIFICATION_TEST_RABBITMQ_PASSWORD:?Set the Notification test RabbitMQ password}
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_port_connectivity"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - broker_net
+
+  marketplace-migrate:
+    image: ${MARKETPLACE_IMAGE:-marketplace:local}
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    healthcheck:
+      disable: true
+    command: ["/opt/venv/bin/python", "-I", "-B", "-m", "alembic", "-c", "/app/alembic.ini", "upgrade", "head"]
+    depends_on:
+      marketplace-db:
+        condition: service_healthy
+    environment:
+      MARKETPLACE_MIGRATION_DATABASE_URL: postgresql+psycopg://marketplace_migrator:${MARKETPLACE_MIGRATOR_PASSWORD:?Set the Marketplace migrator password}@marketplace-db:5432/marketplace
+    networks:
+      - marketplace_db_net
+
+  marketplace-seed:
+    image: ${MARKETPLACE_IMAGE:-marketplace:local}
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    healthcheck:
+      disable: true
+    command: ["/opt/venv/bin/python", "-I", "-B", "-m", "marketplace.discovery.seed"]
+    depends_on:
+      marketplace-migrate:
+        condition: service_completed_successfully
+    environment:
+      MARKETPLACE_MIGRATION_DATABASE_URL: postgresql+psycopg://marketplace_migrator:${MARKETPLACE_MIGRATOR_PASSWORD:?Set the Marketplace migrator password}@marketplace-db:5432/marketplace
+    networks:
+      - marketplace_db_net
+
+  notification-migrate:
+    image: ${NOTIFICATION_IMAGE:-notification:local}
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    command: ["/opt/venv/bin/python", "-I", "-B", "-m", "alembic", "-c", "/app/alembic.ini", "upgrade", "head"]
+    depends_on:
+      notification-db:
+        condition: service_healthy
+    environment:
+      NOTIFICATION_MIGRATION_DATABASE_URL: postgresql+psycopg://notification_migrator:${NOTIFICATION_MIGRATOR_PASSWORD:?Set the Notification migrator password}@notification-db:5432/notification
+    networks:
+      - notification_db_net
+
+  marketplace:
+    image: ${MARKETPLACE_IMAGE:-marketplace:local}
+    build:
+      context: ${COMPOSE_BUILD_CONTEXT:?Set COMPOSE_BUILD_CONTEXT to a validated allowlisted public build context directory}
+      dockerfile: docker/marketplace.Dockerfile
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    ports:
+      - "127.0.0.1:${MARKETPLACE_HTTP_PORT:-8000}:8000"
+    depends_on:
+      marketplace-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      marketplace-migrate:
+        condition: service_completed_successfully
+      marketplace-seed:
+        condition: service_completed_successfully
+    environment:
+      MARKETPLACE_DATABASE_URL: postgresql+psycopg://marketplace_app:${MARKETPLACE_APP_PASSWORD:?Set the Marketplace runtime password}@marketplace-db:5432/marketplace
+      MARKETPLACE_REDIS_URL: redis://marketplace_rl:${MARKETPLACE_REDIS_PASSWORD:?Set a local Marketplace Redis password}@redis:6379/0
+      MARKETPLACE_REDIS_TIMEOUT_SECONDS: ${MARKETPLACE_REDIS_TIMEOUT_SECONDS:-1.0}
+      MARKETPLACE_GATEWAY_SERVICE_TOKEN: ${MARKETPLACE_GATEWAY_SERVICE_TOKEN:?Set the Marketplace Gateway service token}
+      MARKETPLACE_NOTIFICATION_SERVICE_TOKEN: ${MARKETPLACE_NOTIFICATION_SERVICE_TOKEN:?Set the Marketplace Notification service token}
+      MARKETPLACE_REQUIRED_TERMS_VERSION: ${MARKETPLACE_REQUIRED_TERMS_VERSION:-terms-v1}
+      MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION: ${MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION:-privacy-v1}
+      MARKETPLACE_LOG_LEVEL: ${MARKETPLACE_LOG_LEVEL:-INFO}
+    networks:
+      - marketplace_db_net
+      - redis_net
+      - internal_api_net
+      - marketplace_edge
+
+  notification:
+    image: ${NOTIFICATION_IMAGE:-notification:local}
+    build:
+      context: ${COMPOSE_BUILD_CONTEXT:?Set COMPOSE_BUILD_CONTEXT to a validated allowlisted public build context directory}
+      dockerfile: docker/notification.Dockerfile
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    depends_on:
+      notification-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      notification-migrate:
+        condition: service_completed_successfully
+      marketplace:
+        condition: service_healthy
+    environment:
+      NOTIFICATION_DATABASE_URL: postgresql+psycopg://notification_app:${NOTIFICATION_APP_PASSWORD:?Set the Notification runtime password}@notification-db:5432/notification
+      NOTIFICATION_RABBITMQ_URL: amqp://notification_consumer:${NOTIFICATION_RABBITMQ_PASSWORD:?Set the Notification RabbitMQ password}@rabbitmq:5672/marketplace_dev
+      NOTIFICATION_RABBITMQ_TIMEOUT_SECONDS: ${NOTIFICATION_RABBITMQ_TIMEOUT_SECONDS:-5.0}
+      NOTIFICATION_MARKETPLACE_BASE_URL: http://marketplace:8000
+      NOTIFICATION_MARKETPLACE_SERVICE_TOKEN: ${MARKETPLACE_NOTIFICATION_SERVICE_TOKEN:?Set the Marketplace Notification service token}
+      NOTIFICATION_MARKETPLACE_TIMEOUT_SECONDS: ${NOTIFICATION_MARKETPLACE_TIMEOUT_SECONDS:-5.0}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set the Telegram bot token}
+      NOTIFICATION_TELEGRAM_TIMEOUT_SECONDS: ${NOTIFICATION_TELEGRAM_TIMEOUT_SECONDS:-10.0}
+      NOTIFICATION_TELEGRAM_MAX_MESSAGES_PER_SECOND: ${NOTIFICATION_TELEGRAM_MAX_MESSAGES_PER_SECOND:-10.0}
+      NOTIFICATION_TELEGRAM_PER_CHAT_MIN_INTERVAL_SECONDS: ${NOTIFICATION_TELEGRAM_PER_CHAT_MIN_INTERVAL_SECONDS:-1.1}
+      NOTIFICATION_LOG_LEVEL: ${NOTIFICATION_LOG_LEVEL:-INFO}
+    networks:
+      - notification_db_net
+      - broker_net
+      - internal_api_net
+      - telegram_egress
+
+  telegram-gateway:
+    profiles:
+      - gateway
+    image: ${GATEWAY_IMAGE:-telegram-gateway:local}
+    build:
+      context: ${COMPOSE_BUILD_CONTEXT:?Set COMPOSE_BUILD_CONTEXT to a validated allowlisted public build context directory}
+      dockerfile: docker/gateway.Dockerfile
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    depends_on:
+      redis:
+        condition: service_healthy
+      marketplace:
+        condition: service_healthy
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set the Telegram bot token}
+      GATEWAY_UPDATE_MODE: ${GATEWAY_UPDATE_MODE:-polling}
+      GATEWAY_LOG_LEVEL: ${GATEWAY_LOG_LEVEL:-INFO}
+      GATEWAY_TERMS_VERSION: ${MARKETPLACE_REQUIRED_TERMS_VERSION:-terms-v1}
+      GATEWAY_PRIVACY_NOTICE_VERSION: ${MARKETPLACE_REQUIRED_PRIVACY_NOTICE_VERSION:-privacy-v1}
+      GATEWAY_DISCLOSURE_CONSENT_VERSION: ${GATEWAY_DISCLOSURE_CONSENT_VERSION:-disclosure-v1}
+      GATEWAY_MARKETPLACE_BASE_URL: http://marketplace:8000
+      GATEWAY_MARKETPLACE_SERVICE_TOKEN: ${MARKETPLACE_GATEWAY_SERVICE_TOKEN:?Set the Marketplace Gateway service token}
+      GATEWAY_MARKETPLACE_TIMEOUT_SECONDS: ${GATEWAY_MARKETPLACE_TIMEOUT_SECONDS:-5.0}
+      GATEWAY_REDIS_URL: redis://gateway_fsm:${GATEWAY_REDIS_PASSWORD:?Set a local Gateway Redis password}@redis:6379/0
+      GATEWAY_REDIS_TIMEOUT_SECONDS: ${GATEWAY_REDIS_TIMEOUT_SECONDS:-1.0}
+      GATEWAY_FSM_TTL_SECONDS: ${GATEWAY_FSM_TTL_SECONDS:-86400}
+    networks:
+      - redis_net
+      - internal_api_net
+      - telegram_egress
+
+volumes:
+  marketplace_db_data:
+  notification_db_data:
+  rabbitmq_data:
+
+networks:
+  marketplace_db_net:
+    internal: true
+  notification_db_net:
+    internal: true
+  redis_net:
+    internal: true
+  broker_net:
+    internal: true
+  internal_api_net:
+    internal: true
+  marketplace_edge: {}
+  telegram_egress: {}
