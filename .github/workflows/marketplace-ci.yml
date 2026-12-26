@@ -166,6 +166,9 @@ jobs:
               "marketplace.outbox.infrastructure.relay": "marketplace/outbox/infrastructure/relay.py",
               "marketplace.outbox.infrastructure.rabbitmq_envelope": "marketplace/outbox/infrastructure/rabbitmq_envelope.py",
               "marketplace.outbox.infrastructure.rabbitmq_publisher": "marketplace/outbox/infrastructure/rabbitmq_publisher.py",
+              "marketplace.reviews.domain.values": "marketplace/reviews/domain/values.py",
+              "marketplace.reviews.domain.public_reads": "marketplace/reviews/domain/public_reads.py",
+              "marketplace.reviews.application.public_reads": "marketplace/reviews/application/public_reads.py",
           }
           for module_name, relative_path in module_paths.items():
               installed_path = Path(import_module(module_name).__file__).resolve()
