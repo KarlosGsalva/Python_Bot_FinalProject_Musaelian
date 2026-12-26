@@ -10,7 +10,7 @@ from marketplace.discovery.domain.location import (
     LocationValidationError,
 )
 
-_RADII_KM = (1, 3, 5, 10, 25, 50, 100)
+PERMITTED_RADII_KM = (1, 3, 5, 10, 25, 50, 100)
 type DistanceCalculator = Callable[[GeoPoint, GeoPoint], float]
 
 
@@ -41,7 +41,7 @@ class RadiusFilter:
     def __post_init__(self) -> None:
         if not isinstance(self.search_center, GeoPoint):
             raise LocationValidationError("A validated search center is required")
-        if type(self.radius_km) is not int or self.radius_km not in _RADII_KM:
+        if type(self.radius_km) is not int or self.radius_km not in PERMITTED_RADII_KM:
             raise LocationValidationError("Radius must be an integer kilometer preset")
 
     @classmethod
@@ -65,4 +65,4 @@ class RadiusFilter:
         distance_m = _measure_m(calculate, self.search_center, location.coordinates)
         if distance_m > self.radius_km * 1000.0:
             return None
-        return next(km for km in _RADII_KM if distance_m <= km * 1000.0)
+        return next(km for km in PERMITTED_RADII_KM if distance_m <= km * 1000.0)
