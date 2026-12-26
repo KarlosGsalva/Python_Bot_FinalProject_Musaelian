@@ -75,7 +75,7 @@ from marketplace.listings.infrastructure.tables import listings
 from marketplace.listings.infrastructure.uow import PostgresListingDraftUnitOfWork
 from marketplace.outbox.domain import OutboxEventId
 
-pytestmark = pytest.mark.postgres
+pytestmark = [pytest.mark.postgres, pytest.mark.postgis]
 
 NOW = datetime(2026, 12, 25, tzinfo=UTC)
 CITY = CityId(UUID(int=201))

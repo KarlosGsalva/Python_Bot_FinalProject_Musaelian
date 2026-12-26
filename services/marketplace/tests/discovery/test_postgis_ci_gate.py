@@ -1,0 +1,387 @@
+"""Infrastructure-free contract tests for the PostGIS integration CI gate."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import textwrap
+import tomllib
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
+MARKETPLACE_CI_PATH = REPO_ROOT / ".github" / "workflows" / "marketplace-ci.yml"
+
+EXPECTED_POSTGIS_MARKER = (
+    "postgis: requires disposable PostGIS-enabled Marketplace PostgreSQL test URLs"
+)
+EXPECTED_EXISTING_JOB_NAMES = (
+    "Marketplace Core Quality Gates",
+    "Marketplace Core Diagnostics",
+    "Marketplace PostgreSQL Integration",
+    "Marketplace Redis Integration",
+    "Marketplace RabbitMQ Integration",
+)
+EXPECTED_CHECKOUT_PIN = (
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
+)
+EXPECTED_SETUP_UV_PIN = (
+    "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2"
+)
+EXPECTED_UV_CHECKSUM = (
+    "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"
+)
+
+DB_MOD = "services.marketplace.tests.db.test_postgresql"
+IDX_MOD = "services.marketplace.tests.discovery.test_postgres_spatial_index"
+RAD_MOD = "services.marketplace.tests.discovery.test_postgres_spatial_radius"
+
+REQUIRED_POSTGIS_TESTCASES: tuple[tuple[str, str], ...] = (
+    (DB_MOD, "test_migration_round_trip"),
+    (DB_MOD, "test_migrator_can_use_postgis"),
+    (DB_MOD, "test_runtime_access"),
+    (IDX_MOD, "test_spatial_index_catalog_metadata_and_predicate"),
+    (IDX_MOD, "test_axis_order_srid_and_boundary_coordinates"),
+    (IDX_MOD, "test_planner_uses_spatial_gist_index_with_bound_parameters"),
+    (IDX_MOD, "test_eligibility_transitions_and_populated_round_trip"),
+    (
+        IDX_MOD,
+        "test_runtime_role_cannot_alter_or_drop_spatial_index"
+        "[DROP INDEX marketplace.ix_listings_public_eligible_location]",
+    ),
+    (
+        IDX_MOD,
+        "test_runtime_role_cannot_alter_or_drop_spatial_index"
+        "[ALTER INDEX marketplace.ix_listings_public_eligible_location "
+        "RENAME TO forbidden_index]",
+    ),
+    (
+        IDX_MOD,
+        "test_runtime_role_cannot_alter_or_drop_spatial_index"
+        "[DELETE FROM marketplace.listings]",
+    ),
+    (
+        IDX_MOD,
+        "test_runtime_role_cannot_alter_or_drop_spatial_index"
+        "[CREATE TABLE public.forbidden_spatial (id integer)]",
+    ),
+    (
+        IDX_MOD,
+        "test_runtime_role_cannot_alter_or_drop_spatial_index[DROP EXTENSION postgis]",
+    ),
+    (RAD_MOD, "test_mean_sphere_agrees_with_domain_within_one_millimeter"),
+    (RAD_MOD, "test_all_boundaries_and_same_point"),
+    (RAD_MOD, "test_spheroid_counterexample_and_composable_predicate"),
+    (RAD_MOD, "test_date_line_and_antipodes"),
+    (RAD_MOD, "test_only_current_public_listings_with_coordinates"),
+    (
+        RAD_MOD,
+        "test_material_coordinate_edit_invalidates_approval_and_excludes_listing",
+    ),
+    (RAD_MOD, "test_permanent_deletion_excludes_listing"),
+    (RAD_MOD, "test_production_plan_uses_partial_gist[default]"),
+    (RAD_MOD, "test_production_plan_uses_partial_gist[generic]"),
+    (RAD_MOD, "test_aborted_transaction_is_not_an_empty_search"),
+)
+
+
+def _extract_job_block(workflow_text: str, job_id: str) -> str:
+    pattern = re.compile(
+        rf"^  {re.escape(job_id)}:\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)",
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    match = pattern.search(workflow_text)
+    assert match is not None, f"Missing job {job_id!r} in marketplace-ci.yml"
+    return match.group(0)
+
+
+def _extract_junit_gate_script(postgis_job_block: str) -> str:
+    pattern = re.compile(
+        r'"\$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - '
+        r'"\$RUNNER_TEMP/postgis-junit\.xml" <<\'PY\'\n(.*?)\n\s+PY',
+        flags=re.DOTALL,
+    )
+    match = pattern.search(postgis_job_block)
+    assert match is not None, "Missing embedded PostGIS JUnit XML gate script"
+    return textwrap.dedent(match.group(1))
+
+
+def _write_junit_xml(
+    path: Path,
+    cases: list[tuple[str, str, str | None]],
+) -> None:
+    root = ET.Element("testsuites")
+    skipped = sum(1 for _, _, status in cases if status == "skipped")
+    failures = sum(1 for _, _, status in cases if status == "failure")
+    errors = sum(1 for _, _, status in cases if status == "error")
+    suite = ET.SubElement(
+        root,
+        "testsuite",
+        attrib={
+            "name": "pytest",
+            "tests": str(len(cases)),
+            "skipped": str(skipped),
+            "failures": str(failures),
+            "errors": str(errors),
+        },
+    )
+    for classname, name, status in cases:
+        tc = ET.SubElement(
+            suite, "testcase", attrib={"classname": classname, "name": name}
+        )
+        if status is not None:
+            ET.SubElement(tc, status, attrib={"message": f"synthetic {status}"})
+    ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+
+def test_pyproject_registers_strict_postgis_marker() -> None:
+    config = tomllib.loads(PYPROJECT_PATH.read_text(encoding="utf-8"))
+    pytest_cfg = config["tool"]["pytest"]
+    assert pytest_cfg["strict_markers"] is True
+    markers = pytest_cfg["markers"]
+    assert EXPECTED_POSTGIS_MARKER in markers
+    for prefix in ("postgres:", "redis:", "rabbitmq:", "postgis:"):
+        assert any(marker.startswith(prefix) for marker in markers)
+
+
+def test_marketplace_ci_preserves_triggers_permissions_and_existing_jobs() -> None:
+    workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
+    assert "permissions:\n  contents: read" in workflow
+    assert "branches: [refactor/rebuild-marketplace]" in workflow
+    assert "workflow_dispatch:" in workflow
+    assert "paths:" not in workflow
+    assert "paths-ignore:" not in workflow
+    for display_name in EXPECTED_EXISTING_JOB_NAMES:
+        assert f"name: {display_name}" in workflow
+
+
+def test_isolated_runtime_wheel_verifies_spatial_modules() -> None:
+    workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
+    core_job = _extract_job_block(workflow, "marketplace-core")
+    assert (
+        '"marketplace.discovery.domain.radius_matching": '
+        '"marketplace/discovery/domain/radius_matching.py"' in core_job
+    )
+    assert (
+        '"marketplace.discovery.infrastructure.spatial": '
+        '"marketplace/discovery/infrastructure/spatial.py"' in core_job
+    )
+
+
+def test_postgis_ci_job_contract_security_and_cleanup_ordering() -> None:
+    workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
+    job = _extract_job_block(workflow, "marketplace-postgis-integration")
+
+    assert "name: Marketplace PostGIS Integration" in job
+    assert "runs-on: ubuntu-latest" in job
+    assert "timeout-minutes: 10" in job
+    assert EXPECTED_CHECKOUT_PIN in job
+    assert "persist-credentials: false" in job
+    assert EXPECTED_SETUP_UV_PIN in job
+    assert f"checksum: {EXPECTED_UV_CHECKSUM}" in job
+    assert "require-checksums: true" in job
+    assert "enable-cache: false" in job
+    assert "uv sync --locked --all-packages --group dev" in job
+
+    # GEO09-R1: POSTGIS_DB_PROJECT must be recorded in GITHUB_ENV before Compose up.
+    env_record_idx = job.index(
+        'printf \'POSTGIS_DB_PROJECT=%s\\n\' "$project" >> "$GITHUB_ENV"'
+    )
+    compose_up_idx = job.index(
+        'docker compose --env-file /dev/null -p "$project" '
+        "-f docker/marketplace-db.compose.yml up -d --wait --wait-timeout 90"
+    )
+    assert env_record_idx < compose_up_idx
+
+    # Synthetic credentials, loopback ephemeral port, no bootstrap password in GITHUB_ENV.
+    assert "export MARKETPLACE_DB_PORT=0" in job
+    assert "^127\\.0\\.0\\.1:([0-9]+)$" in job
+    assert "sort -u | wc -l)" in job
+    assert 'printf \'::add-mask::%s\\n\' "$app_url" "$migration_url"' in job
+    github_env_blocks = re.findall(r'printf[^\n]*(?:\\\n[^\n]*)*>> "\$GITHUB_ENV"', job)
+    assert len(github_env_blocks) == 3
+    assert all("POSTGRES_PASSWORD" not in block for block in github_env_blocks)
+
+    # GEO09-R2: Container-local bootstrap psql verifies PostGIS and maintenance/template exclusion.
+    assert 'docker exec "$POSTGIS_DB_CONTAINER" psql -X -U postgres -d "$db"' in job
+    assert "for db in marketplace marketplace_test; do" in job
+    assert "for db in postgres template1; do" in job
+    assert "public.PostGIS_Lib_Version()" in job
+    assert "extowner::regrole::text" in job
+    assert "extnamespace::regnamespace::text" in job
+
+    # Alembic 0009 -> 0008 -> base -> head spatial index verification.
+    assert "upgrade head" in job
+    assert "downgrade 0008" in job
+    assert "downgrade base" in job
+    assert "ix_listings_public_eligible_location" in job
+    assert (
+        "unset MARKETPLACE_TEST_DATABASE_URL MARKETPLACE_TEST_MIGRATION_DATABASE_URL"
+        in job
+    )
+
+    # Suite execution, dev DB isolation, and always-on guarded teardown.
+    assert '-m "postgis and not rabbitmq" services/marketplace/tests' in job
+    assert '--junitxml="$RUNNER_TEMP/postgis-junit.xml"' in job
+    assert 'dbname="marketplace"' in job
+    assert "unquote(" in job
+    assert "if: always()" in job
+    assert '[[ "$POSTGIS_DB_PROJECT" =~ ^ci-[a-z0-9-]+$ ]]' in job
+    assert (
+        'docker compose --env-file /dev/null -p "$POSTGIS_DB_PROJECT" '
+        "-f docker/marketplace-db.compose.yml down -v" in job
+    )
+    assert 'exit "$status"' in job
+
+
+def test_postgis_junit_gate_accepts_22_passing_and_rejects_failures(
+    tmp_path: Path,
+) -> None:
+    assert len(REQUIRED_POSTGIS_TESTCASES) == 22
+    workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
+    job = _extract_job_block(workflow, "marketplace-postgis-integration")
+    gate_script = _extract_junit_gate_script(job)
+
+    def run_gate(
+        cases: list[tuple[str, str, str | None]], name: str
+    ) -> subprocess.CompletedProcess[str]:
+        xml_path = tmp_path / name
+        _write_junit_xml(xml_path, cases)
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-c", gate_script, str(xml_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # Positive case: all 22 required PostGIS testcases pass.
+    passing_cases = [(cls, tc, None) for cls, tc in REQUIRED_POSTGIS_TESTCASES]
+    ok = run_gate(passing_cases, "all_pass.xml")
+    assert ok.returncode == 0, ok.stderr + ok.stdout
+
+    # Negative 1: missing one spatial testcase.
+    missing_one = run_gate(passing_cases[:-1], "missing_one.xml")
+    assert missing_one.returncode != 0
+
+    # Negative 2: one testcase skipped.
+    one_skipped = list(passing_cases)
+    one_skipped[0] = (one_skipped[0][0], one_skipped[0][1], "skipped")
+    skipped_res = run_gate(one_skipped, "one_skipped.xml")
+    assert skipped_res.returncode != 0
+
+    # Negative 3: one testcase failed.
+    one_failed = list(passing_cases)
+    one_failed[3] = (one_failed[3][0], one_failed[3][1], "failure")
+    failed_res = run_gate(one_failed, "one_failed.xml")
+    assert failed_res.returncode != 0
+
+    # Negative 4: one testcase errored.
+    one_errored = list(passing_cases)
+    one_errored[-1] = (one_errored[-1][0], one_errored[-1][1], "error")
+    errored_res = run_gate(one_errored, "one_errored.xml")
+    assert errored_res.returncode != 0
+
+    # Negative 5: empty suite.
+    empty_res = run_gate([], "empty.xml")
+    assert empty_res.returncode != 0
+
+
+def test_spatial_test_modules_declare_postgis_marker_alongside_postgres() -> None:
+    spatial_modules = (
+        REPO_ROOT / "services/marketplace/tests/db/test_postgresql.py",
+        REPO_ROOT
+        / "services/marketplace/tests/discovery/test_postgres_spatial_index.py",
+        REPO_ROOT
+        / "services/marketplace/tests/discovery/test_postgres_spatial_radius.py",
+    )
+    for module_path in spatial_modules:
+        content = module_path.read_text(encoding="utf-8")
+        assert "pytestmark = [pytest.mark.postgres, pytest.mark.postgis]" in content
+
+
+def test_postgis_workflow_shell_blocks_and_teardown_guard(tmp_path: Path) -> None:
+    workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
+    job = _extract_job_block(workflow, "marketplace-postgis-integration")
+
+    run_blocks = re.findall(
+        r"^        run: \|\n((?:          .*|\s*)\n(?:(?:          .*|\s*)\n)*)",
+        job,
+        flags=re.MULTILINE,
+    )
+    assert len(run_blocks) == 7
+    for idx, block in enumerate(run_blocks):
+        script = textwrap.dedent(block)
+        syntax = subprocess.run(
+            ["bash", "-n"],
+            input=script,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert syntax.returncode == 0, f"Step {idx} syntax error: {syntax.stderr}"
+
+    teardown_script = textwrap.dedent(run_blocks[-1])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "docker.log"
+    fake_docker = bin_dir / "docker"
+    fake_docker.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{log_file}"\n'
+        'exit "${FAKE_DOCKER_EXIT:-0}"\n',
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+    base_env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+
+    # Unset project name exits cleanly without invoking docker.
+    res_unset = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", teardown_script],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_unset.returncode == 0
+    assert not log_file.exists()
+
+    # Invalid project name fails closed without invoking docker.
+    res_invalid = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", teardown_script],
+        env={**base_env, "POSTGIS_DB_PROJECT": "not-ci-project"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_invalid.returncode != 0
+    assert not log_file.exists()
+
+    # Valid project name invokes compose down -v and succeeds when docker succeeds.
+    res_ok = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", teardown_script],
+        env={**base_env, "POSTGIS_DB_PROJECT": "ci-mp-postgis-a1b2c3d4e5f6"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_ok.returncode == 0
+    assert log_file.read_text(encoding="utf-8").strip() == (
+        "compose --env-file /dev/null -p ci-mp-postgis-a1b2c3d4e5f6 "
+        "-f docker/marketplace-db.compose.yml down -v"
+    )
+
+    # Valid project name propagates docker teardown failure.
+    res_fail = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", teardown_script],
+        env={
+            **base_env,
+            "POSTGIS_DB_PROJECT": "ci-mp-postgis-a1b2c3d4e5f6",
+            "FAKE_DOCKER_EXIT": "1",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fail.returncode != 0

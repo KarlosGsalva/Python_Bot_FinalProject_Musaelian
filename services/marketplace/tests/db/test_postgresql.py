@@ -18,7 +18,7 @@ from marketplace.db.engine import (
 )
 from marketplace.db.settings import DatabaseSettings, migration_url_from_env
 
-pytestmark = pytest.mark.postgres
+pytestmark = [pytest.mark.postgres, pytest.mark.postgis]
 
 
 async def read_schema() -> tuple[str | None, set[str], bool]:
