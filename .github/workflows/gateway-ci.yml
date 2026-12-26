@@ -121,6 +121,8 @@ jobs:
               "telegram_gateway.identity.application.entry": "telegram_gateway/identity/application/entry.py",
               "telegram_gateway.identity.application.profile": "telegram_gateway/identity/application/profile.py",
               "telegram_gateway.identity.application.moderators": "telegram_gateway/identity/application/moderators.py",
+              "telegram_gateway.discovery.domain.detail": "telegram_gateway/discovery/domain/detail.py",
+              "telegram_gateway.discovery.application.deep_link": "telegram_gateway/discovery/application/deep_link.py",
               "telegram_gateway.listings.draft_values": "telegram_gateway/listings/draft_values.py",
               "telegram_gateway.listings.draft_contract": "telegram_gateway/listings/draft_contract.py",
               "telegram_gateway.listings.draft_labels": "telegram_gateway/listings/draft_labels.py",
