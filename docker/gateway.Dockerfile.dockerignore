@@ -1,0 +1,16 @@
+*
+
+!docker/gateway.Dockerfile
+!pyproject.toml
+!uv.lock
+!.python-version
+
+!services/marketplace/pyproject.toml
+!services/telegram_gateway/pyproject.toml
+!services/notification/pyproject.toml
+
+!services/telegram_gateway/src/**/*.py
+
+**/__pycache__
+**/__pycache__/**
+**/*.py[cod]
