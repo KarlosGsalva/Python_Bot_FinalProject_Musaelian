@@ -26,7 +26,7 @@ from marketplace.db.engine import create_database_engine, create_session_factory
 from marketplace.db.settings import DatabaseSettings, migration_url_from_env
 from marketplace.listings.infrastructure.tables import listings
 
-pytestmark = pytest.mark.postgres
+pytestmark = [pytest.mark.postgres, pytest.mark.postgis]
 
 INDEX_NAME = "ix_listings_public_eligible_location"
 NOW = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)

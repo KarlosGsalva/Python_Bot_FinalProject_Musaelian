@@ -25,6 +25,7 @@ members = ["services/marketplace", "services/telegram_gateway", "services/notifi
 addopts = ["--import-mode=importlib"]
 markers = [
     "postgres: requires disposable PostgreSQL test URLs",
+    "postgis: requires disposable PostGIS-enabled Marketplace PostgreSQL test URLs",
     "redis: requires disposable Marketplace Redis test URL",
     "rabbitmq: requires disposable RabbitMQ test URLs",
 ]
