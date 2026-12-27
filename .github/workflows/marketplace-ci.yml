@@ -160,6 +160,7 @@ jobs:
               "marketplace.discovery.infrastructure.spatial": "marketplace/discovery/infrastructure/spatial.py",
               "marketplace.discovery.infrastructure.search_pagination": "marketplace/discovery/infrastructure/search_pagination.py",
               "marketplace.discovery.infrastructure.search_rows": "marketplace/discovery/infrastructure/search_rows.py",
+              "marketplace.discovery.infrastructure.detail_query": "marketplace/discovery/infrastructure/detail_query.py",
               "marketplace.discovery.infrastructure.search_filters": "marketplace/discovery/infrastructure/search_filters.py",
               "marketplace.discovery.infrastructure.search_query": "marketplace/discovery/infrastructure/search_query.py",
               "marketplace.discovery.seed": "marketplace/discovery/seed.py",
