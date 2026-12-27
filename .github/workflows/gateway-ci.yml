@@ -214,3 +214,399 @@ jobs:
           "$UV_PROJECT_ENVIRONMENT/bin/ruff" check --select C901 --exit-zero services/telegram_gateway \
             2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+
+  gateway-redis-integration:
+    name: Gateway Redis Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install managed Python and sync dev dependencies
+        run: |
+          export UV_CACHE_DIR="$RUNNER_TEMP/gateway-redis-uv-cache"
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/gateway-redis-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Verify isolated Gateway Redis integration
+        run: |
+          set -euo pipefail
+          set +x
+          exec "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'LIFECYCLE'
+          import os
+          import re
+          import secrets
+          import signal
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+
+          # Only disposable, local runner resources. SIGKILL or runner loss cannot run cleanup.
+          KINDS = ("container", "network", "volume")
+          LABEL = "com.docker.compose.project"
+          PASSWORDS = (
+              "MARKETPLACE_REDIS_PASSWORD", "GATEWAY_REDIS_PASSWORD",
+              "MARKETPLACE_TEST_REDIS_PASSWORD", "GATEWAY_TEST_REDIS_PASSWORD",
+          )
+          PROBE = """
+          import asyncio
+          import os
+          from telegram_gateway.redis.client import check_gateway_redis_connection, create_gateway_redis_client
+          from telegram_gateway.redis.settings import GatewayRedisSettings
+          async def ready():
+              settings = GatewayRedisSettings(os.environ["GATEWAY_TEST_REDIS_URL"])
+              async with create_gateway_redis_client(settings) as client:
+                  await check_gateway_redis_connection(client)
+          asyncio.run(ready())
+          """
+
+
+          class GateError(Exception):
+              def __init__(self, message, status=1):
+                  super().__init__(message)
+                  self.status = status if 0 < status <= 255 else 1
+
+
+          def require(condition, message):
+              if not condition:
+                  raise GateError(message)
+
+
+          cancel_status = 0
+          cleaning = False
+          unreaped = False
+
+
+          def cancel(signum, frame):
+              global cancel_status
+              cancel_status = cancel_status or 128 + signum
+
+
+          def check_cancel():
+              if cancel_status and not cleaning:
+                  raise GateError("Gateway Redis run cancelled", cancel_status)
+
+
+          def enable_subreaper():
+              # Linux runner: adopt orphaned descendants so they can be reaped by group.
+              import ctypes
+              if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
+                  raise GateError("Cannot establish process group supervision")
+
+
+          def group_signal(group, sig):
+              try:
+                  os.killpg(group, sig)
+              except ProcessLookupError:
+                  return False
+              return True
+
+
+          def reap_group(process, deadline):
+              global unreaped
+              process.poll()
+              prior_status = process.returncode
+              if not group_signal(process.pid, 0):
+                  return
+              # A descendant may outlive Compose itself or ignore SIGTERM.
+              group_signal(process.pid, signal.SIGKILL)
+              while True:
+                  process.poll()
+                  if process.returncode is not None:
+                      try:
+                          while os.waitpid(-process.pid, os.WNOHANG)[0]:
+                              pass
+                      except ChildProcessError:
+                          pass
+                  if not group_signal(process.pid, 0):
+                      return
+                  if time.monotonic() >= deadline:
+                      unreaped = True
+                      status = prior_status if prior_status and prior_status > 0 else cancel_status or 1
+                      raise GateError("Owned process group could not be reaped", status)
+                  time.sleep(0.02)
+
+
+          def run_group(argv, *, env, timeout, stdin, stderr, stdout, text, check):
+              check_cancel()
+              deadline = time.monotonic() + timeout
+              reserve = min(3, timeout / 4)
+              process = subprocess.Popen(
+                  argv, env=env, stdin=stdin, stderr=stderr, stdout=stdout, text=text,
+                  start_new_session=True,
+              )
+              try:
+                  while True:
+                      check_cancel()
+                      remaining = deadline - reserve - time.monotonic()
+                      if remaining <= 0:
+                          raise subprocess.TimeoutExpired(argv, timeout)
+                      try:
+                          output, err = process.communicate(timeout=min(0.2, remaining))
+                          if not process.returncode:
+                              check_cancel()
+                          return subprocess.CompletedProcess(argv, process.returncode, output, err)
+                      except subprocess.TimeoutExpired:
+                          continue
+              finally:
+                  reap_group(process, deadline)
+
+
+          def invoke(argv, env, seconds, stage, *, capture=False):
+              # Never echo credential-bearing environments, command output or tracebacks.
+              try:
+                  result = run_group(
+                      argv, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                      stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                      timeout=seconds, text=True, check=False,
+                  )
+              except (OSError, subprocess.TimeoutExpired) as exc:
+                  raise GateError(f"{stage} unavailable or timed out") from exc
+              if result.returncode:
+                  raise GateError(f"{stage} failed", result.returncode)
+              check_cancel()
+              return result.stdout or ""
+
+
+          def allowed_environment(keys):
+              return {key: os.environ[key] for key in keys if key in os.environ}
+
+
+          def mask(value):
+              if os.environ.get("GITHUB_ACTIONS") == "true":
+                  print(f"::add-mask::{value}", flush=True)
+
+
+          class Resources:
+              def __init__(self, project):
+                  self.project = project
+                  self.env = allowed_environment(("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "XDG_RUNTIME_DIR"))
+                  self.deadline = None
+                  self.before = {}
+
+              def docker(self, *args, extra=None, seconds=15, capture=True):
+                  if self.deadline is not None:
+                      seconds = min(seconds, self.deadline - time.monotonic())
+                      require(seconds > 0, "teardown deadline exceeded")
+                  return invoke(["docker", *args], self.env | (extra or {}), seconds, "Docker " + args[0], capture=capture)
+
+              def inventory(self, kind, scoped):
+                  args = {
+                      "container": ["container", "ls", "-a", "--no-trunc", "-q"],
+                      "network": ["network", "ls", "--no-trunc", "-q"],
+                      "volume": ["volume", "ls", "-q"],
+                  }[kind]
+                  if scoped:
+                      args += ["--filter", f"label={LABEL}={self.project}"]
+                  return set(self.docker(*args).splitlines())
+
+              def acquire(self):
+                  self.before = {kind: self.inventory(kind, False) for kind in KINDS}
+                  for kind in KINDS:
+                      require(not self.inventory(kind, True), "Compose project collision")
+
+              def label(self, kind, resource, key):
+                  field = ".Config.Labels" if kind == "container" else ".Labels"
+                  fmt = '{{index ' + field + ' "' + key + '"}}'
+                  return self.docker(kind, "inspect", "--format", fmt, resource).strip()
+
+              def verify(self, kind, resource):
+                  require(resource not in self.before[kind], "resource predates this run")
+                  require(self.label(kind, resource, LABEL) == self.project, "resource owner mismatch")
+                  if kind == "container":
+                      require(self.label(kind, resource, "com.docker.compose.service") == "redis-test",
+                              "unexpected project container")
+                  elif kind == "network":
+                      require(self.label(kind, resource, "com.docker.compose.network") == "default",
+                              "unexpected project network")
+                  else:
+                      raise GateError("unexpected project volume")
+
+              def start(self, passwords):
+                  self.docker(
+                      "compose", "--env-file", "/dev/null", "-p", self.project, "-f", "docker/redis.compose.yml",
+                      "up", "-d", "--wait", "--wait-timeout", "90", "redis-test",
+                      extra=passwords | {"REDIS_TEST_PORT": "0"}, seconds=110, capture=False,
+                  )
+                  items = {kind: self.inventory(kind, True) for kind in KINDS}
+                  require([len(items[k]) for k in KINDS] == [1, 1, 0], "unexpected project resources")
+                  for kind in KINDS:
+                      for resource in items[kind]:
+                          self.verify(kind, resource)
+                  container, = items["container"]
+                  health = self.docker("container", "inspect", "--format", "{{.State.Running}} {{.State.Health.Status}}", container).strip()
+                  require(health == "true healthy", "Redis container not healthy")
+                  output = self.docker("port", container, "6379/tcp")
+                  match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})\n?", output)
+                  require(match and int(match[1]) <= 65535, "invalid Redis loopback binding")
+                  return int(match[1])
+
+              def cleanup(self):
+                  self.deadline = time.monotonic() + 40
+                  clean = True
+                  for kind in KINDS:
+                      try:
+                          resources = self.inventory(kind, True)
+                      except GateError:
+                          clean = False
+                          continue
+                      for resource in resources:
+                          try:
+                              self.verify(kind, resource)
+                              options = ["-f"] if kind == "container" else []
+                              self.docker(kind, "rm", *options, resource, capture=False)
+                          except GateError:
+                              clean = False
+                  for kind in KINDS:
+                      if self.inventory(kind, True):
+                          clean = False
+                  require(clean, "owned teardown incomplete or unexpected resources preserved")
+
+
+          def application(port, password):
+              url = f"redis://gateway_fsm:{password}@127.0.0.1:{port}/0"
+              mask(url)
+              env = allowed_environment(("PATH", "HOME", "LANG", "RUNNER_TEMP"))
+              env["GATEWAY_TEST_REDIS_URL"] = url
+              tmp = Path(env["RUNNER_TEMP"])
+              report = tmp / "gateway-redis-junit.xml"
+              require(not os.path.lexists(report), "stale Gateway Redis report")
+              python = str(Path(os.environ["UV_PROJECT_ENVIRONMENT"]) / "bin/python")
+              invoke([python, "-I", "-B", "-c", PROBE], env, 15, "authenticated Gateway Redis probe")
+              invoke([
+                  python, "-I", "-B", "-m", "pytest", "-m", "redis", "services/telegram_gateway/tests",
+                  "-o", f"cache_dir={tmp}/pytest-cache", f"--junitxml={report}",
+              ], env, 240, "Gateway Redis pytest")
+              require(report.is_file() and not report.is_symlink(), "new Gateway Redis report missing")
+
+
+          def lifecycle():
+              global cleaning
+              project = "gwredis-" + secrets.token_hex(16)
+              resources = Resources(project)
+              resources.acquire()
+              values = [secrets.token_hex(32) for _ in PASSWORDS]
+              require(len(set(values)) == 4, "synthetic credentials not distinct")
+              for value in values:
+                  mask(value)
+              prior = 0
+
+              for signum in (signal.SIGTERM, signal.SIGINT):
+                  signal.signal(signum, cancel)
+              try:
+                  check_cancel()
+                  port = resources.start(dict(zip(PASSWORDS, values, strict=True)))
+                  application(port, values[-1])
+              except GateError as exc:
+                  print(str(exc), file=sys.stderr)
+                  prior = exc.status
+              finally:
+                  cleaning = True
+                  try:
+                      if unreaped:
+                          raise GateError("Unsafe reconciliation: owned process group is still active")
+                      resources.cleanup()
+                  except GateError as exc:
+                      print(f"Gateway Redis cleanup: {exc}", file=sys.stderr)
+                      prior = prior or exc.status
+                  finally:
+                      cleaning = False
+              return prior or cancel_status
+
+
+          # BEGIN VALIDATOR
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+
+          COUNT = ("tests", "skipped", "failures", "errors")
+          ACL = "services.telegram_gateway.tests.redis.test_redis"
+          FSM = "services.telegram_gateway.tests.bot.test_redis_fsm"
+          required = {
+              (ACL, "test_fsm_commands"), (ACL, "test_unauthenticated_connection"),
+              (ACL, "test_unreachable_server"), (FSM, "test_native_fsm_isolation_expiry_and_recovery"),
+              *((ACL, f"test_forbidden_commands[command{i}]") for i in range(10)),
+              *((FSM, f"test_registration_with_native_redis[{v}]") for v in ("True", "False")),
+          }
+
+
+          def check(condition):
+              if not condition:
+                  raise ValueError("invalid Gateway Redis result")
+
+
+          def counts(element):
+              values = [element.get(key, "") for key in COUNT]
+              check(all(re.fullmatch(r"[0-9]+", value) for value in values))
+              return list(map(int, values))
+
+
+          def check_metadata(element):
+              if element.tag == "properties":
+                  check(all(child.tag == "property" and not len(child) for child in element))
+              else:
+                  check(element.tag in {"system-out", "system-err"} and not len(element))
+
+
+          def validate(path):
+              root = ET.parse(path).getroot()
+              for item in root.iter():
+                  if item.tag in {"testsuites", "testsuite", "testcase"}:
+                      check(not ({"status", "result", "disabled"} & item.attrib.keys()))
+                  if item.tag == "testcase":
+                      check(not (set(COUNT) & item.attrib.keys()))
+              check(root.tag == "testsuites" and len(root) > 0)
+              seen = set()
+              for suite in root:
+                  cases = suite.findall("testcase")
+                  check(suite.tag == "testsuite" and counts(suite) == [len(cases), 0, 0, 0])
+                  for child in suite:
+                      if child.tag != "testcase":
+                          check_metadata(child)
+                  for case in cases:
+                      for child in case:
+                          check_metadata(child)
+                      identity = tuple(case.get(key, "") for key in ("classname", "name"))
+                      check(all(value and value == value.strip() for value in identity) and identity not in seen)
+                      seen.add(identity)
+              if any(key in root.attrib for key in COUNT):
+                  check(counts(root) == [len(seen), 0, 0, 0])
+              check(required <= seen)
+              print(f"Gateway Redis: {len(seen)} distinct passing cases, all 16 required present.")
+
+
+          # END VALIDATOR
+
+          if __name__ == "__main__":
+              try:
+                  for signum in (signal.SIGTERM, signal.SIGINT):
+                      signal.signal(signum, cancel)
+                  enable_subreaper()
+                  status = lifecycle()
+                  if status:
+                      sys.exit(status)
+                  check_cancel()
+                  try:
+                      validate(Path(os.environ["RUNNER_TEMP"]) / "gateway-redis-junit.xml")
+                  except (OSError, ET.ParseError, ValueError):
+                      sys.exit("Missing or invalid Gateway Redis JUnit evidence.")
+                  check_cancel()
+              except GateError as error:
+                  print(str(error), file=sys.stderr)
+                  sys.exit(error.status)
+          LIFECYCLE
