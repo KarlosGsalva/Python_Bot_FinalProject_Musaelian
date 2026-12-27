@@ -1,0 +1,57 @@
+name: Compose Image CI
+
+on:
+  pull_request:
+    branches: [refactor/rebuild-marketplace]
+  push:
+    branches: [refactor/rebuild-marketplace]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compose-images:
+    name: Compose Image Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RUFF_NO_CACHE: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          checksum: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install locked verification tooling
+        run: |
+          uv python install --no-bin "$(cat .python-version)"
+          export UV_PYTHON_DOWNLOADS=never
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/compose-images-dev"
+          uv sync --locked --all-packages --group dev
+          printf 'UV_PYTHON_DOWNLOADS=%s\nUV_PROJECT_ENVIRONMENT=%s\n' \
+            "$UV_PYTHON_DOWNLOADS" "$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - name: Verify script and contract quality
+        run: |
+          paths=(.github/scripts/compose_images/*.py services/marketplace/tests/compose/test_compose_image_inputs_ci.py)
+          "$UV_PROJECT_ENVIRONMENT/bin/ruff" check "${paths[@]}"
+          "$UV_PROJECT_ENVIRONMENT/bin/ruff" format --check "${paths[@]}"
+          "$UV_PROJECT_ENVIRONMENT/bin/ty" check --python "$UV_PROJECT_ENVIRONMENT" --extra-search-path .github/scripts/compose_images "${paths[@]}"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -q \
+            -o "cache_dir=$RUNNER_TEMP/compose-images-tests" \
+            services/marketplace/tests/compose/test_compose_image_inputs_ci.py
+
+      - name: Verify committed public build inputs (no daemon)
+        run: |
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -E -s -B .github/scripts/compose_images/inputs.py
