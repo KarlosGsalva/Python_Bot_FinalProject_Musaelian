@@ -68,7 +68,7 @@ jobs:
         env:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/marketplace-runtime
         run: |
-          uv sync --locked --package marketplace --no-default-groups --no-editable
+          uv sync --locked --package marketplace --no-default-groups --no-editable --reinstall-package marketplace
           cd "$RUNNER_TEMP"
           "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
           from importlib import import_module
@@ -158,6 +158,8 @@ jobs:
               "marketplace.discovery.infrastructure.tables": "marketplace/discovery/infrastructure/tables.py",
               "marketplace.discovery.infrastructure.repository": "marketplace/discovery/infrastructure/repository.py",
               "marketplace.discovery.infrastructure.spatial": "marketplace/discovery/infrastructure/spatial.py",
+              "marketplace.discovery.infrastructure.search_pagination": "marketplace/discovery/infrastructure/search_pagination.py",
+              "marketplace.discovery.infrastructure.search_rows": "marketplace/discovery/infrastructure/search_rows.py",
               "marketplace.discovery.infrastructure.search_filters": "marketplace/discovery/infrastructure/search_filters.py",
               "marketplace.discovery.infrastructure.search_query": "marketplace/discovery/infrastructure/search_query.py",
               "marketplace.discovery.seed": "marketplace/discovery/seed.py",
@@ -645,7 +647,7 @@ jobs:
             [[ "$count" == "0" ]]
           done
 
-      - name: Verify Alembic revision 0010 search and spatial migration round trip
+      - name: Verify Alembic revision 0011 ordering, search and spatial migration round trip
         run: |
           for var in "${!PG@}"; do unset "$var"; done
           export MARKETPLACE_MIGRATION_DATABASE_URL="$MARKETPLACE_TEST_MIGRATION_DATABASE_URL"
@@ -677,6 +679,18 @@ jobs:
                   "WHERE n.nspname = 'marketplace' AND c.relname = 'ix_listings_public_eligible_location'"
               ).fetchall()
               assert idx == ([("gist", True, True)] if expect_index else []), idx
+              expected_order = {
+                  "ix_listings_public_newest", "ix_listings_public_city_newest",
+                  "ix_listings_public_price_asc", "ix_listings_public_price_desc",
+              }
+              ordering = conn.execute(
+                  "SELECT c.relname, i.indisvalid, i.indisready FROM pg_catalog.pg_index i "
+                  "JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid "
+                  "WHERE c.relnamespace = 'marketplace'::regnamespace AND c.relname = ANY(%s)",
+                  (list(expected_order),),
+              ).fetchall()
+              assert {r[0] for r in ordering} == (expected_order if expected_rev == "0011" else set()), ordering
+              assert all(valid and ready for _, valid, ready in ordering), ordering
               cols = [
                   r[0] for r in conn.execute(
                       "SELECT column_name FROM information_schema.columns "
@@ -690,6 +704,8 @@ jobs:
           PY
           }
           "${alembic[@]}" upgrade head
+          check_state 0011 present present
+          "${alembic[@]}" downgrade 0010
           check_state 0010 present present
           "${alembic[@]}" downgrade 0009
           check_state 0009 present absent
@@ -698,7 +714,7 @@ jobs:
           "${alembic[@]}" downgrade base
           check_state base absent absent
           "${alembic[@]}" upgrade head
-          check_state 0010 present present
+          check_state 0011 present present
 
       - name: Run PostGIS spatial integration tests and enforce JUnit gate
         run: |
@@ -719,7 +735,17 @@ jobs:
           idx = "services.marketplace.tests.discovery.test_postgres_spatial_index"
           rad = "services.marketplace.tests.discovery.test_postgres_spatial_radius"
           src = "services.marketplace.tests.discovery.test_postgres_combined_search"
+          page = "services.marketplace.tests.discovery.test_postgres_search_pagination"
           required = {
+              (page, "test_ordered_navigation_against_reference[999]"),
+              (page, "test_ordered_navigation_against_reference[1000]"),
+              (page, "test_ordered_navigation_against_reference[1001]"),
+              (page, "test_ordered_navigation_against_reference[1021]"),
+              (page, "test_all_filters_and_public_projection"),
+              (page, "test_visibility_and_catalog_transitions"),
+              (page, "test_populated_ordering_index_migration"),
+              (page, "test_bound_ordering_plans[default]"),
+              (page, "test_bound_ordering_plans[generic]"),
               (db, "test_migration_round_trip"),
               (db, "test_migrator_can_use_postgis"),
               (db, "test_runtime_access"),

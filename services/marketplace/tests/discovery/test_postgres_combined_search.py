@@ -426,7 +426,7 @@ def test_migration_0010_bounded_backfill_constraints_and_round_trip(
     with migrator.begin() as conn:
         assert (
             conn.scalar(sa.text("SELECT version_num FROM marketplace.alembic_version"))
-            == "0010"
+            == "0011"
         )
 
 
