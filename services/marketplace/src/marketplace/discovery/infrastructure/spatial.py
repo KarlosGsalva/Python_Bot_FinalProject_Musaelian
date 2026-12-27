@@ -84,13 +84,31 @@ def spherical_distance_m_expression(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class RadiusSqlExpressions:
+    """Reusable PostGIS candidate filter and measurement expressions."""
+
+    bbox: sa.ColumnElement[bool]
+    within: sa.ColumnElement[bool]
+    distance: sa.ColumnElement[float]
+    radius_m: sa.BindParameter[float]
+
+
+def radius_candidate_expressions(
+    radius_filter: RadiusFilter,
+) -> RadiusSqlExpressions:
+    """Expose GEO-08 spatial expressions for composed search queries."""
+    bbox, within, distance, radius_m = _radius_expressions(radius_filter)
+    return RadiusSqlExpressions(bbox, within, distance, radius_m)
+
+
 def _radius_expressions(
     radius_filter: RadiusFilter,
 ) -> tuple[
     sa.ColumnElement[bool],
     sa.ColumnElement[bool],
     sa.ColumnElement[float],
-    sa.ColumnElement[float],
+    sa.BindParameter[float],
 ]:
     if not isinstance(radius_filter, RadiusFilter):
         raise LocationValidationError("A validated radius filter is required")

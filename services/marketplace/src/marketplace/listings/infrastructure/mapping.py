@@ -6,6 +6,7 @@ from itertools import groupby
 
 from sqlalchemy import RowMapping
 
+from marketplace.discovery.domain.criteria import normalize_keyword_text
 from marketplace.discovery.domain.location import CityId, GeoPoint, ListingLocation
 from marketplace.identity.domain.values import UserId
 from marketplace.listings.domain.draft import ListingDraft
@@ -81,7 +82,13 @@ def listing_values(draft: ListingDraft) -> dict[str, object]:
     contact = draft.contact_preferences
     return {
         "title": draft.title,
+        "normalized_title": normalize_keyword_text(draft.title),
         "description": draft.description,
+        "normalized_description": (
+            normalize_keyword_text(draft.description)
+            if draft.description is not None
+            else None
+        ),
         "rental_terms": draft.rental_terms,
         "category": draft.category.value if draft.category is not None else None,
         "price_amount": price.amount if price is not None else None,

@@ -158,12 +158,12 @@ def _insert_listing(
 ) -> None:
     _migrator_sql(
         "INSERT INTO marketplace.listings ("
-        "listing_id, owner_user_id, status, title, city_id, "
+        "listing_id, owner_user_id, status, title, normalized_title, city_id, "
         "private_latitude, private_longitude, content_version, "
         "approved_content_version, is_active, is_restricted, "
         "active_submission_id, created_at, updated_at"
         ") VALUES ("
-        ":listing_id, :owner_user_id, :status, 'Camera Lens', :city_id, "
+        ":listing_id, :owner_user_id, :status, 'Camera Lens', 'camera lens', :city_id, "
         ":lat, :lon, :content_version, :approved_content_version, "
         ":is_active, :is_restricted, :active_submission_id, :now, :now"
         ")",
@@ -352,11 +352,12 @@ def test_planner_uses_spatial_gist_index_with_bound_parameters(
     )
     _migrator_sql(
         "INSERT INTO marketplace.listings ("
-        "listing_id, owner_user_id, status, title, city_id, "
+        "listing_id, owner_user_id, status, title, normalized_title, city_id, "
         "private_latitude, private_longitude, content_version, "
         "approved_content_version, is_active, is_restricted, created_at, updated_at"
         ") SELECT "
-        "gen_random_uuid(), :owner_user_id, 'APPROVED', 'Far Item ' || g, :city_id, "
+        "gen_random_uuid(), :owner_user_id, 'APPROVED', 'Far Item ' || g, "
+        "'far item ' || g, :city_id, "
         "(50.0 + (g % 15) * 0.2)::numeric(8, 6), "
         "(30.0 + (g / 15) * 0.2)::numeric(9, 6), "
         "1, 1, TRUE, FALSE, :now, :now "

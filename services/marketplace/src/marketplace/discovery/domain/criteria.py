@@ -99,7 +99,8 @@ class PriceFilter:
         )
 
 
-def _normalize_keyword_text(text: str) -> str:
+def normalize_keyword_text(text: str) -> str:
+    """Apply the authoritative SRC-003 Unicode keyword normalization."""
     folded = normalize("NFC", text).casefold()
     composed = normalize("NFC", folded).replace("ё", "е")
     return " ".join(composed.split())
@@ -120,7 +121,7 @@ class KeywordFilter:
             raise SearchCriteriaValidationError(
                 "Keyword contains a forbidden character"
             )
-        normalized = _normalize_keyword_text(raw)
+        normalized = normalize_keyword_text(raw)
         if not 2 <= len(normalized) <= 100:
             raise SearchCriteriaValidationError(
                 "Normalized keyword must have 2 to 100 characters"
@@ -177,8 +178,8 @@ class SearchCriteria:
 
         if self.keyword is None:
             return True
-        normalized_title = _normalize_keyword_text(title)
-        normalized_description = _normalize_keyword_text(description)
+        normalized_title = normalize_keyword_text(title)
+        normalized_description = normalize_keyword_text(description)
         return all(
             token in normalized_title or token in normalized_description
             for token in self.keyword.tokens

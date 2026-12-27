@@ -158,6 +158,8 @@ jobs:
               "marketplace.discovery.infrastructure.tables": "marketplace/discovery/infrastructure/tables.py",
               "marketplace.discovery.infrastructure.repository": "marketplace/discovery/infrastructure/repository.py",
               "marketplace.discovery.infrastructure.spatial": "marketplace/discovery/infrastructure/spatial.py",
+              "marketplace.discovery.infrastructure.search_filters": "marketplace/discovery/infrastructure/search_filters.py",
+              "marketplace.discovery.infrastructure.search_query": "marketplace/discovery/infrastructure/search_query.py",
               "marketplace.discovery.seed": "marketplace/discovery/seed.py",
               "marketplace.outbox.domain": "marketplace/outbox/domain.py",
               "marketplace.outbox.application": "marketplace/outbox/application.py",
@@ -643,19 +645,21 @@ jobs:
             [[ "$count" == "0" ]]
           done
 
-      - name: Verify Alembic revision 0009 spatial migration round trip
+      - name: Verify Alembic revision 0010 search and spatial migration round trip
         run: |
           for var in "${!PG@}"; do unset "$var"; done
           export MARKETPLACE_MIGRATION_DATABASE_URL="$MARKETPLACE_TEST_MIGRATION_DATABASE_URL"
           unset MARKETPLACE_TEST_DATABASE_URL MARKETPLACE_TEST_MIGRATION_DATABASE_URL
           alembic=("$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m alembic -c services/marketplace/alembic.ini)
           check_state() {
-            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$1" "$2" <<'PY'
+            "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$1" "$2" "$3" <<'PY'
           import os, sys
           from urllib.parse import unquote, urlsplit
           import psycopg
 
-          expected_rev, expect_index = sys.argv[1], sys.argv[2] == "present"
+          expected_rev = sys.argv[1]
+          expect_index = sys.argv[2] == "present"
+          expect_norm = sys.argv[3] == "present"
           mig = urlsplit(os.environ["MARKETPLACE_MIGRATION_DATABASE_URL"])
           with psycopg.connect(
               host=mig.hostname, port=mig.port,
@@ -672,21 +676,29 @@ jobs:
                   "JOIN pg_catalog.pg_am am ON am.oid = c.relam "
                   "WHERE n.nspname = 'marketplace' AND c.relname = 'ix_listings_public_eligible_location'"
               ).fetchall()
-              if expect_index:
-                  assert idx == [("gist", True, True)], idx
-              else:
-                  assert idx == [], idx
-          print({"revision": expected_rev, "spatial_index_present": expect_index})
+              assert idx == ([("gist", True, True)] if expect_index else []), idx
+              cols = [
+                  r[0] for r in conn.execute(
+                      "SELECT column_name FROM information_schema.columns "
+                      "WHERE table_schema = 'marketplace' AND table_name = 'listings' "
+                      "AND column_name IN ('normalized_title', 'normalized_description') "
+                      "ORDER BY column_name"
+                  ).fetchall()
+              ]
+              assert cols == (["normalized_description", "normalized_title"] if expect_norm else []), cols
+          print({"revision": expected_rev, "spatial_index_present": expect_index, "normalized_text_present": expect_norm})
           PY
           }
           "${alembic[@]}" upgrade head
-          check_state 0009 present
+          check_state 0010 present present
+          "${alembic[@]}" downgrade 0009
+          check_state 0009 present absent
           "${alembic[@]}" downgrade 0008
-          check_state 0008 absent
+          check_state 0008 absent absent
           "${alembic[@]}" downgrade base
-          check_state base absent
+          check_state base absent absent
           "${alembic[@]}" upgrade head
-          check_state 0009 present
+          check_state 0010 present present
 
       - name: Run PostGIS spatial integration tests and enforce JUnit gate
         run: |
@@ -706,6 +718,7 @@ jobs:
           db = "services.marketplace.tests.db.test_postgresql"
           idx = "services.marketplace.tests.discovery.test_postgres_spatial_index"
           rad = "services.marketplace.tests.discovery.test_postgres_spatial_radius"
+          src = "services.marketplace.tests.discovery.test_postgres_combined_search"
           required = {
               (db, "test_migration_round_trip"),
               (db, "test_migrator_can_use_postgis"),
@@ -729,6 +742,14 @@ jobs:
               (rad, "test_production_plan_uses_partial_gist[default]"),
               (rad, "test_production_plan_uses_partial_gist[generic]"),
               (rad, "test_aborted_transaction_is_not_an_empty_search"),
+              (src, "test_migration_0010_bounded_backfill_constraints_and_round_trip"),
+              (src, "test_write_paths_preserve_normalized_text_across_rollback_and_conflict"),
+              (src, "test_core_parity_matrix_for_all_filters_and_unicode_semantics"),
+              (src, "test_single_statement_city_validation_concurrent_transition_and_historical_cities"),
+              (src, "test_lifecycle_reapproval_and_isolated_deletion_exclusion"),
+              (src, "test_combined_radius_plan_uses_partial_gist_index[default]"),
+              (src, "test_combined_radius_plan_uses_partial_gist_index[generic]"),
+              (src, "test_privacy_read_only_aborted_transaction_and_corrupted_approved_rows"),
           }
           missing = sorted(required - passed)
           print({"counts": counts, "passed": len(passed), "missing": missing})

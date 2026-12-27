@@ -37,6 +37,7 @@ EXPECTED_UV_CHECKSUM = (
 DB_MOD = "services.marketplace.tests.db.test_postgresql"
 IDX_MOD = "services.marketplace.tests.discovery.test_postgres_spatial_index"
 RAD_MOD = "services.marketplace.tests.discovery.test_postgres_spatial_radius"
+SRC_MOD = "services.marketplace.tests.discovery.test_postgres_combined_search"
 
 REQUIRED_POSTGIS_TESTCASES: tuple[tuple[str, str], ...] = (
     (DB_MOD, "test_migration_round_trip"),
@@ -84,6 +85,23 @@ REQUIRED_POSTGIS_TESTCASES: tuple[tuple[str, str], ...] = (
     (RAD_MOD, "test_production_plan_uses_partial_gist[default]"),
     (RAD_MOD, "test_production_plan_uses_partial_gist[generic]"),
     (RAD_MOD, "test_aborted_transaction_is_not_an_empty_search"),
+    (SRC_MOD, "test_migration_0010_bounded_backfill_constraints_and_round_trip"),
+    (
+        SRC_MOD,
+        "test_write_paths_preserve_normalized_text_across_rollback_and_conflict",
+    ),
+    (SRC_MOD, "test_core_parity_matrix_for_all_filters_and_unicode_semantics"),
+    (
+        SRC_MOD,
+        "test_single_statement_city_validation_concurrent_transition_and_historical_cities",
+    ),
+    (SRC_MOD, "test_lifecycle_reapproval_and_isolated_deletion_exclusion"),
+    (SRC_MOD, "test_combined_radius_plan_uses_partial_gist_index[default]"),
+    (SRC_MOD, "test_combined_radius_plan_uses_partial_gist_index[generic]"),
+    (
+        SRC_MOD,
+        "test_privacy_read_only_aborted_transaction_and_corrupted_approved_rows",
+    ),
 )
 
 
@@ -168,6 +186,14 @@ def test_isolated_runtime_wheel_verifies_spatial_modules() -> None:
         '"marketplace.discovery.infrastructure.spatial": '
         '"marketplace/discovery/infrastructure/spatial.py"' in core_job
     )
+    assert (
+        '"marketplace.discovery.infrastructure.search_filters": '
+        '"marketplace/discovery/infrastructure/search_filters.py"' in core_job
+    )
+    assert (
+        '"marketplace.discovery.infrastructure.search_query": '
+        '"marketplace/discovery/infrastructure/search_query.py"' in core_job
+    )
 
 
 def test_postgis_ci_job_contract_security_and_cleanup_ordering() -> None:
@@ -212,11 +238,14 @@ def test_postgis_ci_job_contract_security_and_cleanup_ordering() -> None:
     assert "extowner::regrole::text" in job
     assert "extnamespace::regnamespace::text" in job
 
-    # Alembic 0009 -> 0008 -> base -> head spatial index verification.
+    # Alembic 0010 -> 0009 -> 0008 -> base -> head search & spatial verification.
     assert "upgrade head" in job
+    assert "downgrade 0009" in job
     assert "downgrade 0008" in job
     assert "downgrade base" in job
     assert "ix_listings_public_eligible_location" in job
+    assert "normalized_title" in job
+    assert "normalized_description" in job
     assert (
         "unset MARKETPLACE_TEST_DATABASE_URL MARKETPLACE_TEST_MIGRATION_DATABASE_URL"
         in job
@@ -236,10 +265,10 @@ def test_postgis_ci_job_contract_security_and_cleanup_ordering() -> None:
     assert 'exit "$status"' in job
 
 
-def test_postgis_junit_gate_accepts_22_passing_and_rejects_failures(
+def test_postgis_junit_gate_accepts_30_passing_and_rejects_failures(
     tmp_path: Path,
 ) -> None:
-    assert len(REQUIRED_POSTGIS_TESTCASES) == 22
+    assert len(REQUIRED_POSTGIS_TESTCASES) == 30
     workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
     job = _extract_job_block(workflow, "marketplace-postgis-integration")
     gate_script = _extract_junit_gate_script(job)
@@ -295,6 +324,8 @@ def test_spatial_test_modules_declare_postgis_marker_alongside_postgres() -> Non
         / "services/marketplace/tests/discovery/test_postgres_spatial_index.py",
         REPO_ROOT
         / "services/marketplace/tests/discovery/test_postgres_spatial_radius.py",
+        REPO_ROOT
+        / "services/marketplace/tests/discovery/test_postgres_combined_search.py",
     )
     for module_path in spatial_modules:
         content = module_path.read_text(encoding="utf-8")
