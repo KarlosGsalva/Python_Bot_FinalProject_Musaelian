@@ -133,6 +133,7 @@ jobs:
               "notification.publication.domain.association": "notification/publication/domain/association.py",
               "notification.publication.domain.operations": "notification/publication/domain/operations.py",
               "notification.publication.domain.evidence": "notification/publication/domain/evidence.py",
+              "notification.publication.domain.reconciliation": "notification/publication/domain/reconciliation.py",
               "notification.publication.domain.values": "notification/publication/domain/values.py",
               "notification.publication.domain.desired_state": "notification/publication/domain/desired_state.py",
               "notification.rabbitmq": "notification/rabbitmq/__init__.py",
