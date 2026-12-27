@@ -132,6 +132,7 @@ async def seed(db: Database) -> dict[str, ListingId]:
     )
     await db.sql(
         "UPDATE marketplace.listings SET description = NULL, "
+        "normalized_description = NULL, "
         "created_at = created_at + interval '1 second', "
         "updated_at = updated_at + interval '1 second' WHERE listing_id = :id",
         id=rows["draft"].value,

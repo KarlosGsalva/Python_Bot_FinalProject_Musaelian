@@ -136,6 +136,7 @@ def _row(number: int, point: GeoPoint | None, **state: object) -> dict[str, obje
         "listing_id": UUID(int=number),
         "owner_user_id": OWNER,
         "title": "Camera Lens",
+        "normalized_title": "camera lens",
         "city_id": CITY.value,
         "private_latitude": point.latitude if point else None,
         "private_longitude": point.longitude if point else None,
@@ -669,12 +670,13 @@ def test_production_plan_uses_partial_gist(
         conn.execute(
             sa.text(
                 "INSERT INTO marketplace.listings ("
-                "listing_id, owner_user_id, status, title, city_id, "
+                "listing_id, owner_user_id, status, title, normalized_title, city_id, "
                 "private_latitude, private_longitude, content_version, "
                 "approved_content_version, is_active, is_restricted, "
                 "created_at, updated_at"
                 ") SELECT "
-                "gen_random_uuid(), :owner, 'APPROVED', 'Item ' || g, :city, "
+                "gen_random_uuid(), :owner, 'APPROVED', 'Item ' || g, "
+                "'item ' || g, :city, "
                 "(-50.0 + ((g * 37) % 1000) * 0.1)::numeric(8, 6), "
                 "(-160.0 + ((g * 73) % 3000) * 0.1)::numeric(9, 6), "
                 "1, 1, TRUE, FALSE, :now, :now "

@@ -362,6 +362,7 @@ def test_rejected_preserved_across_edit_same_version_resubmission_and_equal_time
         rej_event_1 = await pg.decide(sub1, reject=True)
         pg.exec_admin_sql(
             "UPDATE marketplace.listings SET title = 'Brand New Approved Title', "
+            "normalized_title = 'brand new approved title', "
             "status = 'DRAFT', content_version = 2 WHERE listing_id = :id",
             id=lid1.value,
         )

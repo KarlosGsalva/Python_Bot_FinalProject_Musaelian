@@ -349,6 +349,7 @@ def test_runtime_http_revalidation_end_to_end_auth_policy_and_failures(
             # Rejected event preserved after subsequent listing edit with original title.
             pg_http.exec_admin_sql(
                 "UPDATE marketplace.listings SET title = 'Edited Later', "
+                "normalized_title = 'edited later', "
                 "status = 'DRAFT', content_version = 2 WHERE listing_id = :lid",
                 lid=lid_rej.value,
             )
