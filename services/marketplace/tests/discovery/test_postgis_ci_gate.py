@@ -39,6 +39,8 @@ IDX_MOD = "services.marketplace.tests.discovery.test_postgres_spatial_index"
 RAD_MOD = "services.marketplace.tests.discovery.test_postgres_spatial_radius"
 SRC_MOD = "services.marketplace.tests.discovery.test_postgres_combined_search"
 
+PAGE_MOD = "services.marketplace.tests.discovery.test_postgres_search_pagination"
+
 REQUIRED_POSTGIS_TESTCASES: tuple[tuple[str, str], ...] = (
     (DB_MOD, "test_migration_round_trip"),
     (DB_MOD, "test_migrator_can_use_postgis"),
@@ -102,6 +104,15 @@ REQUIRED_POSTGIS_TESTCASES: tuple[tuple[str, str], ...] = (
         SRC_MOD,
         "test_privacy_read_only_aborted_transaction_and_corrupted_approved_rows",
     ),
+    (PAGE_MOD, "test_ordered_navigation_against_reference[999]"),
+    (PAGE_MOD, "test_ordered_navigation_against_reference[1000]"),
+    (PAGE_MOD, "test_ordered_navigation_against_reference[1001]"),
+    (PAGE_MOD, "test_ordered_navigation_against_reference[1021]"),
+    (PAGE_MOD, "test_all_filters_and_public_projection"),
+    (PAGE_MOD, "test_visibility_and_catalog_transitions"),
+    (PAGE_MOD, "test_populated_ordering_index_migration"),
+    (PAGE_MOD, "test_bound_ordering_plans[default]"),
+    (PAGE_MOD, "test_bound_ordering_plans[generic]"),
 )
 
 
@@ -178,6 +189,11 @@ def test_marketplace_ci_preserves_triggers_permissions_and_existing_jobs() -> No
 def test_isolated_runtime_wheel_verifies_spatial_modules() -> None:
     workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
     core_job = _extract_job_block(workflow, "marketplace-core")
+    for module in ("search_pagination", "search_rows"):
+        assert (
+            f'"marketplace.discovery.infrastructure.{module}": "marketplace/discovery/infrastructure/{module}.py"'
+            in core_job
+        )
     assert (
         '"marketplace.discovery.domain.radius_matching": '
         '"marketplace/discovery/domain/radius_matching.py"' in core_job
@@ -238,7 +254,9 @@ def test_postgis_ci_job_contract_security_and_cleanup_ordering() -> None:
     assert "extowner::regrole::text" in job
     assert "extnamespace::regnamespace::text" in job
 
-    # Alembic 0010 -> 0009 -> 0008 -> base -> head search & spatial verification.
+    assert "downgrade 0010" in job
+    assert "check_state 0011" in job
+    # Alembic 0011 -> 0010 -> 0009 -> 0008 -> base -> head search & spatial verification.
     assert "upgrade head" in job
     assert "downgrade 0009" in job
     assert "downgrade 0008" in job
@@ -265,10 +283,10 @@ def test_postgis_ci_job_contract_security_and_cleanup_ordering() -> None:
     assert 'exit "$status"' in job
 
 
-def test_postgis_junit_gate_accepts_30_passing_and_rejects_failures(
+def test_postgis_junit_gate_accepts_ordering_and_existing_cases_and_rejects_failures(
     tmp_path: Path,
 ) -> None:
-    assert len(REQUIRED_POSTGIS_TESTCASES) == 30
+    assert len(REQUIRED_POSTGIS_TESTCASES) == 39
     workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
     job = _extract_job_block(workflow, "marketplace-postgis-integration")
     gate_script = _extract_junit_gate_script(job)
@@ -285,10 +303,20 @@ def test_postgis_junit_gate_accepts_30_passing_and_rejects_failures(
             check=False,
         )
 
-    # Positive case: all 22 required PostGIS testcases pass.
+    # Every pre-existing and newly required identity must pass.
     passing_cases = [(cls, tc, None) for cls, tc in REQUIRED_POSTGIS_TESTCASES]
     ok = run_gate(passing_cases, "all_pass.xml")
     assert ok.returncode == 0, ok.stderr + ok.stdout
+
+    for index, (module, case) in enumerate(REQUIRED_POSTGIS_TESTCASES):
+        if module == PAGE_MOD:
+            assert (
+                run_gate(
+                    passing_cases[:index] + passing_cases[index + 1 :],
+                    f"missing-{index}.xml",
+                ).returncode
+                != 0
+            ), case
 
     # Negative 1: missing one spatial testcase.
     missing_one = run_gate(passing_cases[:-1], "missing_one.xml")

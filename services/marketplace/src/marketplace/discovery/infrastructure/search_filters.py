@@ -14,6 +14,7 @@ from marketplace.discovery.domain.criteria import (
     SearchCriteriaValidationError,
 )
 from marketplace.discovery.domain.location import CityStatus
+from marketplace.discovery.domain.radius_matching import RadiusFilter
 from marketplace.discovery.infrastructure.spatial import (
     distance_bucket_km_expression,
     public_eligible_predicate,
@@ -45,10 +46,22 @@ def escape_like_literal(token: str) -> str:
 def price_match_predicate(price: PriceFilter) -> sa.ColumnElement[bool]:
     cols = listings.c
     clauses: list[sa.ColumnElement[bool]] = [
+        # psycopg's SQLAlchemy dialect renders CHAR binds as VARCHAR. Let the
+        # explicit RHS casts supply PostgreSQL's native types, never cast the columns.
         cols.price_currency
-        == sa.bindparam("price_currency", price.currency.value, type_=sa.Text()),
+        == sa.cast(
+            sa.bindparam(
+                "price_currency", price.currency.value, type_=sa.types.NullType()
+            ),
+            sa.CHAR(3),
+        ),
         cols.price_period_unit
-        == sa.bindparam("price_period_unit", price.period_unit.value, type_=sa.Text()),
+        == sa.cast(
+            sa.bindparam(
+                "price_period_unit", price.period_unit.value, type_=sa.types.NullType()
+            ),
+            sa.String(16),
+        ),
     ]
     if price.min_amount is not None:
         clauses.append(
@@ -105,7 +118,7 @@ def non_spatial_filter_predicates(
 def _projected_columns(
     relation: sa.FromClause,
     has_description: sa.ColumnElement[bool],
-    bucket: sa.Label[int],
+    bucket: sa.ColumnElement[int],
 ) -> tuple[sa.ColumnElement[Any], ...]:
     src = relation.c
     other = city_catalog.alias("other_city")
@@ -135,28 +148,39 @@ def _projected_columns(
     )
 
 
-def _build_radius_query(
-    criteria: SearchCriteria,
+def radius_candidates(
+    radius: RadiusFilter,
     filters: tuple[sa.ColumnElement[bool], ...],
-) -> _AnySelect:
-    assert criteria.radius is not None
-    spatial = radius_candidate_expressions(criteria.radius)
-    has_desc = listings.c.description.is_not(None).label("has_description")
-    candidates = (
-        sa.select(
-            *(listings.c[name] for name in _SHARED_NAMES),
-            has_desc,
-            spatial.distance.label("distance_m"),
-        )
+    columns: list[sa.ColumnElement[Any]],
+) -> tuple[sa.CTE, sa.BindParameter[float]]:
+    spatial = radius_candidate_expressions(radius)
+    # New price indexes can otherwise displace the selective spatial scan
+    # under generic estimates. Materialize eligible spatial hits before the
+    # independent price/text/city tests, then recover only needed columns.
+    hits = (
+        sa.select(listings.c.listing_id, spatial.distance.label("distance_m"))
         .where(
-            public_eligible_with_coordinates_predicate(),
-            spatial.bbox,
-            spatial.within,
-            *filters,
+            public_eligible_with_coordinates_predicate(), spatial.bbox, spatial.within
         )
-        .cte("candidates")
+        .cte("spatial_hits")
         .prefix_with("MATERIALIZED")
     )
+    candidates = (
+        sa.select(*columns, hits.c.distance_m)
+        .select_from(listings.join(hits, listings.c.listing_id == hits.c.listing_id))
+        .where(*filters)
+        .cte("candidates")
+    )
+    return candidates, spatial.radius_m
+
+
+def _build_radius_query(
+    criteria: SearchCriteria, filters: tuple[sa.ColumnElement[bool], ...]
+) -> _AnySelect:
+    assert criteria.radius is not None
+    columns: list[sa.ColumnElement[Any]] = [listings.c[name] for name in _SHARED_NAMES]
+    columns.append(listings.c.description.is_not(None).label("has_description"))
+    candidates, radius_m = radius_candidates(criteria.radius, filters, columns)
     src = candidates.c
     bucket = distance_bucket_km_expression(src.distance_m).label("distance_bucket_km")
     return (
@@ -164,7 +188,7 @@ def _build_radius_query(
         .select_from(
             candidates.outerjoin(city_catalog, city_catalog.c.city_id == src.city_id)
         )
-        .where(src.distance_m <= spatial.radius_m)
+        .where(src.distance_m <= radius_m)
     )
 
 
