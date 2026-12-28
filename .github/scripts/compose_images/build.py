@@ -11,6 +11,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from tempfile import mkdtemp
 
+from containers import ContainerTracker
+from image_config import verify_image_configs
 from inputs import (
     SERVICES,
     Cancelled,
@@ -19,7 +21,7 @@ from inputs import (
     environment,
     extract,
     require,
-    verify_config,
+    resolve_config,
 )
 from inventory import (
     Command,
@@ -33,6 +35,7 @@ from inventory import (
     owned_references,
     tagged,
 )
+from lockfile import expected_distributions
 
 
 def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -134,6 +137,10 @@ class Construction:
         self.runner, self.cmd, self.run, self.baseline = runner, cmd, run, baseline
         self.settlement = "NOT_STARTED"
         self.results: dict[str, str] = {}
+        self.images: dict[str, Resource] = {}
+        self.one_offs: dict[str, str] = {}
+        self.lock_counts: dict[str, int] = {}
+        self.containers = ContainerTracker(runner, cmd, run, baseline)
         self.verified: Snapshot | None = None
 
     def construct(self, submit: Callable[[], None]) -> None:
@@ -167,7 +174,17 @@ class Construction:
             )
             self.verify_references(rec)
             self.results[service] = rec.key
+            self.images[service] = rec
         self.verified = accepted
+
+    def verify_identity(self, context: Path, one_off_refs: dict[str, str]) -> None:
+        print("STAGE lockfile_verification")
+        dists = expected_distributions(context)
+        self.lock_counts = {svc: len(pkgs) for svc, pkgs in dists.items()}
+        print("STAGE image_config_verification")
+        verify_image_configs(self.cmd, self.images)
+        print("STAGE one_off_identity_verification")
+        self.one_offs = self.containers.verify_one_offs(self.images, one_off_refs)
 
     def remove_owned(self, current: Snapshot) -> bool:
         complete = True
@@ -206,11 +223,46 @@ class Construction:
                 complete = False
         return complete
 
+    def _has_extra_containers(self, snap: Snapshot) -> bool:
+        return any(
+            k == "container" and (k, key) not in self.baseline for k, key in snap
+        )
+
+    def _reconcile_unknown_probes(self) -> None:
+        current: Snapshot = {}
+        try:
+            current = inventory(self.cmd)
+        except Cancelled:
+            raise
+        except Failure, OSError, ValueError, TypeError, KeyError:
+            require(self.runner.reap_state == "IDLE", "unsafe cleanup state")
+            self.runner.check()
+        self.containers.reconcile(current)
+        if not self.runner.signum:
+            stable(self.cmd, self.runner)
+        raise Failure("probe settlement unknown")
+
+    def _reconcile_containers(self, current: Snapshot) -> Snapshot:
+        has_extra = self._has_extra_containers(current)
+        if not (self.containers.attempted or has_extra):
+            return current
+        removed = len(self.containers.removed_ids)
+        ok = self.containers.reconcile(current)
+        if has_extra or len(self.containers.removed_ids) > removed:
+            current = stable(self.cmd, self.runner)
+        require(
+            ok and not self._has_extra_containers(current),
+            "container reconciliation incomplete",
+        )
+        return current
+
     def cleanup(self) -> None:
         if self.settlement == "NOT_STARTED":
             return
         if self.settlement != "SETTLED":
             print("BUILD_SETTLEMENT_UNKNOWN")
+        elif self.containers.settlement == "UNKNOWN":
+            print("PROBE_SETTLEMENT_UNKNOWN")
         require(self.runner.reap_state == "IDLE", "reconciliation incomplete")
         self.runner.end = min(time.monotonic() + 60, self.runner.cancel_end)
         self.runner.cleaning = True
@@ -219,7 +271,9 @@ class Construction:
             if self.settlement != "SETTLED":
                 stable(self.cmd, self.runner)
                 raise Failure("build settlement unknown")
-            current = stable(self.cmd, self.runner)
+            if self.containers.settlement == "UNKNOWN":
+                self._reconcile_unknown_probes()
+            current = self._reconcile_containers(stable(self.cmd, self.runner))
             unchanged = self.verified is None or current == self.verified
             if not unchanged:
                 print("IMAGE_IDENTITY_CHANGED")
@@ -234,16 +288,20 @@ class Construction:
             self.runner.cleaning = False
 
 
-def execute(root: Path, runner: Supervisor, host: str) -> dict[str, str]:
+def execute(root: Path, runner: Supervisor, host: str) -> dict[str, object]:
     print("STAGE validated_inputs")
     endpoint(host)
     clean = environment(root)
     context, config, _ = extract(runner, Path.cwd(), root, clean)
-    run, invocation, settings = verify_config(runner, root, context, config, clean)
+    run, invocation, settings, one_offs = resolve_config(
+        runner, root, context, config, clean
+    )
     env = {**clean, "DOCKER_HOST": host, "DOCKER_BUILDKIT": "1"}
 
-    def cmd(args: list[str]) -> bytes:
-        return runner.run(["/usr/bin/docker", *args], cwd=root, env=env, timeout=10)
+    def cmd(args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
+        return runner.run(
+            ["/usr/bin/docker", *args], cwd=root, env=env, data=data, timeout=timeout
+        )
 
     preflight(cmd, host)
     print("STAGE engine_baseline")
@@ -273,7 +331,14 @@ def execute(root: Path, runner: Supervisor, host: str) -> dict[str, str]:
         task.construct(submit)
         print("STAGE image_identity_verification")
         task.verify()
-    return task.results
+        task.verify_identity(context, one_offs)
+    return {
+        "constructed": task.results,
+        "lock_counts": task.lock_counts,
+        "one_offs": task.one_offs,
+        "reconciled": True,
+        "runtime_probes_verified": False,
+    }
 
 
 def main(args: argparse.Namespace) -> int:
@@ -292,7 +357,7 @@ def main(args: argparse.Namespace) -> int:
 
             with runner.reconcile_after(remove_workspace, "CLEANUP_INCOMPLETE"):
                 results = execute(root, runner, args.docker_host)
-        print(json.dumps({"constructed": results, "reconciled": True}, sort_keys=True))
+        print(json.dumps(results, sort_keys=True))
     except Cancelled as error:
         print("verification cancelled")
         return error.status

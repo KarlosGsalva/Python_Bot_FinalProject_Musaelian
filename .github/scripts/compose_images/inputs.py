@@ -18,6 +18,11 @@ SERVICES = {
     "notification": "notification",
     "telegram-gateway": "gateway",
 }
+ONE_OFF_OWNERS = {
+    "marketplace-migrate": "marketplace",
+    "marketplace-seed": "marketplace",
+    "notification-migrate": "notification",
+}
 PACKAGES = ("marketplace", "notification", "telegram_gateway")
 REQUIRED = {
     ".dockerignore",
@@ -296,18 +301,13 @@ def verify_binds(services: dict[str, Any], config: Path) -> None:
 
 def verify_resolved(
     resolved: dict[str, Any], context: Path, config: Path, run: str
-) -> None:
+) -> dict[str, str]:
     services = resolved["services"]
-    associations = {
-        "marketplace-migrate": "marketplace",
-        "marketplace-seed": "marketplace",
-        "notification-migrate": "notification",
-    }
     require(resolved["name"] == run, "unexpected project name")
     require(
         set(services)
         == set(SERVICES)
-        | associations.keys()
+        | ONE_OFF_OWNERS.keys()
         | {"marketplace-db", "notification-db", "redis", "rabbitmq"},
         "unexpected service set",
     )
@@ -317,21 +317,25 @@ def verify_resolved(
     )
     for service in SERVICES:
         verify_build(service, services[service], context, run)
-    for service, owner in associations.items():
+    one_offs: dict[str, str] = {}
+    for service, owner in ONE_OFF_OWNERS.items():
+        image = services[service]["image"]
         require(
-            services[service]["image"] == services[owner]["image"],
+            image == services[owner]["image"] and isinstance(image, str),
             "unexpected one-off image association",
         )
+        one_offs[service] = image
     verify_binds(services, config)
+    return one_offs
 
 
-def verify_config(
+def resolve_config(
     runner: Supervisor,
     root: Path,
     context: Path,
     config: Path,
     env: dict[str, str],
-) -> tuple[str, list[str], dict[str, str]]:
+) -> tuple[str, list[str], dict[str, str], dict[str, str]]:
     run = "ci-" + uuid.uuid4().hex
     env = compose_env(env, run)
     labels = root / "ownership.json"
@@ -359,8 +363,18 @@ def verify_config(
         args, cwd=root, env={**env, "COMPOSE_BUILD_CONTEXT": ""}, expected_error=error
     )
     raw = runner.run(args, cwd=root, env={**env, "COMPOSE_BUILD_CONTEXT": str(context)})
-    verify_resolved(json.loads(raw), context, config, run)
-    return run, args[:-3], {**env, "COMPOSE_BUILD_CONTEXT": str(context)}
+    one_offs = verify_resolved(json.loads(raw), context, config, run)
+    return run, args[:-3], {**env, "COMPOSE_BUILD_CONTEXT": str(context)}, one_offs
+
+
+def verify_config(
+    runner: Supervisor,
+    root: Path,
+    context: Path,
+    config: Path,
+    env: dict[str, str],
+) -> tuple[str, list[str], dict[str, str]]:
+    return resolve_config(runner, root, context, config, env)[:3]
 
 
 def main() -> int:
