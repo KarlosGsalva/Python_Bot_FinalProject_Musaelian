@@ -260,13 +260,13 @@ def test_money_and_location_core_imports_only_stdlib_or_its_own_packages() -> No
         "marketplace.identity.domain.legal",
         "marketplace.identity.domain.values",
     }
+    rate_limits = {
+        "marketplace.identity.application.rate_limits",
+        "marketplace.identity.domain.rate_limits",
+    }
     identity_imports = {
-        application / "detail.py": authorization,
-        application / "search.py": authorization
-        | {
-            "marketplace.identity.application.rate_limits",
-            "marketplace.identity.domain.rate_limits",
-        },
+        application / "detail.py": authorization | rate_limits,
+        application / "search.py": authorization | rate_limits,
     }
     for package in core_packages:
         files = tuple(source.joinpath(*package.split(".")).rglob("*.py"))

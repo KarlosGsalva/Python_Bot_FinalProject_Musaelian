@@ -1,15 +1,28 @@
-"""Strict wire models and exact lexical validation for discovery search."""
+"""Strict wire models and exact lexical validation for discovery search and detail."""
 
 import re
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
+from marketplace.discovery.application import detail as discovery_detail
 from marketplace.discovery.domain import criteria, location, radius_matching, results
 from marketplace.http.draft_schemas import PriceResponse
 from marketplace.listings.domain.money import Currency, RentalPeriodUnit
+from marketplace.listings.domain.values import (
+    ListingContactMode,
+    ListingId,
+    ListingValidationError,
+)
+
+type _ContactModeWire = Literal["IN_BOT_ONLY", "IN_BOT_AND_DIRECT"]
+_CONTACT_MODES: dict[ListingContactMode, _ContactModeWire] = {
+    ListingContactMode.IN_BOT_ONLY: "IN_BOT_ONLY",
+    ListingContactMode.IN_BOT_AND_DIRECT: "IN_BOT_AND_DIRECT",
+}
 
 _COORD_RE = re.compile(r"[+-]?[0-9]+(?:\.[0-9]{1,6})?", re.ASCII)
 _AMOUNT_RE = re.compile(r"[0-9]+(?:\.[0-9]{1,2})?", re.ASCII)
@@ -32,6 +45,22 @@ def _city_id(raw: str) -> location.CityId:
     if parsed is None or str(parsed) != raw:
         raise criteria.SearchCriteriaValidationError("Canonical city UUID is required")
     return location.CityId(parsed)
+
+
+def parse_listing_id(raw: str) -> ListingId:
+    if not isinstance(raw, str) or not raw.isascii() or len(raw) != 36:
+        raise ListingValidationError("Canonical listing UUID is required")
+    try:
+        parsed = UUID(raw)
+    except ValueError:
+        parsed = None
+    if parsed is None or str(parsed) != raw:
+        raise ListingValidationError("Canonical listing UUID is required")
+    return ListingId(parsed)
+
+
+def _utc_iso(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 class _StrictModel(BaseModel):
@@ -135,4 +164,41 @@ class DiscoverySearchResponse(_StrictModel):
             navigation_limit_reached=page.navigation_limit_reached,
             limit=limit,
             offset=offset,
+        )
+
+
+class DiscoveryDetailResponse(_StrictModel):
+    listing_id: str
+    title: str
+    description: str
+    rental_terms: str
+    category: str
+    price: PriceResponse
+    city_label: str
+    photo_positions: list[int]
+    contact_mode: _ContactModeWire
+    created_at: str
+    updated_at: str
+
+    @field_validator("photo_positions")
+    @classmethod
+    def _validate_photo_positions(cls, value: list[int]) -> list[int]:
+        if len(value) > 10 or value != list(range(len(value))):
+            raise ValueError("Photo positions must be contiguous from 0 to 10 items")
+        return value
+
+    @classmethod
+    def from_detail(cls, item: discovery_detail.ListingDetail) -> Self:
+        return cls(
+            listing_id=str(item.listing_id.value),
+            title=item.title,
+            description=item.description,
+            rental_terms=item.rental_terms,
+            category=item.category.value,
+            price=PriceResponse.from_price(item.price),
+            city_label=item.city_label,
+            photo_positions=list(item.photo_positions),
+            contact_mode=_CONTACT_MODES[item.contact_mode],
+            created_at=_utc_iso(item.created_at),
+            updated_at=_utc_iso(item.updated_at),
         )

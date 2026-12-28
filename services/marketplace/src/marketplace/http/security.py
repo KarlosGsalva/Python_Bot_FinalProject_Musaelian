@@ -12,6 +12,7 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
+from marketplace.discovery.application import detail as discovery_detail
 from marketplace.discovery.application import search as discovery_search
 from marketplace.discovery.domain import criteria as discovery_criteria
 from marketplace.discovery.domain import location
@@ -30,6 +31,7 @@ from marketplace.listings.domain.values import ListingValidationError
 
 _TRACE = "X-Correlation-Id"
 _NOTIFICATION_PATHS = frozenset({"/api/v1/internal/notifications/revalidate"})
+_DETAIL_PATH_PREFIX = "/api/v1/discovery/listings/"
 _ACTOR_HEADER_PREFIX = "x-actor-telegram-"
 _ERRORS = {
     values.IdentityValidationError: (400, "VALIDATION_ERROR"),
@@ -44,6 +46,7 @@ _ERRORS = {
     values.ActorMismatchError: (403, "ACTOR_MISMATCH"),
     values.RequiredLegalRecordsError: (403, "LEGAL_RECORDS_REQUIRED"),
     discovery_search.SearchLegalRecordsRequiredError: (403, "LEGAL_RECORDS_REQUIRED"),
+    discovery_detail.DetailLegalRecordsRequiredError: (403, "LEGAL_RECORDS_REQUIRED"),
     PermissionError: (403, "FORBIDDEN"),
     moderation.SelfModerationDeniedError: (403, "FORBIDDEN"),
     ports.AuthorizationDeniedError: (403, "FORBIDDEN"),
@@ -54,6 +57,7 @@ _ERRORS = {
     ports.UnregisteredUserError: (404, "UNREGISTERED"),
     listing_ports.ListingNotFoundError: (404, "NOT_FOUND"),
     moderation.SubmissionNotFoundError: (404, "NOT_FOUND"),
+    discovery_detail.DetailNotFoundError: (404, "NOT_FOUND"),
     values.DuplicateRegistrationError: (409, "DUPLICATE_REGISTRATION"),
     ports.ConcurrentIdentityUpdateError: (409, "CONFLICT"),
     listing_ports.ConcurrentListingUpdateError: (409, "CONFLICT"),
@@ -64,6 +68,7 @@ _ERRORS = {
     rate_limits.RateLimitExceededError: (429, "RATE_LIMITED"),
     rate_limits.RateLimiterUnavailableError: (503, "UNAVAILABLE"),
     discovery_search.SearchUnavailableError: (503, "UNAVAILABLE"),
+    discovery_detail.DetailUnavailableError: (503, "UNAVAILABLE"),
     revalidation_ports.RevalidationStorageUnavailableError: (503, "UNAVAILABLE"),
     revalidation_ports.CorruptedRevalidationStateError: (500, "UNAVAILABLE"),
 }
@@ -155,16 +160,21 @@ async def _failure(request: Request, exc: Exception) -> JSONResponse:
     return response
 
 
+def _normalized_path(request: Request) -> str:
+    path: str = request.scope["path"]
+    root: str = request.scope.get("root_path", "")
+    if root and path.startswith(root + "/"):
+        return path.removeprefix(root)
+    return path
+
+
 async def _dispatch(
     request: Request,
     call_next: RequestResponseEndpoint,
     settings: MarketplaceHttpSettings,
 ) -> Response:
     try:
-        path = request.scope["path"]
-        root = request.scope.get("root_path", "")
-        if path.startswith(root + "/"):
-            path = path.removeprefix(root)
+        path = _normalized_path(request)
         if path.startswith("/api/v1/"):
             caller = authenticate(request.headers, settings)
             request.state.caller = caller
@@ -191,6 +201,8 @@ def install_security(app: FastAPI, settings: MarketplaceHttpSettings) -> None:
         try:
             response = await _dispatch(request, call_next, settings)
             response.headers[_TRACE] = trace
+            if _normalized_path(request).startswith(_DETAIL_PATH_PREFIX):
+                response.headers["Cache-Control"] = "no-store"
             log_http_outcome(
                 method=request.method,
                 route=getattr(request.scope.get("route"), "path", "unmatched"),

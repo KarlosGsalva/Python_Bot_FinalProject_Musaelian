@@ -86,7 +86,15 @@ OPEN = RateLimitFailureMode.FAIL_OPEN
 ACTOR = TrustedTelegramIdentity(TelegramUserId(12345), "@First_Name")
 
 
+def _detail_action() -> RateLimitAction:
+    detail = getattr(RateLimitAction, "LISTING_DETAIL", None)
+    assert isinstance(detail, RateLimitAction)
+    return detail
+
+
 def test_approved_rules() -> None:
+    detail = _detail_action()
+    assert detail.value == "listing_detail"
     assert set(IDENTITY_RATE_LIMIT_RULES) == set(RateLimitAction)
     assert IDENTITY_RATE_LIMIT_RULES == {
         ENTER: RateLimitRule(ENTER, 30, 60, OPEN),
@@ -96,10 +104,14 @@ def test_approved_rules() -> None:
         SUBMIT: RateLimitRule(SUBMIT, 10, 3600, CLOSED),
         SEARCH: RateLimitRule(SEARCH, 30, 60, CLOSED),
         RADIUS: RateLimitRule(RADIUS, 5, 60, CLOSED),
+        detail: RateLimitRule(detail, 30, 60, CLOSED),
     }
     assert isinstance(IDENTITY_RATE_LIMIT_RULES, MappingProxyType)
     rule = rule_for_action(REGISTER)
     assert rule is IDENTITY_RATE_LIMIT_RULES[REGISTER]
+    assert rule_for_action(detail) is IDENTITY_RATE_LIMIT_RULES[detail]
+    assert rule_for_action(SEARCH) == RateLimitRule(SEARCH, 30, 60, CLOSED)
+    assert rule_for_action(RADIUS) == RateLimitRule(RADIUS, 5, 60, CLOSED)
 
 
 @pytest.mark.parametrize(
@@ -420,3 +432,81 @@ def test_bootstrapped_supermoderator_cannot_write_after_limit(
     assert guarded.saves == guarded.commits == 0
     assert users == {ACTOR.telegram_user_id: owner}
     assert grants == {owner.user_id: access}
+
+
+def test_listing_detail_key_fixed_window_and_search_isolation() -> None:
+    detail = _detail_action()
+    assert rate_limit_key(detail, ACTOR) == "marketplace:rl:listing_detail:12345"
+    renamed = replace(ACTOR, telegram_username="renamed")
+    other = replace(ACTOR, telegram_user_id=TelegramUserId(67890))
+    assert rate_limit_key(detail, renamed) == "marketplace:rl:listing_detail:12345"
+    assert rate_limit_key(detail, other) == "marketplace:rl:listing_detail:67890"
+
+    now = NOW.astimezone(timezone(timedelta(hours=2)))
+    store = in_memory_store(lambda: now)
+    limiter = PreventiveRateLimitService(store)
+    for remaining in reversed(range(30)):
+        decision = run(limiter.enforce(actor=ACTOR, action=detail))
+        assert decision == RateLimitDecision(True, 30, remaining, 0)
+
+    for elapsed, retry in [(0, 60), (1.25, 59), (59, 1), (59.999999, 1)]:
+        now = NOW + timedelta(seconds=elapsed)
+        with pytest.raises(RateLimitExceededError) as denied:
+            run(limiter.enforce(actor=ACTOR, action=detail))
+        assert denied.value.action is detail
+        assert denied.value.limit == 30
+        assert denied.value.retry_after_seconds == retry
+        assert not isinstance(denied.value, PermissionError)
+
+    # Independent per-actor and per-action counters: search limits stay unchanged.
+    assert run(limiter.enforce(actor=other, action=detail)) == RateLimitDecision(
+        True, 30, 29, 0
+    )
+    assert run(limiter.enforce(actor=ACTOR, action=SEARCH)) == RateLimitDecision(
+        True, 30, 29, 0
+    )
+    assert run(limiter.enforce(actor=ACTOR, action=RADIUS)) == RateLimitDecision(
+        True, 5, 4, 0
+    )
+
+    now = NOW + timedelta(seconds=60)
+    assert run(limiter.enforce(actor=ACTOR, action=detail)) == RateLimitDecision(
+        True, 30, 29, 0
+    )
+
+
+def test_listing_detail_fails_closed_on_backend_outage(
+    limiter: PreventiveRateLimitService,
+    store: ObservableStore,
+) -> None:
+    detail = _detail_action()
+    store.unavailable = True
+    with pytest.raises(RateLimiterUnavailableError) as error:
+        run(limiter.enforce(actor=ACTOR, action=detail))
+    assert error.value.action is detail
+    assert "secret" not in str(error.value)
+    assert error.value.__suppress_context__
+    assert error.value.__cause__ is None
+    assert not isinstance(error.value, PermissionError)
+
+
+def test_bootstrapped_supermoderator_obeys_listing_detail_limit(
+    limiter: PreventiveRateLimitService,
+) -> None:
+    detail = _detail_action()
+    users: dict[TelegramUserId, RegisteredUser] = {}
+    grants: dict[UserId, AdministrativeAccess] = {}
+    setup = in_memory_uow(users, administrative_access=grants)
+    register(identity_service(setup))
+    bootstrap = SuperModeratorBootstrapService(
+        lambda: setup, owner_telegram_user_id=ACTOR.telegram_user_id
+    )
+    access = run(bootstrap.bootstrap())
+    assert access.is_super_moderator
+    for remaining in reversed(range(30)):
+        assert run(limiter.enforce(actor=ACTOR, action=detail)).remaining == remaining
+    with pytest.raises(RateLimitExceededError) as denied:
+        run(limiter.enforce(actor=ACTOR, action=detail))
+    assert denied.value.action is detail
+    assert denied.value.limit == 30
+    assert denied.value.retry_after_seconds == 60
