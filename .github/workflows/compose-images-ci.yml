@@ -44,7 +44,7 @@ jobs:
 
       - name: Verify script and contract quality
         run: |
-          tests=(services/marketplace/tests/compose/test_compose_image_{inputs,build,identity}_ci.py)
+          tests=(services/marketplace/tests/compose/test_compose_image_{inputs,build,identity,probe_contracts}_ci.py)
           paths=(.github/scripts/compose_images/*.py "${tests[@]}" services/marketplace/tests/compose/live_image_verification.py)
           "$UV_PROJECT_ENVIRONMENT/bin/ruff" check "${paths[@]}"
           "$UV_PROJECT_ENVIRONMENT/bin/ruff" format --check "${paths[@]}"

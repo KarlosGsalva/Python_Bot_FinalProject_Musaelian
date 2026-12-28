@@ -1231,7 +1231,9 @@ def test_inline_rm_failure_marks_unknown_and_reconcile_stops_on_reap_fail(
 
 def test_workflow_runs_b3a_identity_suite_in_same_job() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert "test_compose_image_{inputs,build,identity}_ci.py" in workflow
+    assert (
+        "test_compose_image_{inputs,build,identity,probe_contracts}_ci.py" in workflow
+    )
     assert workflow.count("name: Compose Image Integration") == 1
 
 
