@@ -331,7 +331,7 @@ def verify_config(
     context: Path,
     config: Path,
     env: dict[str, str],
-) -> None:
+) -> tuple[str, list[str], dict[str, str]]:
     run = "ci-" + uuid.uuid4().hex
     env = compose_env(env, run)
     labels = root / "ownership.json"
@@ -360,6 +360,7 @@ def verify_config(
     )
     raw = runner.run(args, cwd=root, env={**env, "COMPOSE_BUILD_CONTEXT": str(context)})
     verify_resolved(json.loads(raw), context, config, run)
+    return run, args[:-3], {**env, "COMPOSE_BUILD_CONTEXT": str(context)}
 
 
 def main() -> int:
