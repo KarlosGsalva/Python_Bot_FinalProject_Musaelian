@@ -45,7 +45,8 @@ def test_job_is_read_only_scoped_and_executes_input_gate() -> None:
         "ruff",
         "ty",
         "pytest",
-        "test_compose_image_inputs_ci.py",
+        "test_compose_image_{inputs,build}_ci.py",
+        "live_image_verification.py",
         "timeout-minutes:",
         "require-checksums: true",
     ):
@@ -570,7 +571,7 @@ def test_late_success_does_not_pass_command_deadline(
     runner = processes.Supervisor()
     monkeypatch.setattr(runner, "_stop", lambda proc: None)
     monkeypatch.setattr(runner, "_children", set)
-    monkeypatch.setattr(runner, "_alive", lambda group: False)
+    monkeypatch.setattr(runner, "_exited", lambda proc: proc.poll() is not None)
     with pytest.raises(processes.Failure, match="timed out"):
         runner.run(["synthetic"], cwd=tmp_path, env={}, timeout=1.0)
 

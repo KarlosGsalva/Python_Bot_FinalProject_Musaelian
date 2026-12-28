@@ -18,7 +18,7 @@ jobs:
   compose-images:
     name: Compose Image Integration
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     env:
       RUFF_NO_CACHE: "true"
     steps:
@@ -44,14 +44,21 @@ jobs:
 
       - name: Verify script and contract quality
         run: |
-          paths=(.github/scripts/compose_images/*.py services/marketplace/tests/compose/test_compose_image_inputs_ci.py)
+          tests=(services/marketplace/tests/compose/test_compose_image_{inputs,build}_ci.py)
+          paths=(.github/scripts/compose_images/*.py "${tests[@]}" services/marketplace/tests/compose/live_image_verification.py)
           "$UV_PROJECT_ENVIRONMENT/bin/ruff" check "${paths[@]}"
           "$UV_PROJECT_ENVIRONMENT/bin/ruff" format --check "${paths[@]}"
           "$UV_PROJECT_ENVIRONMENT/bin/ty" check --python "$UV_PROJECT_ENVIRONMENT" --extra-search-path .github/scripts/compose_images "${paths[@]}"
           "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -q \
             -o "cache_dir=$RUNNER_TEMP/compose-images-tests" \
-            services/marketplace/tests/compose/test_compose_image_inputs_ci.py
+            "${tests[@]}"
 
       - name: Verify committed public build inputs (no daemon)
         run: |
           "$UV_PROJECT_ENVIRONMENT/bin/python" -E -s -B .github/scripts/compose_images/inputs.py
+
+      - name: Construct and reconcile application images on the disposable hosted runner
+        run: |
+          exec "$UV_PROJECT_ENVIRONMENT/bin/python" -E -s -B .github/scripts/compose_images/build.py \
+            --execute-live --docker-host unix:///var/run/docker.sock \
+            --disposable-environment "hosted-${{ github.run_id }}-${{ github.run_attempt }}"
