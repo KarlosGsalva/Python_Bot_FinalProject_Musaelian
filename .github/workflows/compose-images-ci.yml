@@ -44,7 +44,7 @@ jobs:
 
       - name: Verify script and contract quality
         run: |
-          tests=(services/marketplace/tests/compose/test_compose_image_{inputs,build}_ci.py)
+          tests=(services/marketplace/tests/compose/test_compose_image_{inputs,build,identity}_ci.py)
           paths=(.github/scripts/compose_images/*.py "${tests[@]}" services/marketplace/tests/compose/live_image_verification.py)
           "$UV_PROJECT_ENVIRONMENT/bin/ruff" check "${paths[@]}"
           "$UV_PROJECT_ENVIRONMENT/bin/ruff" format --check "${paths[@]}"
@@ -57,7 +57,7 @@ jobs:
         run: |
           "$UV_PROJECT_ENVIRONMENT/bin/python" -E -s -B .github/scripts/compose_images/inputs.py
 
-      - name: Construct and reconcile application images on the disposable hosted runner
+      - name: Construct, verify identity, and reconcile application images on the disposable hosted runner
         run: |
           exec "$UV_PROJECT_ENVIRONMENT/bin/python" -E -s -B .github/scripts/compose_images/build.py \
             --execute-live --docker-host unix:///var/run/docker.sock \

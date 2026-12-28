@@ -526,8 +526,12 @@ SAFE_CHILD_LINES = frozenset(
         "STAGE engine_baseline",
         "STAGE image_construction",
         "STAGE image_identity_verification",
+        "STAGE lockfile_verification",
+        "STAGE image_config_verification",
+        "STAGE one_off_identity_verification",
         "STAGE engine_reconciliation",
         "BUILD_SETTLEMENT_UNKNOWN",
+        "PROBE_SETTLEMENT_UNKNOWN",
         "CLEANUP_INCOMPLETE",
         "owned command reconciliation failed",
         "command temporary cleanup failed",
@@ -562,6 +566,8 @@ SAFE_CHILD_LINES = frozenset(
         "FINAL_SUPERVISION_UNPROVEN",
         "IMAGE_ASSOCIATION_FAILURE tag",
         "IMAGE_ASSOCIATION_FAILURE digest",
+        "CONTAINER_INSPECT_FAILURE canonical",
+        "CONTAINER_INSPECT_FAILURE legacy",
     }
 )
 
@@ -628,14 +634,32 @@ def verify(args: argparse.Namespace, temp: Path) -> dict[str, Any]:
         check(rc == 0 and before == after, "successful construction not verified")
         data = json.loads(lines[-1])
         ids = data["constructed"]
+        expected_one_offs = {
+            "marketplace-migrate": ids.get("marketplace"),
+            "marketplace-seed": ids.get("marketplace"),
+            "notification-migrate": ids.get("notification"),
+        }
+        expected_locks = {
+            "marketplace": 29,
+            "notification": 21,
+            "telegram-gateway": 24,
+        }
         check(
             set(ids) == set(SERVICES)
             and len(set(ids.values())) == 3
             and all(re.fullmatch(r"sha256:[0-9a-f]{64}", v) for v in ids.values())
-            and data["reconciled"] is True,
+            and data.get("reconciled") is True
+            and data.get("runtime_probes_verified") is False
+            and data.get("one_offs") == expected_one_offs
+            and data.get("lock_counts") == expected_locks,
             "invalid construction evidence",
         )
-        status["images"] = ids
+        status.update(
+            images=ids,
+            one_offs=data["one_offs"],
+            lock_counts=data["lock_counts"],
+            runtime_probes_verified=False,
+        )
     else:
         check(
             "signal" in status and rc == 128 + status["signal"],

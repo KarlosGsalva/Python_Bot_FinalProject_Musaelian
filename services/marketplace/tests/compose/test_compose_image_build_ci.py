@@ -420,6 +420,179 @@ def protocol_image_record(
     return rec
 
 
+class _ProtocolDaemon:
+    """Cohesive in-memory Docker double for full B2+B3a construction protocol tests."""
+
+    def __init__(
+        self,
+        *,
+        inv: ModuleType,
+        image_config: ModuleType,
+        tmp_path: Path,
+        run: str,
+        host: str,
+        cmd: list[str],
+        now: list[float],
+        with_digest: bool,
+        delayed: bool,
+    ) -> None:
+        self.inv = inv
+        self.image_config = image_config
+        self.tmp_path = tmp_path
+        self.run = run
+        self.host = host
+        self.cmd = cmd
+        self.now = now
+        self.with_digest = with_digest
+        self.delayed = delayed
+        self.images: dict[str, ImageFields] = {}
+        self.pending: dict[str, ImageFields] = {}
+        self.active_containers: dict[str, tuple[str, str, dict[str, str]]] = {}
+        self.build_time: list[float] = []
+        self.removed: list[str] = []
+        self.removed_containers: list[str] = []
+        self.invoked: list[list[str]] = []
+
+    def _handle_build(self, a: list[str], env: dict[str, str], timeout: float) -> bytes:
+        assert a == [
+            *self.cmd[1:2],
+            "--progress",
+            "plain",
+            *self.cmd[2:],
+            "build",
+            "--builder",
+            "default",
+            "--no-cache",
+        ]
+        assert timeout == 900 and env["COMPOSE_BUILD_CONTEXT"] == str(ROOT)
+        assert not self.images
+        for i, service in enumerate(self.inv.SERVICES, 1):
+            rec = protocol_image_record(
+                self.inv, i, service, self.run, self.with_digest
+            )
+            (self.pending if self.delayed else self.images)[rec.key] = rec
+        self.build_time.append(self.now[0])
+        return b""
+
+    def _handle_ls(self, kind: str) -> bytes:
+        if self.pending and self.now[0] - self.build_time[0] >= 2.0:
+            self.images.update(self.pending)
+            self.pending.clear()
+        if kind == "image":
+            return "\n".join(sorted(self.images)).encode()
+        if kind == "container":
+            return "\n".join(sorted(self.active_containers)).encode()
+        return b""
+
+    def _handle_image_inspect(self, a: list[str]) -> bytes:
+        import json
+
+        rec = next(
+            r
+            for r in self.images.values()
+            if a[-1] == r.key or a[-1] in r.names or a[-1] in r.digests
+        )
+        if a[3] == self.image_config.CONFIG_TEMPLATE:
+            svc = dict(rec.labels)["org.marketplace.ci.service"]
+            env_list = [f"{k}={v}" for k, v in self.image_config.EXPECTED_ENV.items()]
+            return json.dumps(
+                [
+                    None,
+                    "10001:10001",
+                    "/app",
+                    env_list,
+                    self.image_config.EXPECTED_CMD[svc],
+                    {"8000/tcp": {}} if svc == "marketplace" else None,
+                    self.image_config.MARKETPLACE_HEALTHCHECK
+                    if svc == "marketplace"
+                    else None,
+                ]
+            ).encode()
+        return json.dumps(
+            [rec.key, sorted(rec.names), sorted(rec.digests), dict(rec.labels)]
+        ).encode()
+
+    def _handle_container(self, a: list[str]) -> bytes:
+        import json
+
+        if a[1] == "create":
+            assert "--pull" in a and "--read-only" in a and "--no-healthcheck" in a
+            name = a[a.index("--name") + 1]
+            rec = next(r for r in self.images.values() if a[-1] in r.names)
+            labels = dict(rec.labels)
+            for idx, token in enumerate(a):
+                if token == "--label":
+                    k, v = a[idx + 1].split("=", 1)
+                    labels[k] = v
+            seq = len(self.removed_containers) + len(self.active_containers) + 1
+            cid = f"{seq:064x}"
+            self.active_containers[cid] = (name, rec.key, labels)
+            return (cid + "\n").encode()
+        if a[1] == "inspect":
+            name, image_key, labels = self.active_containers[a[-1]]
+            return json.dumps(
+                [
+                    a[-1],
+                    "/" + name,
+                    image_key,
+                    labels,
+                    "10001:10001",
+                    {"Test": ["NONE"]},
+                    True,
+                    "none",
+                    False,
+                    None,
+                    None,
+                    None,
+                    None,
+                    [],
+                    {"none": {}},
+                    "created",
+                    False,
+                    0,
+                    "0001-01-01T00:00:00Z",
+                ]
+            ).encode()
+        assert a[1] == "rm" and "-v" not in a and "--force" not in a and "-f" not in a
+        self.active_containers.pop(a[-1])
+        self.removed_containers.append(a[-1])
+        return b""
+
+    def execute(
+        self,
+        args: list[str],
+        *,
+        cwd: Path,
+        env: dict[str, str],
+        data: bytes = b"",
+        timeout: float = 10,
+    ) -> bytes:
+        assert cwd == self.tmp_path and args[0] == "/usr/bin/docker"
+        assert env["DOCKER_HOST"] == self.host and env["DOCKER_BUILDKIT"] == "1"
+        assert "HTTPS_PROXY" not in env and "DOCKER_AUTH_CONFIG" not in env
+        assert data == b""
+        self.invoked.append(args)
+        a = args[1:]
+        if a[0] == "version":
+            return b"28"
+        if a[:2] == ["buildx", "inspect"]:
+            assert a == ["buildx", "inspect", "default"]
+            return f"Name: default\nDriver: docker\n\nNodes:\nName: default\nEndpoint: {self.host}\nStatus: running\nBuildKit version: v0.25.0\n".encode()
+        if a == ["compose", "--env-file", "/dev/null", "build", "--help"]:
+            return b"--builder string"
+        if a[:3] == ["compose", "--progress", "plain"]:
+            return self._handle_build(a, env, timeout)
+        if a[1] == "ls":
+            return self._handle_ls(a[0])
+        if a[:2] == ["image", "inspect"]:
+            return self._handle_image_inspect(a)
+        if a[0] == "container":
+            return self._handle_container(a)
+        assert a[:3] == ["image", "rm", "--no-prune"]
+        self.removed.append(self.images.pop(a[-1]).key)
+        return b""
+
+
 @pytest.mark.parametrize("with_digest", [False, True])
 @pytest.mark.parametrize("delayed", [False, True])
 def test_full_construction_protocol_on_doubles_only(
@@ -430,7 +603,6 @@ def test_full_construction_protocol_on_doubles_only(
     with_digest: bool,
     delayed: bool,
 ) -> None:
-    import json
     from types import SimpleNamespace
 
     runner = build.Supervisor()
@@ -461,76 +633,55 @@ def test_full_construction_protocol_on_doubles_only(
     ]
     monkeypatch.setattr(build, "endpoint", lambda _: tmp_path)
     monkeypatch.setattr(build, "environment", lambda _: env)
-    monkeypatch.setattr(build, "extract", lambda *args: (tmp_path, tmp_path, 302))
+    monkeypatch.setattr(build, "extract", lambda *args: (ROOT, tmp_path, 302))
+    one_off_refs = {
+        "marketplace-migrate": f"{run}-marketplace:local",
+        "marketplace-seed": f"{run}-marketplace:local",
+        "notification-migrate": f"{run}-notification:local",
+    }
     monkeypatch.setattr(
         build,
-        "verify_config",
-        lambda *args: (run, cmd, {**env, "COMPOSE_BUILD_CONTEXT": str(tmp_path)}),
+        "resolve_config",
+        lambda *args: (
+            run,
+            cmd,
+            {**env, "COMPOSE_BUILD_CONTEXT": str(ROOT)},
+            one_off_refs,
+        ),
     )
-    images: dict[str, ImageFields] = {}
-    pending: dict[str, ImageFields] = {}
-    build_time: list[float] = []
-    removed = []
-    invoked = []
-
-    def execute(
-        args: list[str], *, cwd: Path, env: dict[str, str], timeout: int
-    ) -> bytes:
-        assert cwd == tmp_path and args[0] == "/usr/bin/docker"
-        assert env["DOCKER_HOST"] == host and env["DOCKER_BUILDKIT"] == "1"
-        assert "HTTPS_PROXY" not in env and "DOCKER_AUTH_CONFIG" not in env
-        invoked.append(args)
-        a = args[1:]
-        if a[0] == "version":
-            return b"28"
-        if a[:2] == ["buildx", "inspect"]:
-            assert a == ["buildx", "inspect", "default"]
-            return f"Name: default\nDriver: docker\n\nNodes:\nName: default\nEndpoint: {host}\nStatus: running\nBuildKit version: v0.25.0\n".encode()
-        if a == ["compose", "--env-file", "/dev/null", "build", "--help"]:
-            return b"--builder string"
-        if a[:3] == ["compose", "--progress", "plain"]:
-            assert a == [
-                *cmd[1:2],
-                "--progress",
-                "plain",
-                *cmd[2:],
-                "build",
-                "--builder",
-                "default",
-                "--no-cache",
-            ]
-            assert timeout == 900 and env["COMPOSE_BUILD_CONTEXT"] == str(tmp_path)
-            assert not images
-            for i, service in enumerate(inv.SERVICES, 1):
-                rec = protocol_image_record(inv, i, service, run, with_digest)
-                (pending if delayed else images)[rec.key] = rec
-            build_time.append(now[0])
-            return b""
-        if a[1] == "ls":
-            if pending and now[0] - build_time[0] >= 2.0:
-                images.update(pending)
-                pending.clear()
-            return ("\n".join(sorted(images)) if a[0] == "image" else "").encode()
-        if a[:2] == ["image", "inspect"]:
-            rec = next(
-                r
-                for r in images.values()
-                if a[-1] == r.key or a[-1] in r.names or a[-1] in r.digests
-            )
-            return json.dumps(
-                [rec.key, sorted(rec.names), sorted(rec.digests), dict(rec.labels)]
-            ).encode()
-        assert a[:3] == ["image", "rm", "--no-prune"]
-        removed.append(images.pop(a[-1]).key)
-        return b""
-
-    monkeypatch.setattr(runner, "run", execute)
-    assert len(set(build.execute(tmp_path, runner, host).values())) == 3
-    assert len(removed) == 3 and not images and not pending
-    assert not delayed or now[0] >= build_time[0] + 7
+    daemon = _ProtocolDaemon(
+        inv=inv,
+        image_config=importlib.import_module("image_config"),
+        tmp_path=tmp_path,
+        run=run,
+        host=host,
+        cmd=cmd,
+        now=now,
+        with_digest=with_digest,
+        delayed=delayed,
+    )
+    monkeypatch.setattr(runner, "run", daemon.execute)
+    result = build.execute(tmp_path, runner, host)
+    assert isinstance(result["constructed"], dict)
+    assert len(set(result["constructed"].values())) == 3
+    assert result["lock_counts"] == {
+        "marketplace": 29,
+        "notification": 21,
+        "telegram-gateway": 24,
+    }
+    assert result["one_offs"] == {
+        "marketplace-migrate": result["constructed"]["marketplace"],
+        "marketplace-seed": result["constructed"]["marketplace"],
+        "notification-migrate": result["constructed"]["notification"],
+    }
+    assert result["reconciled"] is True
+    assert result["runtime_probes_verified"] is False
+    assert len(daemon.removed) == 3 and not daemon.images and not daemon.pending
+    assert len(daemon.removed_containers) == 3 and not daemon.active_containers
+    assert not delayed or now[0] >= daemon.build_time[0] + 7
     assert all(
-        not {"push", "up", "prune", "--force", "--bootstrap"}.intersection(a)
-        for a in invoked
+        not {"push", "up", "prune", "start", "--force", "--bootstrap"}.intersection(a)
+        for a in daemon.invoked
     )
 
 
