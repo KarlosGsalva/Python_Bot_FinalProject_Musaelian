@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 
+from marketplace.discovery.application import search as search_mod
 from marketplace.discovery.application.catalog import CityCatalogService
 from marketplace.discovery.application.search import (
     PublicSearch,
@@ -534,3 +535,105 @@ def test_missing_city_in_query_is_sanitized(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(case.reads, "fetch", missing)
     with pytest.raises(UnknownCityError, match="City is missing from the catalog"):
         case.execute()
+
+
+@pytest.mark.parametrize(
+    "user",
+    [
+        replace(USER, terms_acceptance=None),
+        replace(USER, privacy_notice_acknowledgment=None),
+        replace(USER, terms_acceptance=TermsOfServiceAcceptance("0", NOW)),
+        replace(
+            USER, privacy_notice_acknowledgment=PrivacyNoticeAcknowledgment("0", NOW)
+        ),
+    ],
+)
+@pytest.mark.parametrize("offset", [0, 5])
+def test_legal_records_failure_raises_distinct_typed_error(
+    user: RegisteredUser, offset: int
+) -> None:
+    legal_err = getattr(search_mod, "SearchLegalRecordsRequiredError", None)
+    assert isinstance(legal_err, type)
+    assert issubclass(legal_err, AuthorizationDeniedError)
+    case = Scenario()
+    case.reads.user = user
+    with pytest.raises(legal_err) as caught:
+        case.execute(offset=offset)
+    assert type(caught.value) is legal_err
+    assert case.reads.calls == ["identity"]
+    assert len(case.store.calls) == 1
+
+
+@pytest.mark.parametrize("allowed", [False, None, 1])
+@pytest.mark.parametrize("offset", [0, 5])
+def test_denied_search_permission_is_distinct_from_legal_records_error(
+    allowed: object, offset: int
+) -> None:
+    legal_err = getattr(search_mod, "SearchLegalRecordsRequiredError", None)
+    assert isinstance(legal_err, type)
+    assert issubclass(legal_err, AuthorizationDeniedError)
+    case = Scenario()
+    case.reads.allowed = cast(bool, allowed)
+    with pytest.raises(AuthorizationDeniedError) as caught:
+        case.execute(offset=offset)
+    assert type(caught.value) is AuthorizationDeniedError
+    assert not isinstance(caught.value, legal_err)
+    assert case.reads.calls == ["identity", "access"]
+    assert len(case.store.calls) == 1
+
+
+def test_corrupted_identity_mismatch_is_sanitized_not_legal_error() -> None:
+    case = Scenario()
+    case.reads.user = replace(
+        USER, telegram_identity=TrustedTelegramIdentity(TelegramUserId(456))
+    )
+    with pytest.raises(SearchUnavailableError, match="Search unavailable") as caught:
+        case.execute()
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    assert case.reads.calls == ["identity"]
+    assert len(case.store.calls) == 1
+
+
+def test_query_failure_strips_private_exception_cause_and_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = Scenario()
+
+    async def boom(request: SearchRequest) -> tuple[SearchRow, ...]:
+        raise RuntimeError("sql leak 55.75183 37.61572 secret-kw-r10")
+
+    monkeypatch.setattr(case.reads, "fetch", boom)
+    with pytest.raises(SearchUnavailableError, match="Search unavailable") as caught:
+        case.execute()
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    for secret in ("55.75183", "37.61572", "secret-kw-r10"):
+        assert secret not in str(caught.value)
+        assert secret not in repr(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("exc_cls", "secret"),
+    [
+        (UnknownCityError, "internal-city-secret-991"),
+        (InactiveCityError, "internal-inactive-secret-992"),
+    ],
+)
+def test_city_errors_strip_private_exception_cause_and_context(
+    exc_cls: type[UnknownCityError] | type[InactiveCityError],
+    secret: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = Scenario()
+
+    async def fail_city(request: SearchRequest) -> tuple[SearchRow, ...]:
+        raise exc_cls(secret)
+
+    monkeypatch.setattr(case.reads, "fetch", fail_city)
+    with pytest.raises(exc_cls) as caught:
+        case.execute()
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    assert secret not in str(caught.value)
+    assert secret not in repr(caught.value)
