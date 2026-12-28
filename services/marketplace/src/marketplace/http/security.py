@@ -12,6 +12,8 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
+from marketplace.discovery.application import search as discovery_search
+from marketplace.discovery.domain import criteria as discovery_criteria
 from marketplace.discovery.domain import location
 from marketplace.http.logging import (
     bind_correlation_id,
@@ -36,10 +38,12 @@ _ERRORS = {
     location.LocationValidationError: (400, "VALIDATION_ERROR"),
     location.UnknownCityError: (400, "VALIDATION_ERROR"),
     location.InactiveCityError: (400, "VALIDATION_ERROR"),
+    discovery_criteria.SearchCriteriaValidationError: (400, "VALIDATION_ERROR"),
     revalidation_ports.RevalidationValidationError: (400, "VALIDATION_ERROR"),
     RequestValidationError: (422, "VALIDATION_ERROR"),
     values.ActorMismatchError: (403, "ACTOR_MISMATCH"),
     values.RequiredLegalRecordsError: (403, "LEGAL_RECORDS_REQUIRED"),
+    discovery_search.SearchLegalRecordsRequiredError: (403, "LEGAL_RECORDS_REQUIRED"),
     PermissionError: (403, "FORBIDDEN"),
     moderation.SelfModerationDeniedError: (403, "FORBIDDEN"),
     ports.AuthorizationDeniedError: (403, "FORBIDDEN"),
@@ -59,6 +63,7 @@ _ERRORS = {
     lifecycle.ListingLifecycleStateError: (409, "CONFLICT"),
     rate_limits.RateLimitExceededError: (429, "RATE_LIMITED"),
     rate_limits.RateLimiterUnavailableError: (503, "UNAVAILABLE"),
+    discovery_search.SearchUnavailableError: (503, "UNAVAILABLE"),
     revalidation_ports.RevalidationStorageUnavailableError: (503, "UNAVAILABLE"),
     revalidation_ports.CorruptedRevalidationStateError: (500, "UNAVAILABLE"),
 }

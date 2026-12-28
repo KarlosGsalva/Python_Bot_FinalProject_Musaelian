@@ -1,12 +1,15 @@
 import os
+from urllib.parse import urlsplit
 
 import pytest
 from sqlalchemy import make_url
 
 from marketplace.db.settings import DatabaseSettings, migration_url_from_env
+from marketplace.redis.settings import RedisSettings
 
 RUNTIME = "MARKETPLACE_TEST_DATABASE_URL"
 MIGRATION = "MARKETPLACE_TEST_MIGRATION_DATABASE_URL"
+REDIS_TEST = "MARKETPLACE_TEST_REDIS_URL"
 
 
 @pytest.fixture
@@ -32,3 +35,21 @@ def database_settings(monkeypatch: pytest.MonkeyPatch) -> DatabaseSettings:
         ):
             pytest.fail("Use matching local marketplace_test URLs with dedicated roles")
     return settings
+
+
+@pytest.fixture(scope="module")
+def redis_settings() -> RedisSettings:
+    url = os.environ.get(REDIS_TEST)
+    if url is None:
+        pytest.skip(f"{REDIS_TEST} is unset")
+    try:
+        config = RedisSettings(url)
+    except ValueError:
+        pytest.fail(f"Invalid {REDIS_TEST}", pytrace=False)
+    parsed = urlsplit(url)
+    if (
+        parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or parsed.username != "marketplace_rl"
+    ):
+        pytest.fail("Expected a loopback Marketplace Redis test URL", pytrace=False)
+    return config

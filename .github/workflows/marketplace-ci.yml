@@ -95,6 +95,8 @@ jobs:
               "marketplace.http.moderation": "marketplace/http/moderation.py",
               "marketplace.http.notification_schemas": "marketplace/http/notification_schemas.py",
               "marketplace.http.notifications": "marketplace/http/notifications.py",
+              "marketplace.http.discovery_schemas": "marketplace/http/discovery_schemas.py",
+              "marketplace.http.discovery": "marketplace/http/discovery.py",
               "marketplace.http.lifecycle": "marketplace/http/lifecycle.py",
               "marketplace.http.lifecycle_schemas": "marketplace/http/lifecycle_schemas.py",
               "marketplace.db.settings": "marketplace/db/settings.py",
@@ -160,6 +162,7 @@ jobs:
               "marketplace.discovery.infrastructure.spatial": "marketplace/discovery/infrastructure/spatial.py",
               "marketplace.discovery.infrastructure.search_pagination": "marketplace/discovery/infrastructure/search_pagination.py",
               "marketplace.discovery.infrastructure.search_rows": "marketplace/discovery/infrastructure/search_rows.py",
+              "marketplace.discovery.infrastructure.search_runner": "marketplace/discovery/infrastructure/search_runner.py",
               "marketplace.discovery.infrastructure.detail_query": "marketplace/discovery/infrastructure/detail_query.py",
               "marketplace.discovery.infrastructure.search_filters": "marketplace/discovery/infrastructure/search_filters.py",
               "marketplace.discovery.infrastructure.search_query": "marketplace/discovery/infrastructure/search_query.py",
@@ -293,7 +296,7 @@ jobs:
 
       - name: Run PostgreSQL tests and reject skipped or empty suites
         run: |
-          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "postgres and not rabbitmq" services/marketplace/tests \
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "postgres and not redis and not rabbitmq" services/marketplace/tests \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/postgres-junit.xml"
           "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/postgres-junit.xml" <<'PY'
           import sys
@@ -406,20 +409,29 @@ jobs:
 
       - name: Run Redis tests and reject skipped or empty suites
         run: |
-          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m redis services/marketplace/tests \
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "redis and not postgres and not postgis and not rabbitmq" services/marketplace/tests \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/redis-junit.xml"
           "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/redis-junit.xml" <<'PY'
-          import sys
-          import xml.etree.ElementTree as ET
+          import sys, xml.etree.ElementTree as ET
 
           suites = ET.parse(sys.argv[1]).findall("testsuite")
-          counts = {
-              key: sum(int(suite.attrib[key]) for suite in suites)
-              for key in ("tests", "skipped", "failures", "errors")
+          counts = {k: sum(int(s.attrib[k]) for s in suites) for k in ("tests", "skipped", "failures", "errors")}
+          passed = {
+              (tc.attrib.get("classname"), tc.attrib.get("name"))
+              for s in suites for tc in s.findall("testcase")
+              if not any(tc.find(t) is not None for t in ("skipped", "failure", "error"))
           }
-          print(counts)
-          if counts["tests"] <= 0 or counts["skipped"] or counts["failures"] or counts["errors"]:
-              sys.exit("Expected a nonempty Redis suite with all tests passing")
+          mod = "services.marketplace.tests.redis.test_http_discovery_search_redis"
+          req = {
+              (mod, "test_http_disjoint_quotas_shifted_center_and_zero_db_session_on_429"),
+              (mod, "test_http_concurrent_burst_enforces_exact_quota_without_overshoot"),
+              (mod, "test_http_window_expiry_and_redis_outage_recovery_with_zero_db_sessions"),
+              (mod, "test_http_post_quota_denials_consume_one_unit_and_skip_listing_query"),
+          }
+          missing = sorted(req - passed)
+          print({"counts": counts, "passed": len(passed), "missing": missing})
+          if counts["tests"] <= 0 or counts["skipped"] or counts["failures"] or counts["errors"] or len(passed) != counts["tests"] or missing:
+              sys.exit("Expected a nonempty Redis suite with all required tests passing")
           PY
 
       - name: Remove disposable Redis and its volumes
@@ -577,7 +589,7 @@ jobs:
   marketplace-postgis-integration:
     name: Marketplace PostGIS Integration
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -720,7 +732,7 @@ jobs:
       - name: Run PostGIS spatial integration tests and enforce JUnit gate
         run: |
           for var in "${!PG@}"; do unset "$var"; done
-          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "postgis and not rabbitmq" services/marketplace/tests \
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "postgis and not redis and not rabbitmq" services/marketplace/tests \
             -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/postgis-junit.xml"
           "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/postgis-junit.xml" <<'PY'
           import sys, xml.etree.ElementTree as ET
@@ -784,6 +796,65 @@ jobs:
               sys.exit("Marketplace PostGIS JUnit gate failed")
           PY
 
+      - name: Start disposable Redis and verify authenticated readiness
+        run: |
+          redis_project="ci-mp-postgis-redis-$(openssl rand -hex 6)"
+          printf 'POSTGIS_REDIS_PROJECT=%s\n' "$redis_project" >> "$GITHUB_ENV"
+          for var in MARKETPLACE_REDIS_PASSWORD GATEWAY_REDIS_PASSWORD MARKETPLACE_TEST_REDIS_PASSWORD GATEWAY_TEST_REDIS_PASSWORD; do
+            val=$(openssl rand -hex 32)
+            printf '::add-mask::%s\n' "$val"
+            export "$var=$val"
+          done
+          unset val
+          test "$(printf '%s\n' "$MARKETPLACE_REDIS_PASSWORD" "$GATEWAY_REDIS_PASSWORD" "$MARKETPLACE_TEST_REDIS_PASSWORD" "$GATEWAY_TEST_REDIS_PASSWORD" | sort -u | wc -l)" -eq 4
+          export REDIS_TEST_PORT=0
+          docker compose --env-file /dev/null -p "$redis_project" -f docker/redis.compose.yml up -d --wait --wait-timeout 90 redis-test
+          [[ "$(docker compose --env-file /dev/null -p "$redis_project" -f docker/redis.compose.yml ps --services --status running)" == redis-test ]]
+          redis_cid=$(docker compose --env-file /dev/null -p "$redis_project" -f docker/redis.compose.yml ps -q redis-test)
+          [[ -n "$redis_cid" ]]
+          rport_lines=$(docker port "$redis_cid" 6379/tcp)
+          rmap="${rport_lines%%$'\n'*}"
+          [[ "$rmap" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+          redis_url="redis://marketplace_rl:$MARKETPLACE_TEST_REDIS_PASSWORD@127.0.0.1:${BASH_REMATCH[1]}/0"
+          printf '::add-mask::%s\n' "$redis_url"
+          printf 'MARKETPLACE_TEST_REDIS_URL=%s\n' "$redis_url" >> "$GITHUB_ENV"
+          MARKETPLACE_TEST_REDIS_URL="$redis_url" "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - <<'PY'
+          import asyncio, os
+          from marketplace.redis.client import check_redis_connection, create_redis_client
+          from marketplace.redis.settings import RedisSettings
+          async def probe() -> None:
+              async with create_redis_client(RedisSettings(os.environ["MARKETPLACE_TEST_REDIS_URL"])) as c:
+                  await check_redis_connection(c)
+          asyncio.run(probe())
+          PY
+
+      - name: Run combined PostGIS and Redis discovery HTTP tests and enforce JUnit gate
+        run: |
+          for var in "${!PG@}"; do unset "$var"; done
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B -m pytest -m "postgres and postgis and redis and not rabbitmq" services/marketplace/tests \
+            -o "cache_dir=$RUNNER_TEMP/pytest-cache" --junitxml="$RUNNER_TEMP/discovery-http-junit.xml"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - "$RUNNER_TEMP/discovery-http-junit.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          suites = ET.parse(sys.argv[1]).findall("testsuite")
+          counts = {k: sum(int(s.attrib[k]) for s in suites) for k in ("tests", "skipped", "failures", "errors")}
+          passed = {
+              (tc.attrib.get("classname"), tc.attrib.get("name"))
+              for s in suites for tc in s.findall("testcase")
+              if not any(tc.find(t) is not None for t in ("skipped", "failure", "error"))
+          }
+          mod = "services.marketplace.tests.http.test_discovery_search_live"
+          req = {
+              (mod, "test_live_runtime_transaction_isolation_single_session_and_read_only_enforcement"),
+              (mod, "test_live_bounded_pool_recovery_across_init_cancel_cleanup_and_query_failures"),
+              (mod, "test_live_combined_filters_pagination_transitions_reauth_and_privacy"),
+              (mod, "test_live_persisted_super_moderator_obeys_uniform_http_quotas_with_zero_db_on_429"),
+          }
+          missing = sorted(req - passed)
+          print({"counts": counts, "passed": len(passed), "missing": missing})
+          if counts["tests"] <= 0 or counts["skipped"] or counts["failures"] or counts["errors"] or len(passed) != counts["tests"] or missing:
+              sys.exit("Marketplace combined discovery HTTP JUnit gate failed")
+          PY
+
       - name: Verify development database stayed untouched
         run: |
           for var in "${!PG@}"; do unset "$var"; done
@@ -808,18 +879,30 @@ jobs:
               print({"dev_marketplace_tables": count, "postgis": ext})
           PY
 
-      - name: Remove disposable PostGIS stack
+      - name: Remove disposable PostGIS and Redis stacks
         if: always()
         run: |
           export POSTGRES_PASSWORD=teardown-postgres
           export MARKETPLACE_MIGRATOR_PASSWORD=teardown-migrator
           export MARKETPLACE_APP_PASSWORD=teardown-app
+          export MARKETPLACE_REDIS_PASSWORD=teardown-mp-redis
+          export GATEWAY_REDIS_PASSWORD=teardown-gw-redis
+          export MARKETPLACE_TEST_REDIS_PASSWORD=teardown-mp-test-redis
+          export GATEWAY_TEST_REDIS_PASSWORD=teardown-gw-test-redis
           status=0
           if [[ -n "${POSTGIS_DB_PROJECT:-}" ]]; then
             if [[ "$POSTGIS_DB_PROJECT" =~ ^ci-[a-z0-9-]+$ ]]; then
               docker compose --env-file /dev/null -p "$POSTGIS_DB_PROJECT" -f docker/marketplace-db.compose.yml down -v || status=1
             else
               echo "Invalid POSTGIS_DB_PROJECT value" >&2
+              status=1
+            fi
+          fi
+          if [[ -n "${POSTGIS_REDIS_PROJECT:-}" ]]; then
+            if [[ "$POSTGIS_REDIS_PROJECT" =~ ^ci-[a-z0-9-]+$ ]]; then
+              docker compose --env-file /dev/null -p "$POSTGIS_REDIS_PROJECT" -f docker/redis.compose.yml down -v || status=1
+            else
+              echo "Invalid POSTGIS_REDIS_PROJECT value" >&2
               status=1
             fi
           fi

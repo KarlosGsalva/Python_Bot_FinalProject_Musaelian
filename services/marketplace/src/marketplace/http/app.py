@@ -18,7 +18,15 @@ from marketplace.db.engine import (
     create_session_factory,
 )
 from marketplace.db.settings import DatabaseSettings
+from marketplace.discovery.application.search import SearchAccess
+from marketplace.discovery.infrastructure.search_runner import (
+    PostgresPublicSearchRunner,
+)
 from marketplace.http import runtime
+from marketplace.http.discovery import (
+    PublicSearchExecutor,
+    install_discovery_routes,
+)
 from marketplace.http.drafts import DraftEndpoints
 from marketplace.http.identity import install_identity_routes
 from marketplace.http.lifecycle import install_lifecycle_routes
@@ -68,6 +76,7 @@ def create_app(
     lifecycle_service: ListingLifecycleService | None = None,
     listing_read_service: ListingReadService | None = None,
     revalidation_service: ModerationNotificationRevalidationService | None = None,
+    public_search_service: PublicSearchExecutor | None = None,
 ) -> FastAPI:
     app = runtime.create_http_app(lifespan)
     install_security(app, settings)
@@ -79,6 +88,7 @@ def create_app(
     install_lifecycle_routes(app, settings, lifecycle_service)
     install_listing_read_routes(app, settings, listing_read_service)
     install_notification_routes(app, settings, revalidation_service)
+    install_discovery_routes(app, public_search_service)
     _install_probes(app, readiness_check)
     return app
 
@@ -134,7 +144,11 @@ def create_runtime_app(environ: Mapping[str, str] | None = None) -> FastAPI:
 
 
 def _compose_runtime_app(
-    settings: MarketplaceHttpSettings, engine: AsyncEngine, redis: Redis
+    settings: MarketplaceHttpSettings,
+    engine: AsyncEngine,
+    redis: Redis,
+    *,
+    search_access: SearchAccess | None = None,
 ) -> FastAPI:
     sessions = create_session_factory(engine)
     factory = partial(PostgresIdentityUnitOfWork, sessions)
@@ -158,4 +172,10 @@ def _compose_runtime_app(
             partial(PostgresListingReadUnitOfWork, sessions)
         ),
         revalidation_service=runtime.runtime_revalidation_service(sessions),
+        public_search_service=PostgresPublicSearchRunner(
+            sessions,
+            limits=rate_limiter,
+            required_versions=settings.required_legal_versions,
+            access=search_access,
+        ),
     )

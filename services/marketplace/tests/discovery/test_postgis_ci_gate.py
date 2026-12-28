@@ -40,6 +40,46 @@ RAD_MOD = "services.marketplace.tests.discovery.test_postgres_spatial_radius"
 SRC_MOD = "services.marketplace.tests.discovery.test_postgres_combined_search"
 
 PAGE_MOD = "services.marketplace.tests.discovery.test_postgres_search_pagination"
+REDIS_HTTP_MOD = "services.marketplace.tests.redis.test_http_discovery_search_redis"
+LIVE_HTTP_MOD = "services.marketplace.tests.http.test_discovery_search_live"
+
+REQUIRED_REDIS_HTTP_TESTCASES: tuple[tuple[str, str], ...] = (
+    (
+        REDIS_HTTP_MOD,
+        "test_http_disjoint_quotas_shifted_center_and_zero_db_session_on_429",
+    ),
+    (
+        REDIS_HTTP_MOD,
+        "test_http_concurrent_burst_enforces_exact_quota_without_overshoot",
+    ),
+    (
+        REDIS_HTTP_MOD,
+        "test_http_window_expiry_and_redis_outage_recovery_with_zero_db_sessions",
+    ),
+    (
+        REDIS_HTTP_MOD,
+        "test_http_post_quota_denials_consume_one_unit_and_skip_listing_query",
+    ),
+)
+
+REQUIRED_COMBINED_DISCOVERY_HTTP_TESTCASES: tuple[tuple[str, str], ...] = (
+    (
+        LIVE_HTTP_MOD,
+        "test_live_runtime_transaction_isolation_single_session_and_read_only_enforcement",
+    ),
+    (
+        LIVE_HTTP_MOD,
+        "test_live_bounded_pool_recovery_across_init_cancel_cleanup_and_query_failures",
+    ),
+    (
+        LIVE_HTTP_MOD,
+        "test_live_combined_filters_pagination_transitions_reauth_and_privacy",
+    ),
+    (
+        LIVE_HTTP_MOD,
+        "test_live_persisted_super_moderator_obeys_uniform_http_quotas_with_zero_db_on_429",
+    ),
+)
 
 REQUIRED_POSTGIS_TESTCASES: tuple[tuple[str, str], ...] = (
     (DB_MOD, "test_migration_round_trip"),
@@ -126,14 +166,16 @@ def _extract_job_block(workflow_text: str, job_id: str) -> str:
     return match.group(0)
 
 
-def _extract_junit_gate_script(postgis_job_block: str) -> str:
+def _extract_junit_gate_script(
+    job_block: str, junit_filename: str = "postgis-junit.xml"
+) -> str:
     pattern = re.compile(
         r'"\$UV_PROJECT_ENVIRONMENT/bin/python" -I -B - '
-        r'"\$RUNNER_TEMP/postgis-junit\.xml" <<\'PY\'\n(.*?)\n\s+PY',
+        rf'"\$RUNNER_TEMP/{re.escape(junit_filename)}" <<\'PY\'\n(.*?)\n\s+PY',
         flags=re.DOTALL,
     )
-    match = pattern.search(postgis_job_block)
-    assert match is not None, "Missing embedded PostGIS JUnit XML gate script"
+    match = pattern.search(job_block)
+    assert match is not None, f"Missing embedded JUnit XML gate for {junit_filename}"
     return textwrap.dedent(match.group(1))
 
 
@@ -189,9 +231,14 @@ def test_marketplace_ci_preserves_triggers_permissions_and_existing_jobs() -> No
 def test_isolated_runtime_wheel_verifies_spatial_modules() -> None:
     workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
     core_job = _extract_job_block(workflow, "marketplace-core")
-    for module in ("search_pagination", "search_rows"):
+    for module in ("search_pagination", "search_rows", "search_runner"):
         assert (
-            f'"marketplace.discovery.infrastructure.{module}": "marketplace/discovery/infrastructure/{module}.py"'
+            f'"marketplace.discovery.infrastructure.{module}": '
+            f'"marketplace/discovery/infrastructure/{module}.py"' in core_job
+        )
+    for http_mod in ("discovery_schemas", "discovery"):
+        assert (
+            f'"marketplace.http.{http_mod}": "marketplace/http/{http_mod}.py"'
             in core_job
         )
     assert (
@@ -214,11 +261,17 @@ def test_isolated_runtime_wheel_verifies_spatial_modules() -> None:
 
 def test_postgis_ci_job_contract_security_and_cleanup_ordering() -> None:
     workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
+    pg_job = _extract_job_block(workflow, "marketplace-postgres-integration")
+    redis_job = _extract_job_block(workflow, "marketplace-redis-integration")
     job = _extract_job_block(workflow, "marketplace-postgis-integration")
+
+    # Single-backend jobs exclude combined PostGIS+Redis tests cleanly.
+    assert '-m "postgres and not redis and not rabbitmq"' in pg_job
+    assert '-m "redis and not postgres and not postgis and not rabbitmq"' in redis_job
 
     assert "name: Marketplace PostGIS Integration" in job
     assert "runs-on: ubuntu-latest" in job
-    assert "timeout-minutes: 10" in job
+    assert "timeout-minutes: 15" in job
     assert EXPECTED_CHECKOUT_PIN in job
     assert "persist-credentials: false" in job
     assert EXPECTED_SETUP_UV_PIN in job
@@ -243,8 +296,21 @@ def test_postgis_ci_job_contract_security_and_cleanup_ordering() -> None:
     assert "sort -u | wc -l)" in job
     assert 'printf \'::add-mask::%s\\n\' "$app_url" "$migration_url"' in job
     github_env_blocks = re.findall(r'printf[^\n]*(?:\\\n[^\n]*)*>> "\$GITHUB_ENV"', job)
-    assert len(github_env_blocks) == 3
+    assert len(github_env_blocks) == 5
     assert all("POSTGRES_PASSWORD" not in block for block in github_env_blocks)
+
+    # Combined PostGIS+Redis setup records POSTGIS_REDIS_PROJECT before Compose up.
+    redis_env_idx = job.index(
+        'printf \'POSTGIS_REDIS_PROJECT=%s\\n\' "$redis_project" >> "$GITHUB_ENV"'
+    )
+    redis_up_idx = job.index(
+        'docker compose --env-file /dev/null -p "$redis_project" '
+        "-f docker/redis.compose.yml up -d --wait --wait-timeout 90 redis-test"
+    )
+    assert redis_env_idx < redis_up_idx
+    assert "export REDIS_TEST_PORT=0" in job
+    assert "printf '::add-mask::%s\\n' \"$redis_url\"" in job
+    assert "MARKETPLACE_TEST_REDIS_URL" in job
 
     # GEO09-R2: Container-local bootstrap psql verifies PostGIS and maintenance/template exclusion.
     assert 'docker exec "$POSTGIS_DB_CONTAINER" psql -X -U postgres -d "$db"' in job
@@ -269,16 +335,28 @@ def test_postgis_ci_job_contract_security_and_cleanup_ordering() -> None:
         in job
     )
 
-    # Suite execution, dev DB isolation, and always-on guarded teardown.
-    assert '-m "postgis and not rabbitmq" services/marketplace/tests' in job
+    # Suite execution, dev DB isolation, and always-on dual guarded teardown.
+    assert (
+        '-m "postgis and not redis and not rabbitmq" services/marketplace/tests' in job
+    )
     assert '--junitxml="$RUNNER_TEMP/postgis-junit.xml"' in job
+    assert (
+        '-m "postgres and postgis and redis and not rabbitmq" services/marketplace/tests'
+        in job
+    )
+    assert '--junitxml="$RUNNER_TEMP/discovery-http-junit.xml"' in job
     assert 'dbname="marketplace"' in job
     assert "unquote(" in job
     assert "if: always()" in job
     assert '[[ "$POSTGIS_DB_PROJECT" =~ ^ci-[a-z0-9-]+$ ]]' in job
+    assert '[[ "$POSTGIS_REDIS_PROJECT" =~ ^ci-[a-z0-9-]+$ ]]' in job
     assert (
         'docker compose --env-file /dev/null -p "$POSTGIS_DB_PROJECT" '
         "-f docker/marketplace-db.compose.yml down -v" in job
+    )
+    assert (
+        'docker compose --env-file /dev/null -p "$POSTGIS_REDIS_PROJECT" '
+        "-f docker/redis.compose.yml down -v" in job
     )
     assert 'exit "$status"' in job
 
@@ -369,7 +447,7 @@ def test_postgis_workflow_shell_blocks_and_teardown_guard(tmp_path: Path) -> Non
         job,
         flags=re.MULTILINE,
     )
-    assert len(run_blocks) == 7
+    assert len(run_blocks) == 9
     for idx, block in enumerate(run_blocks):
         script = textwrap.dedent(block)
         syntax = subprocess.run(
@@ -417,19 +495,36 @@ def test_postgis_workflow_shell_blocks_and_teardown_guard(tmp_path: Path) -> Non
     assert res_invalid.returncode != 0
     assert not log_file.exists()
 
-    # Valid project name invokes compose down -v and succeeds when docker succeeds.
+    # Invalid Redis project name fails closed without invoking docker.
+    res_invalid_redis = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", teardown_script],
+        env={**base_env, "POSTGIS_REDIS_PROJECT": "not-ci-redis"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_invalid_redis.returncode != 0
+    assert not log_file.exists()
+
+    # Valid dual project names invoke both compose down -v commands cleanly.
     res_ok = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", teardown_script],
-        env={**base_env, "POSTGIS_DB_PROJECT": "ci-mp-postgis-a1b2c3d4e5f6"},
+        env={
+            **base_env,
+            "POSTGIS_DB_PROJECT": "ci-mp-postgis-a1b2c3d4e5f6",
+            "POSTGIS_REDIS_PROJECT": "ci-mp-postgis-redis-a1b2c3d4e5f6",
+        },
         capture_output=True,
         text=True,
         check=False,
     )
     assert res_ok.returncode == 0
-    assert log_file.read_text(encoding="utf-8").strip() == (
+    assert log_file.read_text(encoding="utf-8").strip().splitlines() == [
         "compose --env-file /dev/null -p ci-mp-postgis-a1b2c3d4e5f6 "
-        "-f docker/marketplace-db.compose.yml down -v"
-    )
+        "-f docker/marketplace-db.compose.yml down -v",
+        "compose --env-file /dev/null -p ci-mp-postgis-redis-a1b2c3d4e5f6 "
+        "-f docker/redis.compose.yml down -v",
+    ]
 
     # Valid project name propagates docker teardown failure.
     res_fail = subprocess.run(
@@ -444,3 +539,73 @@ def test_postgis_workflow_shell_blocks_and_teardown_guard(tmp_path: Path) -> Non
         check=False,
     )
     assert res_fail.returncode != 0
+
+
+def test_redis_and_combined_discovery_http_junit_gates(tmp_path: Path) -> None:
+    workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
+    specs = (
+        (
+            "marketplace-redis-integration",
+            "redis-junit.xml",
+            REQUIRED_REDIS_HTTP_TESTCASES,
+        ),
+        (
+            "marketplace-postgis-integration",
+            "discovery-http-junit.xml",
+            REQUIRED_COMBINED_DISCOVERY_HTTP_TESTCASES,
+        ),
+    )
+    for job_id, xml_name, required in specs:
+        job = _extract_job_block(workflow, job_id)
+        gate_script = _extract_junit_gate_script(job, xml_name)
+
+        def run_gate(
+            cases: list[tuple[str, str, str | None]],
+            filename: str,
+            *,
+            script: str = gate_script,
+        ) -> subprocess.CompletedProcess[str]:
+            xml_path = tmp_path / filename
+            _write_junit_xml(xml_path, cases)
+            return subprocess.run(
+                [sys.executable, "-I", "-B", "-c", script, str(xml_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        passing = [(cls, tc, None) for cls, tc in required]
+        ok = run_gate(passing, f"{job_id}-ok.xml")
+        assert ok.returncode == 0, ok.stderr + ok.stdout
+        assert run_gate(passing[:-1], f"{job_id}-missing.xml").returncode != 0
+        assert (
+            run_gate(
+                [(passing[0][0], passing[0][1], "skipped"), *passing[1:]],
+                f"{job_id}-skip.xml",
+            ).returncode
+            != 0
+        )
+        assert (
+            run_gate(
+                [(passing[0][0], passing[0][1], "failure"), *passing[1:]],
+                f"{job_id}-fail.xml",
+            ).returncode
+            != 0
+        )
+        assert run_gate([], f"{job_id}-empty.xml").returncode != 0
+
+
+def test_live_discovery_http_modules_declare_expected_markers() -> None:
+    redis_http = (
+        REPO_ROOT
+        / "services/marketplace/tests/redis/test_http_discovery_search_redis.py"
+    ).read_text(encoding="utf-8")
+    assert "pytestmark = pytest.mark.redis" in redis_http
+
+    live_http = (
+        REPO_ROOT / "services/marketplace/tests/http/test_discovery_search_live.py"
+    ).read_text(encoding="utf-8")
+    assert (
+        "pytestmark = [pytest.mark.postgres, pytest.mark.postgis, pytest.mark.redis]"
+        in live_http
+    )

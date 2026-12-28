@@ -1,6 +1,6 @@
 """Interactive Marketplace discovery. Worker matching uses the domain directly."""
 
-from typing import Protocol
+from typing import NoReturn, Protocol
 
 from marketplace.discovery.application.catalog import CityCatalogService
 from marketplace.discovery.domain.criteria import SearchCriteria
@@ -32,8 +32,21 @@ class SearchAccess(Protocol):
     async def may_search(self, user_id: UserId) -> bool: ...
 
 
+class SearchLegalRecordsRequiredError(AuthorizationDeniedError):
+    """Registered actor lacks current required Terms or Privacy Notice records."""
+
+
 class SearchUnavailableError(RuntimeError):
     """The search could not produce a trustworthy current page."""
+
+
+def raise_sanitized(error: Exception | None = None) -> NoReturn:
+    out = SearchUnavailableError("Search unavailable") if error is None else error
+    try:
+        raise out from None
+    except Exception as caught:
+        caught.__context__ = None
+        raise
 
 
 class ListingSearchQuery(Protocol):
@@ -88,7 +101,13 @@ class PublicSearch:
         )
         await self._limits.enforce(actor=actor, action=action)
         try:
-            user = await require_current_actor(self._identities, actor, self._versions)
+            try:
+                user = await require_current_actor(
+                    self._identities, actor, self._versions
+                )
+            except AuthorizationDeniedError:
+                msg = "Current legal records are required"
+                raise_sanitized(SearchLegalRecordsRequiredError(msg))
             if await self._access.may_search(user.user_id) is not True:
                 raise AuthorizationDeniedError("Search access denied")
             await self._catalog.resolve_city_filter(criteria.city_id)
@@ -97,9 +116,9 @@ class PublicSearch:
         except AuthorizationDeniedError, UnregisteredUserError:
             raise
         except UnknownCityError:
-            raise UnknownCityError("City is missing from the catalog") from None
+            raise_sanitized(UnknownCityError("City is missing from the catalog"))
         except InactiveCityError:
-            raise InactiveCityError("City is unavailable for selection") from None
+            raise_sanitized(InactiveCityError("City is unavailable for selection"))
         except Exception:
             # Query failures may contain private coordinates or search text.
-            raise SearchUnavailableError("Search unavailable") from None
+            raise_sanitized()
