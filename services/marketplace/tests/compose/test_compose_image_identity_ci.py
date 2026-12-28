@@ -248,6 +248,16 @@ def make_container_inspect_payload(
     mounts: list[Any] | None = None,
     networks: dict[str, Any] | None = None,
     healthcheck: dict[str, Any] | None = None,
+    open_stdin: bool = False,
+    stdin_once: bool = False,
+    tty: bool = False,
+    entrypoint: list[str] | None = None,
+    cmd: list[str] | None = None,
+    cap_drop: list[str] | None = None,
+    security_opt: list[str] | None = None,
+    finished_at: str = "0001-01-01T00:00:00Z",
+    exit_code: int = 0,
+    oom_killed: bool = False,
 ) -> bytes:
     payload = [
         cid,
@@ -269,6 +279,16 @@ def make_container_inspect_payload(
         running,
         pid,
         started_at,
+        open_stdin,
+        stdin_once,
+        tty,
+        entrypoint,
+        cmd,
+        cap_drop,
+        security_opt,
+        finished_at,
+        exit_code,
+        oom_killed,
     ]
     return json.dumps(payload).encode("utf-8")
 
@@ -747,7 +767,7 @@ def test_reconcile_rejects_replacement_container_with_different_id_than_known_bi
     tracker.known_ids[spec.name] = known_cid
     removed: list[str] = []
 
-    def cmd(args: list[str]) -> bytes:
+    def cmd(args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
         if args[:2] == ["container", "inspect"]:
             cid = args[-1]
             if cid == replacement_cid:
@@ -795,7 +815,7 @@ def test_lost_output_discovery_handles_late_registration_without_id_substitution
     tracker.known_ids[migrate_spec.name] = known_cid
     tracker.settlement = "UNKNOWN"
 
-    def cmd(args: list[str]) -> bytes:
+    def cmd(args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
         if args[:2] == ["container", "inspect"]:
             ref = args[-1]
             if ref in {seed_spec.name, late_cid}:
@@ -836,7 +856,7 @@ def test_conservative_lost_output_discovery_refuses_to_claim_id_bound_to_other_t
     tracker.known_ids[migrate_spec.name] = shared_cid
     tracker.settlement = "UNKNOWN"
 
-    def cmd(args: list[str]) -> bytes:
+    def cmd(args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
         if args[:2] == ["container", "inspect"]:
             ref = args[-1]
             if ref in {seed_spec.name, shared_cid}:
@@ -871,7 +891,7 @@ def test_reconcile_refuses_to_remove_started_unstarted_one_off_container(
     tracker.attempted.add(spec.name)
     tracker.known_ids[spec.name] = cid
 
-    def cmd(args: list[str]) -> bytes:
+    def cmd(args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
         if args[:2] == ["container", "inspect"]:
             return make_container_inspect_payload(
                 cid=cid,
@@ -973,7 +993,7 @@ def test_cleanup_withholds_image_teardown_on_probe_settlement_unknown(
     image_snap = {("image", rec.key): rec for rec in built.values()}
     image_removals: list[str] = []
 
-    def cmd(args: list[str]) -> bytes:
+    def cmd(args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
         if args[:2] == ["image", "rm"]:
             image_removals.append(args[-1])
         if args[:2] == ["container", "inspect"]:
@@ -1015,7 +1035,7 @@ def test_cleanup_withholds_image_teardown_when_outstanding_container_remains(
     }
     image_removals: list[str] = []
 
-    def cmd(args: list[str]) -> bytes:
+    def cmd(args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
         if args[:2] == ["image", "rm"]:
             image_removals.append(args[-1])
         return b""
@@ -1207,7 +1227,9 @@ def test_inline_rm_failure_marks_unknown_and_reconcile_stops_on_reap_fail(
     runner = build.Supervisor()
     calls: list[list[str]] = []
 
-    def reap_fail_inspect(args: list[str]) -> bytes:
+    def reap_fail_inspect(
+        args: list[str], *, data: bytes = b"", timeout: float = 10
+    ) -> bytes:
         calls.append(args)
         runner.reap_state = "REAP_FAILED"
         raise build.Failure("command timed out")
@@ -1232,7 +1254,8 @@ def test_inline_rm_failure_marks_unknown_and_reconcile_stops_on_reap_fail(
 def test_workflow_runs_b3a_identity_suite_in_same_job() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert (
-        "test_compose_image_{inputs,build,identity,probe_contracts}_ci.py" in workflow
+        "test_compose_image_{inputs,build,identity,probe_contracts,runtime_probes}_ci.py"
+        in workflow
     )
     assert workflow.count("name: Compose Image Integration") == 1
 
@@ -1430,7 +1453,7 @@ def test_reconcile_continues_lost_output_discovery_after_ambiguous_container_fai
     tracker.settlement = "UNKNOWN"
     removed: list[str] = []
 
-    def cmd(args: list[str]) -> bytes:
+    def cmd(args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
         if args[:2] == ["container", "inspect"]:
             if args[-1] in {seed_spec.name, late_cid}:
                 return make_container_inspect_payload(
@@ -1577,7 +1600,7 @@ class _DeadlineCancelDouble:
         self.removed_containers.append(args[-1])
         return b""
 
-    def cmd(self, args: list[str]) -> bytes:
+    def cmd(self, args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
         self._enforce_deadline()
         if args[1] == "ls":
             return self._handle_ls(args[0])
@@ -1752,7 +1775,7 @@ class _ConflictingCreateDouble:
             [rec.key, sorted(rec.names), sorted(rec.digests), dict(rec.labels)]
         ).encode("utf-8")
 
-    def cmd(self, args: list[str]) -> bytes:
+    def cmd(self, args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
         if args[1] == "ls":
             if args[0] == "image":
                 return "\n".join(sorted(r.key for r in self.built.values())).encode()
@@ -1910,7 +1933,9 @@ def test_lost_output_rejects_conflicting_inventory_vs_name_and_keeps_safe_cleanu
         safe_cid: (safe_cid, ntf_spec),
     }
 
-    def reconcile_cmd(args: list[str]) -> bytes:
+    def reconcile_cmd(
+        args: list[str], *, data: bytes = b"", timeout: float = 10
+    ) -> bytes:
         if args[:2] == ["container", "inspect"]:
             entry = inspect_map.get(args[-1])
             if entry is None:

@@ -4,12 +4,40 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Protocol
 
+import processes
 from inputs import SERVICES, Failure, ownership, require
+from processes import Supervisor
 
-Command = Callable[[list[str]], bytes]
+
+class Command(Protocol):
+    def __call__(
+        self, args: list[str], *, data: bytes = b"", timeout: float = 10
+    ) -> bytes: ...
+
+
+def bounded_command(
+    cmd: Command,
+    runner: Supervisor,
+    *,
+    cap: float = 10.0,
+    deadline: float | None = None,
+) -> Command:
+    def run(args: list[str], *, data: bytes = b"", timeout: float = 10) -> bytes:
+        require(runner.reap_state == "IDLE", "unsafe cleanup state")
+        runner.check()
+        limit = min(runner.end - 3.0, runner.cancel_end - 2.3)
+        if deadline is not None:
+            limit = min(limit, deadline)
+        left = limit - processes.time.monotonic()
+        require(left > 0, "cleanup deadline expired")
+        return cmd(args, data=data, timeout=min(timeout, cap, left))
+
+    return run
+
+
 FIELDS = {
     "container": ("ID", "Name", "Config.Labels"),
     "image": ("ID", "RepoTags", "RepoDigests", "Config.Labels"),

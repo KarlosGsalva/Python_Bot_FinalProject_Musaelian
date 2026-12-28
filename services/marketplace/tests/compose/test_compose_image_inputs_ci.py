@@ -45,7 +45,7 @@ def test_job_is_read_only_scoped_and_executes_input_gate() -> None:
         "ruff",
         "ty",
         "pytest",
-        "test_compose_image_{inputs,build,identity,probe_contracts}_ci.py",
+        "test_compose_image_{inputs,build,identity,probe_contracts,runtime_probes}_ci.py",
         "live_image_verification.py",
         "timeout-minutes:",
         "require-checksums: true",
