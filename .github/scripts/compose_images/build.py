@@ -27,6 +27,7 @@ from inventory import (
     Command,
     Resource,
     Snapshot,
+    bounded_command,
     candidates,
     collisions,
     inspect,
@@ -229,9 +230,10 @@ class Construction:
         )
 
     def _reconcile_unknown_probes(self) -> None:
+        cleanup_cmd = bounded_command(self.cmd, self.runner)
         current: Snapshot = {}
         try:
-            current = inventory(self.cmd)
+            current = inventory(cleanup_cmd)
         except Cancelled:
             raise
         except Failure, OSError, ValueError, TypeError, KeyError:
@@ -239,7 +241,7 @@ class Construction:
             self.runner.check()
         self.containers.reconcile(current)
         if not self.runner.signum:
-            stable(self.cmd, self.runner)
+            stable(cleanup_cmd, self.runner)
         raise Failure("probe settlement unknown")
 
     def _reconcile_containers(self, current: Snapshot) -> Snapshot:

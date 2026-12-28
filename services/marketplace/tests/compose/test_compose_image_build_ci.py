@@ -517,6 +517,7 @@ class _ProtocolDaemon:
 
         if a[1] == "create":
             assert "--pull" in a and "--read-only" in a and "--no-healthcheck" in a
+            assert "--entrypoint" not in a and "--interactive" not in a
             name = a[a.index("--name") + 1]
             rec = next(r for r in self.images.values() if a[-1] in r.names)
             labels = dict(rec.labels)
@@ -524,6 +525,7 @@ class _ProtocolDaemon:
                 if token == "--label":
                     k, v = a[idx + 1].split("=", 1)
                     labels[k] = v
+            assert labels.get("org.marketplace.ci.probe") == "one-off"
             seq = len(self.removed_containers) + len(self.active_containers) + 1
             cid = f"{seq:064x}"
             self.active_containers[cid] = (name, rec.key, labels)
@@ -551,6 +553,16 @@ class _ProtocolDaemon:
                     False,
                     0,
                     "0001-01-01T00:00:00Z",
+                    False,
+                    False,
+                    False,
+                    None,
+                    None,
+                    None,
+                    None,
+                    "0001-01-01T00:00:00Z",
+                    0,
+                    False,
                 ]
             ).encode()
         assert a[1] == "rm" and "-v" not in a and "--force" not in a and "-f" not in a
@@ -680,7 +692,15 @@ def test_full_construction_protocol_on_doubles_only(
     assert len(daemon.removed_containers) == 3 and not daemon.active_containers
     assert not delayed or now[0] >= daemon.build_time[0] + 7
     assert all(
-        not {"push", "up", "prune", "start", "--force", "--bootstrap"}.intersection(a)
+        not {
+            "push",
+            "up",
+            "prune",
+            "start",
+            "kill",
+            "--force",
+            "--bootstrap",
+        }.intersection(a)
         for a in daemon.invoked
     )
 
