@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import NoReturn, Protocol
 
 from marketplace.discovery.domain.location import CityCatalogEntry
 from marketplace.identity.application.authorization import (
@@ -14,7 +14,13 @@ from marketplace.identity.application.ports import (
     IdentityLookup,
     UnregisteredUserError,
 )
+from marketplace.identity.application.rate_limits import (
+    PreventiveRateLimitService,
+    RateLimiterUnavailableError,
+    RateLimitExceededError,
+)
 from marketplace.identity.domain.legal import RequiredLegalVersions
+from marketplace.identity.domain.rate_limits import RateLimitAction
 from marketplace.identity.domain.values import TrustedTelegramIdentity, UserId
 from marketplace.listings.domain.money import RentalPrice
 from marketplace.listings.domain.submission import (
@@ -29,14 +35,27 @@ from marketplace.listings.domain.values import (
 )
 
 
+class DetailLegalRecordsRequiredError(AuthorizationDeniedError):
+    """Registered actor lacks current required Terms or Privacy Notice records."""
+
+
+class DetailNotFoundError(RuntimeError):
+    """The requested listing is absent or not publicly eligible."""
+
+
 class DetailUnavailableError(RuntimeError):
     """The operation could not establish a trustworthy current result."""
 
 
-class DetailLimits(Protocol):
-    """Apply the actor's preventive policy before any protected reads."""
-
-    async def allow_detail(self, actor: TrustedTelegramIdentity) -> bool: ...
+def raise_sanitized(error: Exception | None = None) -> NoReturn:
+    out = (
+        DetailUnavailableError("Listing detail unavailable") if error is None else error
+    )
+    try:
+        raise out from None
+    except Exception as caught:
+        caught.__context__ = None
+        raise
 
 
 class DetailAccess(Protocol):
@@ -123,7 +142,7 @@ class PublicListingDetail:
         identities: IdentityLookup,
         access: DetailAccess,
         listings: ListingDetailQuery,
-        limits: DetailLimits,
+        limits: PreventiveRateLimitService,
         required_versions: RequiredLegalVersions,
     ) -> None:
         self._identities = identities
@@ -131,6 +150,30 @@ class PublicListingDetail:
         self._listings = listings
         self._limits = limits
         self._versions = required_versions
+
+    async def _enforce_quota(self, actor: TrustedTelegramIdentity) -> None:
+        try:
+            await self._limits.enforce(
+                actor=actor, action=RateLimitAction.LISTING_DETAIL
+            )
+        except RateLimitExceededError:
+            raise
+        except RateLimiterUnavailableError as exc:
+            raise_sanitized(RateLimiterUnavailableError(exc.action))
+        except Exception:
+            raise_sanitized()
+
+    async def _authorize_actor(
+        self, actor: TrustedTelegramIdentity, listing_id: ListingId
+    ) -> None:
+        try:
+            user = await require_current_actor(self._identities, actor, self._versions)
+        except AuthorizationDeniedError:
+            raise_sanitized(
+                DetailLegalRecordsRequiredError("Current legal records are required")
+            )
+        if await self._access.may_view_detail(user.user_id, listing_id) is not True:
+            raise_sanitized(AuthorizationDeniedError("Detail access denied"))
 
     async def execute(
         self,
@@ -143,22 +186,21 @@ class PublicListingDetail:
         validate_authorization_request(actor, self._versions, claimed_telegram_user_id)
         if not isinstance(listing_id, ListingId):
             raise ListingValidationError("A validated listing ID is required")
+        await self._enforce_quota(actor)
         try:
-            if await self._limits.allow_detail(actor) is not True:
-                raise AuthorizationDeniedError("Detail request denied")
-            user = await require_current_actor(self._identities, actor, self._versions)
-            if await self._access.may_view_detail(user.user_id, listing_id) is not True:
-                raise AuthorizationDeniedError("Detail access denied")
+            await self._authorize_actor(actor, listing_id)
             snapshot = await self._listings.fetch(listing_id)
             if snapshot is None:
                 return None
             if not isinstance(snapshot, DetailSnapshot):
                 raise ValueError("Unexpected detail result")
             return snapshot.public_detail(listing_id)
+        except DetailLegalRecordsRequiredError:
+            raise
         except UnregisteredUserError:
-            raise UnregisteredUserError("Registration required") from None
+            raise_sanitized(UnregisteredUserError("Registration required"))
         except AuthorizationDeniedError:
-            raise AuthorizationDeniedError("Detail access denied") from None
+            raise_sanitized(AuthorizationDeniedError("Detail access denied"))
         except Exception:
             # Port errors can contain private listing or identity data.
-            raise DetailUnavailableError("Listing detail unavailable") from None
+            raise_sanitized()

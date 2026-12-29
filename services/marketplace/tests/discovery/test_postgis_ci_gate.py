@@ -41,7 +41,11 @@ SRC_MOD = "services.marketplace.tests.discovery.test_postgres_combined_search"
 
 PAGE_MOD = "services.marketplace.tests.discovery.test_postgres_search_pagination"
 REDIS_HTTP_MOD = "services.marketplace.tests.redis.test_http_discovery_search_redis"
+REDIS_DETAIL_MOD = (
+    "services.marketplace.tests.discovery.test_redis_public_detail_limits"
+)
 LIVE_HTTP_MOD = "services.marketplace.tests.http.test_discovery_search_live"
+LIVE_DETAIL_MOD = "services.marketplace.tests.http.test_discovery_detail_live"
 
 REQUIRED_REDIS_HTTP_TESTCASES: tuple[tuple[str, str], ...] = (
     (
@@ -59,6 +63,22 @@ REQUIRED_REDIS_HTTP_TESTCASES: tuple[tuple[str, str], ...] = (
     (
         REDIS_HTTP_MOD,
         "test_http_post_quota_denials_consume_one_unit_and_skip_listing_query",
+    ),
+    (
+        REDIS_DETAIL_MOD,
+        "test_http_detail_30_of_60_boundary_non_sliding_ttl_actor_and_action_isolation",
+    ),
+    (
+        REDIS_DETAIL_MOD,
+        "test_http_detail_concurrent_burst_enforces_exact_30_admission",
+    ),
+    (
+        REDIS_DETAIL_MOD,
+        "test_http_detail_window_expiry_and_redis_outage_recovery_with_zero_db_sessions",
+    ),
+    (
+        REDIS_DETAIL_MOD,
+        "test_http_detail_pre_quota_invalid_zero_charge_and_post_quota_denials_charge",
     ),
 )
 
@@ -78,6 +98,22 @@ REQUIRED_COMBINED_DISCOVERY_HTTP_TESTCASES: tuple[tuple[str, str], ...] = (
     (
         LIVE_HTTP_MOD,
         "test_live_persisted_super_moderator_obeys_uniform_http_quotas_with_zero_db_on_429",
+    ),
+    (
+        LIVE_DETAIL_MOD,
+        "test_live_detail_runtime_transaction_isolation_single_session_and_read_only_enforcement",
+    ),
+    (
+        LIVE_DETAIL_MOD,
+        "test_live_detail_bounded_pool_recovery_across_init_cancel_cleanup_and_query_failures",
+    ),
+    (
+        LIVE_DETAIL_MOD,
+        "test_live_detail_eligibility_transitions_reauth_uniform_404_and_privacy",
+    ),
+    (
+        LIVE_DETAIL_MOD,
+        "test_live_detail_persisted_super_moderator_obeys_uniform_http_quotas_with_zero_db_on_429_and_503",
     ),
 )
 
@@ -231,7 +267,13 @@ def test_marketplace_ci_preserves_triggers_permissions_and_existing_jobs() -> No
 def test_isolated_runtime_wheel_verifies_spatial_modules() -> None:
     workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
     core_job = _extract_job_block(workflow, "marketplace-core")
-    for module in ("search_pagination", "search_rows", "search_runner"):
+    for module in (
+        "search_pagination",
+        "search_rows",
+        "search_runner",
+        "detail_query",
+        "detail_runner",
+    ):
         assert (
             f'"marketplace.discovery.infrastructure.{module}": '
             f'"marketplace/discovery/infrastructure/{module}.py"' in core_job
@@ -541,6 +583,55 @@ def test_postgis_workflow_shell_blocks_and_teardown_guard(tmp_path: Path) -> Non
     assert res_fail.returncode != 0
 
 
+def _assert_junit_gate_enforces_required(
+    tmp_path: Path,
+    job_id: str,
+    script: str,
+    required: tuple[tuple[str, str], ...],
+) -> None:
+    def run_gate(
+        cases: list[tuple[str, str, str | None]], filename: str
+    ) -> subprocess.CompletedProcess[str]:
+        xml_path = tmp_path / filename
+        _write_junit_xml(xml_path, cases)
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, str(xml_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    passing = [(cls, tc, None) for cls, tc in required]
+    ok = run_gate(passing, f"{job_id}-ok.xml")
+    assert ok.returncode == 0, ok.stderr + ok.stdout
+    for idx, (_cls, name) in enumerate(required):
+        dropped = passing[:idx] + passing[idx + 1 :]
+        assert run_gate(dropped, f"{job_id}-missing-{idx}.xml").returncode != 0, name
+    assert (
+        run_gate(
+            [(passing[0][0], passing[0][1], "skipped"), *passing[1:]],
+            f"{job_id}-skip.xml",
+        ).returncode
+        != 0
+    )
+    assert (
+        run_gate(
+            [(passing[0][0], passing[0][1], "failure"), *passing[1:]],
+            f"{job_id}-fail.xml",
+        ).returncode
+        != 0
+    )
+    assert (
+        run_gate(
+            [(passing[0][0], passing[0][1], "error"), *passing[1:]],
+            f"{job_id}-error.xml",
+        ).returncode
+        != 0
+    )
+    assert run_gate([*passing, passing[0]], f"{job_id}-dup.xml").returncode != 0
+    assert run_gate([], f"{job_id}-empty.xml").returncode != 0
+
+
 def test_redis_and_combined_discovery_http_junit_gates(tmp_path: Path) -> None:
     workflow = MARKETPLACE_CI_PATH.read_text(encoding="utf-8")
     specs = (
@@ -558,54 +649,40 @@ def test_redis_and_combined_discovery_http_junit_gates(tmp_path: Path) -> None:
     for job_id, xml_name, required in specs:
         job = _extract_job_block(workflow, job_id)
         gate_script = _extract_junit_gate_script(job, xml_name)
-
-        def run_gate(
-            cases: list[tuple[str, str, str | None]],
-            filename: str,
-            *,
-            script: str = gate_script,
-        ) -> subprocess.CompletedProcess[str]:
-            xml_path = tmp_path / filename
-            _write_junit_xml(xml_path, cases)
-            return subprocess.run(
-                [sys.executable, "-I", "-B", "-c", script, str(xml_path)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-
-        passing = [(cls, tc, None) for cls, tc in required]
-        ok = run_gate(passing, f"{job_id}-ok.xml")
-        assert ok.returncode == 0, ok.stderr + ok.stdout
-        assert run_gate(passing[:-1], f"{job_id}-missing.xml").returncode != 0
-        assert (
-            run_gate(
-                [(passing[0][0], passing[0][1], "skipped"), *passing[1:]],
-                f"{job_id}-skip.xml",
-            ).returncode
-            != 0
-        )
-        assert (
-            run_gate(
-                [(passing[0][0], passing[0][1], "failure"), *passing[1:]],
-                f"{job_id}-fail.xml",
-            ).returncode
-            != 0
-        )
-        assert run_gate([], f"{job_id}-empty.xml").returncode != 0
+        _assert_junit_gate_enforces_required(tmp_path, job_id, gate_script, required)
 
 
 def test_live_discovery_http_modules_declare_expected_markers() -> None:
-    redis_http = (
+    redis_search = (
         REPO_ROOT
         / "services/marketplace/tests/redis/test_http_discovery_search_redis.py"
     ).read_text(encoding="utf-8")
-    assert "pytestmark = pytest.mark.redis" in redis_http
+    assert "pytestmark = pytest.mark.redis" in redis_search
 
-    live_http = (
+    redis_detail = (
+        REPO_ROOT
+        / "services/marketplace/tests/discovery/test_redis_public_detail_limits.py"
+    ).read_text(encoding="utf-8")
+    assert "pytestmark = pytest.mark.redis" in redis_detail
+    for mod, name in REQUIRED_REDIS_HTTP_TESTCASES:
+        if mod == REDIS_DETAIL_MOD:
+            assert f"def {name}(" in redis_detail
+
+    live_search = (
         REPO_ROOT / "services/marketplace/tests/http/test_discovery_search_live.py"
     ).read_text(encoding="utf-8")
     assert (
         "pytestmark = [pytest.mark.postgres, pytest.mark.postgis, pytest.mark.redis]"
-        in live_http
+        in live_search
     )
+
+    live_detail = (
+        REPO_ROOT / "services/marketplace/tests/http/test_discovery_detail_live.py"
+    ).read_text(encoding="utf-8")
+    assert (
+        "pytestmark = [pytest.mark.postgres, pytest.mark.postgis, pytest.mark.redis]"
+        in live_detail
+    )
+    for mod, name in REQUIRED_COMBINED_DISCOVERY_HTTP_TESTCASES:
+        if mod == LIVE_DETAIL_MOD:
+            assert f"def {name}(" in live_detail

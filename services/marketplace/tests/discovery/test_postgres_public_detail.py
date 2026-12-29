@@ -16,9 +16,9 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from marketplace.db.settings import DatabaseSettings
+from marketplace.discovery.application import detail as detail_mod
 from marketplace.discovery.application.detail import (
     DetailAccess,
-    DetailLimits,
     DetailUnavailableError,
     ListingDetail,
     PublicListingDetail,
@@ -30,7 +30,13 @@ from marketplace.identity.application.ports import (
     IdentityLookup,
     UnregisteredUserError,
 )
+from marketplace.identity.application.rate_limits import (
+    PreventiveRateLimitService,
+    RateLimiterUnavailableError,
+    RateLimitExceededError,
+)
 from marketplace.identity.domain.legal import RequiredLegalVersions
+from marketplace.identity.domain.rate_limits import RateLimitAction
 from marketplace.identity.domain.values import ActorMismatchError
 from marketplace.listings.domain.money import Currency, RentalPeriodUnit, RentalPrice
 from marketplace.listings.domain.values import ListingContactMode, ListingId
@@ -49,8 +55,19 @@ ACTOR = _access["ACTOR"]
 VERSIONS = RequiredLegalVersions("1", "2")
 
 
-class _Permissions(DetailAccess, DetailLimits, IdentityLookup, Protocol):
-    pass
+class _StoreFlag(Protocol):
+    unavailable: bool
+    calls: list[tuple[str, int, int]]
+
+
+class _Permissions(DetailAccess, IdentityLookup, Protocol):
+    limits: PreventiveRateLimitService
+
+
+class _ConfigurablePermissions(_Permissions, Protocol):
+    user: object
+    allowed: bool
+    store: _StoreFlag
 
 
 def _service(
@@ -60,7 +77,7 @@ def _service(
     return PublicListingDetail(
         listings=PostgresListingDetailQuery(session),
         identities=permissions,
-        limits=permissions,
+        limits=permissions.limits,
         access=permissions,
         required_versions=VERSIONS,
     )
@@ -287,7 +304,38 @@ def test_one_snapshot_across_photo_catalog_and_listing(
     asyncio.run(verify())
 
 
-@pytest.mark.parametrize("reason", ["rate", "unregistered", "terms", "access", "actor"])
+async def _configure_denial(
+    reason: str, perms: _ConfigurablePermissions
+) -> tuple[type[Exception], int]:
+    legal_err = getattr(detail_mod, "DetailLegalRecordsRequiredError", None)
+    assert isinstance(legal_err, type)
+    assert issubclass(legal_err, AuthorizationDeniedError)
+    claim = ACTOR.telegram_user_id.value
+    if reason == "rate":
+        detail_action = getattr(RateLimitAction, "LISTING_DETAIL", None)
+        assert isinstance(detail_action, RateLimitAction)
+        for _ in range(30):
+            await perms.limits.enforce(actor=ACTOR, action=detail_action)
+        return RateLimitExceededError, claim
+    if reason == "rate_outage":
+        perms.store.unavailable = True
+        return RateLimiterUnavailableError, claim
+    if reason == "unregistered":
+        perms.user = None
+        return UnregisteredUserError, claim
+    if reason == "terms":
+        perms.user = replace(_access["USER"], terms_acceptance=None)
+        return legal_err, claim
+    if reason == "access":
+        perms.allowed = False
+        return AuthorizationDeniedError, claim
+    assert reason == "actor"
+    return ActorMismatchError, claim + 1
+
+
+@pytest.mark.parametrize(
+    "reason", ["rate", "rate_outage", "unregistered", "terms", "access", "actor"]
+)
 def test_authorization_stops_before_query(
     migrator: sa.Engine,
     database_settings: DatabaseSettings,
@@ -313,24 +361,14 @@ def test_authorization_stops_before_query(
             conn = await session.connection()
             event.listen(conn.sync_connection, "before_cursor_execute", capture)
             perms = _access["Reads"]()
-            error: type[Exception] = AuthorizationDeniedError
-            claim = ACTOR.telegram_user_id.value
-            if reason == "rate":
-                perms.within_limit = False
-            if reason == "unregistered":
-                perms.user = None
-                error = UnregisteredUserError
-            if reason == "terms":
-                perms.user = replace(_access["USER"], terms_acceptance=None)
-            if reason == "access":
-                perms.allowed = False
-            if reason == "actor":
-                claim += 1
-                error = ActorMismatchError
-            with pytest.raises(error):
+            error, claim = await _configure_denial(reason, perms)
+            with pytest.raises(error) as caught:
                 await _service(session, perms).execute(
                     actor=ACTOR, listing_id=TARGET, claimed_telegram_user_id=claim
                 )
+            assert type(caught.value) is error
+            if reason == "actor":
+                assert not perms.store.calls
             assert not reads
             event.remove(conn.sync_connection, "before_cursor_execute", capture)
 

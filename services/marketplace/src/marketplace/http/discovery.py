@@ -1,4 +1,4 @@
-"""Gateway-only authenticated HTTP endpoint for interactive public search."""
+"""Gateway-only authenticated HTTP endpoints for public search and listing detail."""
 
 import json
 from typing import Protocol
@@ -8,13 +8,16 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
+from marketplace.discovery.application import detail
 from marketplace.discovery.domain import criteria, results
 from marketplace.http import discovery_schemas as ds
 from marketplace.http.security import trusted_actor
 from marketplace.identity.application.authorization import assert_claimed_actor
 from marketplace.identity.domain.values import TrustedTelegramIdentity
+from marketplace.listings.domain.values import ListingId, ListingValidationError
 
 _ROUTE = "/api/v1/discovery/search"
+_DETAIL_ROUTE = "/api/v1/discovery/listings/{listing_id}"
 _MAX_BODY_BYTES = 8192
 
 
@@ -29,6 +32,16 @@ class PublicSearchExecutor(Protocol):
         offset: int = 0,
         claimed_telegram_user_id: int | None = None,
     ) -> results.SearchPage: ...
+
+
+class PublicDetailExecutor(Protocol):
+    async def execute(
+        self,
+        *,
+        actor: TrustedTelegramIdentity,
+        listing_id: ListingId,
+        claimed_telegram_user_id: int | None = None,
+    ) -> detail.ListingDetail | None: ...
 
 
 def _reject_constant(_value: str) -> object:
@@ -91,12 +104,20 @@ def _validate_request(payload: dict[str, object]) -> ds.DiscoverySearchRequest:
     )
 
 
-def install_discovery_routes(
-    app: FastAPI, service: PublicSearchExecutor | None
-) -> None:
-    if service is None:
-        return
+async def _require_empty_body(request: Request) -> None:
+    lengths = request.headers.getlist("content-length")
+    if len(lengths) > 1:
+        raise ListingValidationError("Duplicate Content-Length")
+    if len(lengths) == 1:
+        raw_len = lengths[0].strip(" \t")
+        if not raw_len or len(raw_len) > 10 or raw_len.strip("0"):
+            raise ListingValidationError("Unexpected request body")
+    async for chunk in request.stream():
+        if chunk:
+            raise ListingValidationError("Unexpected request body")
 
+
+def _install_search_route(app: FastAPI, service: PublicSearchExecutor) -> None:
     @app.post(_ROUTE)
     async def search(request: Request) -> ds.DiscoverySearchResponse:
         if getattr(request.state, "caller", None) != "telegram_gateway":
@@ -123,3 +144,33 @@ def install_discovery_routes(
         return ds.DiscoverySearchResponse.from_page(
             page, limit=body.limit, offset=body.offset
         )
+
+
+def _install_detail_route(app: FastAPI, detail_service: PublicDetailExecutor) -> None:
+    @app.get(_DETAIL_ROUTE)
+    async def get_detail(
+        listing_id: str, request: Request
+    ) -> ds.DiscoveryDetailResponse:
+        if getattr(request.state, "caller", None) != "telegram_gateway":
+            raise HTTPException(403)
+        actor = trusted_actor(request.headers)
+        if request.query_params or request.scope.get("query_string"):
+            raise ListingValidationError("Unexpected query parameters")
+        await _require_empty_body(request)
+        parsed_id = ds.parse_listing_id(listing_id)
+        item = await detail_service.execute(actor=actor, listing_id=parsed_id)
+        if item is None:
+            raise detail.DetailNotFoundError("Listing not found")
+        return ds.DiscoveryDetailResponse.from_detail(item)
+
+
+def install_discovery_routes(
+    app: FastAPI,
+    service: PublicSearchExecutor | None,
+    *,
+    detail_service: PublicDetailExecutor | None = None,
+) -> None:
+    if service is not None:
+        _install_search_route(app, service)
+    if detail_service is not None:
+        _install_detail_route(app, detail_service)

@@ -164,6 +164,7 @@ jobs:
               "marketplace.discovery.infrastructure.search_rows": "marketplace/discovery/infrastructure/search_rows.py",
               "marketplace.discovery.infrastructure.search_runner": "marketplace/discovery/infrastructure/search_runner.py",
               "marketplace.discovery.infrastructure.detail_query": "marketplace/discovery/infrastructure/detail_query.py",
+              "marketplace.discovery.infrastructure.detail_runner": "marketplace/discovery/infrastructure/detail_runner.py",
               "marketplace.discovery.infrastructure.search_filters": "marketplace/discovery/infrastructure/search_filters.py",
               "marketplace.discovery.infrastructure.search_query": "marketplace/discovery/infrastructure/search_query.py",
               "marketplace.discovery.seed": "marketplace/discovery/seed.py",
@@ -422,11 +423,16 @@ jobs:
               if not any(tc.find(t) is not None for t in ("skipped", "failure", "error"))
           }
           mod = "services.marketplace.tests.redis.test_http_discovery_search_redis"
+          detail = "services.marketplace.tests.discovery.test_redis_public_detail_limits"
           req = {
               (mod, "test_http_disjoint_quotas_shifted_center_and_zero_db_session_on_429"),
               (mod, "test_http_concurrent_burst_enforces_exact_quota_without_overshoot"),
               (mod, "test_http_window_expiry_and_redis_outage_recovery_with_zero_db_sessions"),
               (mod, "test_http_post_quota_denials_consume_one_unit_and_skip_listing_query"),
+              (detail, "test_http_detail_30_of_60_boundary_non_sliding_ttl_actor_and_action_isolation"),
+              (detail, "test_http_detail_concurrent_burst_enforces_exact_30_admission"),
+              (detail, "test_http_detail_window_expiry_and_redis_outage_recovery_with_zero_db_sessions"),
+              (detail, "test_http_detail_pre_quota_invalid_zero_charge_and_post_quota_denials_charge"),
           }
           missing = sorted(req - passed)
           print({"counts": counts, "passed": len(passed), "missing": missing})
@@ -843,11 +849,16 @@ jobs:
               if not any(tc.find(t) is not None for t in ("skipped", "failure", "error"))
           }
           mod = "services.marketplace.tests.http.test_discovery_search_live"
+          detail = "services.marketplace.tests.http.test_discovery_detail_live"
           req = {
               (mod, "test_live_runtime_transaction_isolation_single_session_and_read_only_enforcement"),
               (mod, "test_live_bounded_pool_recovery_across_init_cancel_cleanup_and_query_failures"),
               (mod, "test_live_combined_filters_pagination_transitions_reauth_and_privacy"),
               (mod, "test_live_persisted_super_moderator_obeys_uniform_http_quotas_with_zero_db_on_429"),
+              (detail, "test_live_detail_runtime_transaction_isolation_single_session_and_read_only_enforcement"),
+              (detail, "test_live_detail_bounded_pool_recovery_across_init_cancel_cleanup_and_query_failures"),
+              (detail, "test_live_detail_eligibility_transitions_reauth_uniform_404_and_privacy"),
+              (detail, "test_live_detail_persisted_super_moderator_obeys_uniform_http_quotas_with_zero_db_on_429_and_503"),
           }
           missing = sorted(req - passed)
           print({"counts": counts, "passed": len(passed), "missing": missing})

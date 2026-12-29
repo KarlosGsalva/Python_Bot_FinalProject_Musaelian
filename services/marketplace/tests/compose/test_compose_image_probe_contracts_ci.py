@@ -1445,6 +1445,46 @@ def _mutate_schema_payload(payload: dict[str, Any], case: str) -> None:
     payload[key] = value
 
 
+_COMMITTED_SERVICE_SRC_ROOTS: tuple[tuple[str, str, str], ...] = (
+    ("marketplace", "services/marketplace/src/", "marketplace"),
+    ("notification", "services/notification/src/", "notification"),
+    ("telegram-gateway", "services/telegram_gateway/src/", "telegram_gateway"),
+)
+
+
+def _committed_service_modules_from_git() -> dict[str, dict[str, str]]:
+    roots = [f"{prefix}{pkg}" for _, prefix, pkg in _COMMITTED_SERVICE_SRC_ROOTS]
+    cmd = [
+        "git",
+        "-C",
+        str(REPO_ROOT),
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "HEAD",
+        "--",
+        *roots,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, check=True)
+    entries = [item for item in proc.stdout.decode("utf-8").split("\0") if item]
+    expected: dict[str, dict[str, str]] = {
+        service: {} for service, _, _ in _COMMITTED_SERVICE_SRC_ROOTS
+    }
+    for service, prefix, pkg in _COMMITTED_SERVICE_SRC_ROOTS:
+        pkg_prefix = f"{prefix}{pkg}/"
+        for path in entries:
+            if not path.startswith(pkg_prefix) or not path.endswith(".py"):
+                continue
+            rel_path = path.removeprefix(prefix)
+            parts = rel_path.removesuffix(".py").split("/")
+            assert "__pycache__" not in parts, path
+            module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+            assert module not in expected[service], (service, module, path)
+            expected[service][module] = rel_path
+    return expected
+
+
 def test_contracts_committed_extract_distributions_modules_and_manifests(
     tmp_path: Path,
 ) -> None:
@@ -1475,9 +1515,13 @@ def test_contracts_committed_extract_distributions_modules_and_manifests(
     nt_venv = specs["notification"]["venv"]
     gw_venv = specs["telegram-gateway"]["venv"]
 
-    assert len(mp_venv["service_modules"]) == 127
-    assert len(nt_venv["service_modules"]) == 61
-    assert len(gw_venv["service_modules"]) == 86
+    expected_modules = _committed_service_modules_from_git()
+    assert expected_modules["marketplace"]
+    assert expected_modules["notification"]
+    assert expected_modules["telegram-gateway"]
+    assert mp_venv["service_modules"] == expected_modules["marketplace"]
+    assert nt_venv["service_modules"] == expected_modules["notification"]
+    assert gw_venv["service_modules"] == expected_modules["telegram-gateway"]
     assert mp_venv["service_modules"]["marketplace"] == "marketplace/__init__.py"
     assert "marketplace.__init__" not in mp_venv["service_modules"]
     assert (
@@ -1491,6 +1535,11 @@ def test_contracts_committed_extract_distributions_modules_and_manifests(
     assert (
         mp_venv["service_modules"]["marketplace.discovery.infrastructure"]
         == "marketplace/discovery/infrastructure/__init__.py"
+    )
+    detail_runner_mod = "marketplace.discovery.infrastructure.detail_runner"
+    assert (
+        mp_venv["service_modules"][detail_runner_mod]
+        == "marketplace/discovery/infrastructure/detail_runner.py"
     )
     assert nt_venv["service_modules"]["notification"] == "notification/__init__.py"
     assert (

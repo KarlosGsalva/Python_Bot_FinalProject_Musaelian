@@ -18,12 +18,17 @@ from marketplace.db.engine import (
     create_session_factory,
 )
 from marketplace.db.settings import DatabaseSettings
+from marketplace.discovery.application.detail import DetailAccess
 from marketplace.discovery.application.search import SearchAccess
+from marketplace.discovery.infrastructure.detail_runner import (
+    PostgresPublicDetailRunner,
+)
 from marketplace.discovery.infrastructure.search_runner import (
     PostgresPublicSearchRunner,
 )
 from marketplace.http import runtime
 from marketplace.http.discovery import (
+    PublicDetailExecutor,
     PublicSearchExecutor,
     install_discovery_routes,
 )
@@ -77,6 +82,7 @@ def create_app(
     listing_read_service: ListingReadService | None = None,
     revalidation_service: ModerationNotificationRevalidationService | None = None,
     public_search_service: PublicSearchExecutor | None = None,
+    public_detail_service: PublicDetailExecutor | None = None,
 ) -> FastAPI:
     app = runtime.create_http_app(lifespan)
     install_security(app, settings)
@@ -88,7 +94,9 @@ def create_app(
     install_lifecycle_routes(app, settings, lifecycle_service)
     install_listing_read_routes(app, settings, listing_read_service)
     install_notification_routes(app, settings, revalidation_service)
-    install_discovery_routes(app, public_search_service)
+    install_discovery_routes(
+        app, public_search_service, detail_service=public_detail_service
+    )
     _install_probes(app, readiness_check)
     return app
 
@@ -149,6 +157,7 @@ def _compose_runtime_app(
     redis: Redis,
     *,
     search_access: SearchAccess | None = None,
+    detail_access: DetailAccess | None = None,
 ) -> FastAPI:
     sessions = create_session_factory(engine)
     factory = partial(PostgresIdentityUnitOfWork, sessions)
@@ -177,5 +186,11 @@ def _compose_runtime_app(
             limits=rate_limiter,
             required_versions=settings.required_legal_versions,
             access=search_access,
+        ),
+        public_detail_service=PostgresPublicDetailRunner(
+            sessions,
+            limits=rate_limiter,
+            required_versions=settings.required_legal_versions,
+            access=detail_access,
         ),
     )
