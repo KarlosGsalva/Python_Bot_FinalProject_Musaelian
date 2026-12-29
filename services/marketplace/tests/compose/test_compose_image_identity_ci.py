@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import array
+import hashlib
 import importlib
 import importlib.util
 import json
+import os
 import signal
 import socket
 import sys
@@ -1258,14 +1261,148 @@ def test_workflow_runs_b3a_identity_suite_in_same_job() -> None:
         in workflow
     )
     assert workflow.count("name: Compose Image Integration") == 1
+    assert (
+        "name: Construct, verify identity and runtime probes, and reconcile application images on the disposable hosted runner"
+        in workflow
+    )
 
 
-def test_live_controller_allows_b3a_diagnostics_and_requires_b3a_evidence(
+def _send_fixture_build_capture(ipc: socket.socket, directory: Path) -> None:
+    pidfd = os.pidfd_open(os.getpid())
+    try:
+        with (
+            (directory / "build-out").open("w+b") as out,
+            (directory / "build-err").open("w+b") as err,
+        ):
+            descriptors = array.array("i", [out.fileno(), err.fileno(), pidfd])
+            ipc.sendmsg(
+                [b"BUILD"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)]
+            )
+    finally:
+        os.close(pidfd)
+
+
+def _build_valid_b3b2b_fixture_data(
+    tmp_path: Path,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    inputs = importlib.import_module("inputs")
+    lockfile = importlib.import_module("lockfile")
+    probe_contracts = importlib.import_module("probe_contracts")
+    probes = importlib.import_module("probes")
+    processes = importlib.import_module("processes")
+    extract_root = tmp_path / "b3b2b-extract"
+    extract_root.mkdir()
+    env = inputs.environment(extract_root)
+    with processes.Supervisor() as runner:
+        context, _config, _count = inputs.extract(runner, ROOT, extract_root, env)
+    dists = lockfile.expected_distributions(context)
+    specs = probe_contracts.build_probe_specs(context, dists)
+    ids = {
+        "marketplace": "sha256:" + "1" * 64,
+        "notification": "sha256:" + "2" * 64,
+        "telegram-gateway": "sha256:" + "3" * 64,
+    }
+    runtime_probes: dict[str, dict[str, dict[str, Any]]] = {}
+    frames: list[dict[str, Any]] = []
+    seq = 0
+    for svc in inputs.SERVICES:
+        runtime_probes[svc] = {}
+        for probe in ("venv", "base"):
+            seq += 1
+            cid = f"{seq:064x}"
+            spec = specs[svc][probe]
+            stdin_bytes = json.dumps(
+                spec, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+            ep, cmd = probes.PROBE_COMMANDS[probe]
+            cmd_hash = hashlib.sha256(
+                json.dumps([ep, cmd], separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            pid = 5000 + seq
+            frames.append(
+                {
+                    "kind": "probe_create",
+                    "cid": cid,
+                    "service": svc,
+                    "probe": probe,
+                    "image_id": ids[svc],
+                    "name": f"ci-fixture-{probe}-{svc}",
+                    "command_sha256": cmd_hash,
+                }
+            )
+            frames.append(
+                {
+                    "kind": "probe_start",
+                    "cid": cid,
+                    "service": svc,
+                    "probe": probe,
+                    "nonce": spec["nonce"],
+                    "stdin_sha256": hashlib.sha256(stdin_bytes).hexdigest(),
+                    "stdin_bytes": len(stdin_bytes),
+                    "pid": pid,
+                }
+            )
+            frames.append(
+                {
+                    "kind": "probe_complete",
+                    "cid": cid,
+                    "service": svc,
+                    "probe": probe,
+                    "pid": pid,
+                }
+            )
+            base_exe = "/opt/python/cpython-3.14.10/bin/python3.14"
+            reported: dict[str, Any] = {
+                "ok": True,
+                "service": svc,
+                "probe": probe,
+                "nonce": spec["nonce"],
+                "python_version": spec["python_version"],
+                "base_prefix": "/opt/python/cpython-3.14.10",
+                "base_executable": base_exe,
+                "base_canonical_paths": [base_exe],
+                "physical_interpreter_count": 1,
+                "distributions_count": len(spec["expected_distributions"]),
+                "forbidden_checked_count": len(spec["forbidden_modules"]),
+            }
+            if probe == "base":
+                reported["installer_scans_clean"] = True
+            else:
+                writes = len(spec["write_probe_targets"]) + len(
+                    spec["append_probe_targets"]
+                )
+                reported.update(
+                    service_modules_count=len(spec["service_modules"]),
+                    dependency_modules_count=len(spec["dependency_modules"]),
+                    write_probes_rejected=writes,
+                    app_dirs_count=len(spec["expected_app_dirs"]),
+                    app_files_count=len(spec["expected_app_files"]),
+                    city_seed_verified=spec["city_seed"] is not None,
+                )
+            runtime_probes[svc][probe] = reported
+    payload = {
+        "constructed": ids,
+        "one_offs": {
+            "marketplace-migrate": ids["marketplace"],
+            "marketplace-seed": ids["marketplace"],
+            "notification-migrate": ids["notification"],
+        },
+        "lock_counts": {svc: len(pkgs) for svc, pkgs in dists.items()},
+        "reconciled": True,
+        "runtime_probes": runtime_probes,
+        "runtime_probes_verified": True,
+    }
+    return payload, frames
+
+
+def test_live_controller_allows_b3a_diagnostics_and_requires_b3b2b_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = Path(__file__).with_name("live_image_verification.py")
-    spec = importlib.util.spec_from_file_location("live_controller_b3a", path)
+    spec = importlib.util.spec_from_file_location("live_controller_b3b2b", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1274,6 +1411,7 @@ def test_live_controller_allows_b3a_diagnostics_and_requires_b3a_evidence(
         "STAGE lockfile_verification",
         "STAGE image_config_verification",
         "STAGE one_off_identity_verification",
+        "STAGE runtime_probe_verification",
         "PROBE_SETTLEMENT_UNKNOWN",
         "CONTAINER_INSPECT_FAILURE canonical",
         "CONTAINER_INSPECT_FAILURE legacy",
@@ -1282,6 +1420,7 @@ def test_live_controller_allows_b3a_diagnostics_and_requires_b3a_evidence(
         module.sanitized_child_lines(
             expected_safe
             + [
+                "STAGE runtime_probe_verification leaked-secret",
                 "PROBE_SETTLEMENT_UNKNOWN leaked-secret",
                 "CONTAINER_INSPECT_FAILURE secret",
             ]
@@ -1292,9 +1431,12 @@ def test_live_controller_allows_b3a_diagnostics_and_requires_b3a_evidence(
     monkeypatch.setattr(module.build, "endpoint", lambda _: tmp_path)
     monkeypatch.setattr(module, "snapshot", lambda *_: "snapshot-fixed")
 
-    def fake_instrumented(_args: object, ipc: socket.socket, report: IO[bytes]) -> int:
-        # Missing B3a fields (one_offs, lock_counts, runtime_probes_verified=False)
-        # must fail the updated live controller.
+    first_dir = tmp_path / "missing-b3a"
+    first_dir.mkdir()
+
+    def missing_b3a_instrumented(
+        _args: object, ipc: socket.socket, report: IO[bytes]
+    ) -> int:
         payload = {
             "constructed": {
                 "marketplace": "sha256:" + "1" * 64,
@@ -1305,20 +1447,22 @@ def test_live_controller_allows_b3a_diagnostics_and_requires_b3a_evidence(
         }
         report.write((json.dumps(payload) + "\n").encode("utf-8"))
         report.flush()
+        _send_fixture_build_capture(ipc, first_dir)
         ipc.send(b"REAPED")
         ipc.send(b"FINAL_REAPED")
         return 0
 
-    monkeypatch.setattr(module, "instrumented", fake_instrumented)
+    monkeypatch.setattr(module, "instrumented", missing_b3a_instrumented)
     args = argparse.Namespace(
         docker_host="fixture", scenario="success", disposable_environment="fixture"
     )
-    first_dir = tmp_path / "missing-b3a"
-    first_dir.mkdir()
     with pytest.raises(module.Failure, match="invalid construction|runtime|one-off"):
         module.verify(args, first_dir)
 
-    def valid_b3a_instrumented(
+    second_dir = tmp_path / "b3a-only-rejected"
+    second_dir.mkdir()
+
+    def b3a_only_instrumented(
         _args: object, ipc: socket.socket, report: IO[bytes]
     ) -> int:
         mp = "sha256:" + "1" * 64
@@ -1345,21 +1489,53 @@ def test_live_controller_allows_b3a_diagnostics_and_requires_b3a_evidence(
         }
         report.write((json.dumps(payload) + "\n").encode("utf-8"))
         report.flush()
+        _send_fixture_build_capture(ipc, second_dir)
         ipc.send(b"REAPED")
         ipc.send(b"FINAL_REAPED")
         return 0
 
-    second_dir = tmp_path / "valid-b3a"
-    second_dir.mkdir()
-    monkeypatch.setattr(module, "instrumented", valid_b3a_instrumented)
-    status = module.verify(args, second_dir)
-    assert status["runtime_probes_verified"] is False
-    assert status["lock_counts"] == {
-        "marketplace": 29,
-        "notification": 21,
-        "telegram-gateway": 24,
-    }
+    monkeypatch.setattr(module, "instrumented", b3a_only_instrumented)
+    with pytest.raises(module.Failure, match="invalid construction|runtime|probe"):
+        module.verify(args, second_dir)
+
+    third_dir = tmp_path / "valid-b3b2b"
+    third_dir.mkdir()
+    valid_payload, valid_frames = _build_valid_b3b2b_fixture_data(tmp_path)
+
+    def valid_b3b2b_instrumented(
+        _args: object, ipc: socket.socket, report: IO[bytes]
+    ) -> int:
+        report.write(
+            (
+                "STAGE runtime_probe_verification\n"
+                + json.dumps(valid_payload, sort_keys=True)
+                + "\n"
+            ).encode("utf-8")
+        )
+        report.flush()
+        _send_fixture_build_capture(ipc, third_dir)
+        ipc.send(b"REAPED")
+        for frame in valid_frames:
+            ipc.send(json.dumps(frame, separators=(",", ":")).encode("utf-8"))
+        ipc.send(b"FINAL_REAPED")
+        return 0
+
+    monkeypatch.setattr(module, "instrumented", valid_b3b2b_instrumented)
+    status = module.verify(args, third_dir)
+    assert status["build_captured"] is True
+    assert status["runtime_probes_verified"] is True
+    assert status["lock_counts"] == valid_payload["lock_counts"]
     assert status["one_offs"]["marketplace-migrate"] == "sha256:" + "1" * 64
+    assert set(status["observed_probes"]) == {
+        "marketplace",
+        "notification",
+        "telegram-gateway",
+    }
+    assert all(
+        status["observed_probes"][svc][probe]["completed"] is True
+        for svc in ("marketplace", "notification", "telegram-gateway")
+        for probe in ("venv", "base")
+    )
 
 
 # ---------------------------------------------------------------------------

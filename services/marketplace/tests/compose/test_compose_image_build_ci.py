@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import array
 import importlib
+import json
 import os
 import re
 import signal
@@ -12,7 +14,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import IO
+from typing import IO, Any, Protocol
 
 import pytest
 
@@ -420,8 +422,63 @@ def protocol_image_record(
     return rec
 
 
+def _extract_committed_context_for_build(tmp_path: Path) -> Path:
+    inputs = importlib.import_module("inputs")
+    processes = importlib.import_module("processes")
+    root = tmp_path / "committed-context"
+    root.mkdir()
+    env = inputs.environment(root)
+    with processes.Supervisor() as runner:
+        context, _config, _count = inputs.extract(runner, ROOT, root, env)
+    return context
+
+
+def _protocol_probe_output(
+    spec: dict[str, Any],
+    *,
+    nonce_override: str | None = None,
+    base_executable: str = "/opt/python/cpython-3.14.10/bin/python3.14",
+    corrupt_framing: bool = False,
+) -> bytes:
+    common: dict[str, Any] = {
+        "ok": True,
+        "service": spec["service"],
+        "probe": spec["probe"],
+        "nonce": spec["nonce"] if nonce_override is None else nonce_override,
+        "python_version": spec["python_version"],
+        "base_prefix": "/opt/python/cpython-3.14.10",
+        "base_executable": base_executable,
+        "base_canonical_paths": [base_executable],
+        "physical_interpreter_count": 1,
+        "distributions_count": len(spec["expected_distributions"]),
+        "forbidden_checked_count": len(spec["forbidden_modules"]),
+    }
+    if spec["probe"] == "base":
+        common["installer_scans_clean"] = True
+    else:
+        writes = len(spec["write_probe_targets"]) + len(spec["append_probe_targets"])
+        common.update(
+            service_modules_count=len(spec["service_modules"]),
+            dependency_modules_count=len(spec["dependency_modules"]),
+            write_probes_rejected=writes,
+            app_dirs_count=len(spec["expected_app_dirs"]),
+            app_files_count=len(spec["expected_app_files"]),
+            city_seed_verified=spec["city_seed"] is not None,
+        )
+    body = json.dumps(common, sort_keys=True, separators=(",", ":"))
+    if corrupt_framing:
+        return (body + "\n").encode("utf-8")
+    return f"{spec['begin_marker']}\n{body}\n{spec['end_marker']}\n".encode()
+
+
+class _SupervisorLike(Protocol):
+    reap_state: str
+
+    def cancel(self, signum: int, frame: object, /) -> None: ...
+
+
 class _ProtocolDaemon:
-    """Cohesive in-memory Docker double for full B2+B3a construction protocol tests."""
+    """Cohesive in-memory Docker double for full B2+B3a+B3b2b 9-container protocol tests."""
 
     def __init__(
         self,
@@ -429,29 +486,47 @@ class _ProtocolDaemon:
         inv: ModuleType,
         image_config: ModuleType,
         tmp_path: Path,
+        context: Path,
         run: str,
         host: str,
         cmd: list[str],
         now: list[float],
         with_digest: bool,
         delayed: bool,
+        preexisting_containers: dict[str, dict[str, Any]] | None = None,
+        fault: str | None = None,
+        runner: _SupervisorLike | None = None,
+        cancel_sig: int = signal.SIGTERM,
     ) -> None:
         self.inv = inv
         self.image_config = image_config
         self.tmp_path = tmp_path
+        self.context = context
         self.run = run
         self.host = host
         self.cmd = cmd
         self.now = now
         self.with_digest = with_digest
         self.delayed = delayed
+        self.fault = fault
+        self.runner = runner
+        self.cancel_sig = cancel_sig
         self.images: dict[str, ImageFields] = {}
         self.pending: dict[str, ImageFields] = {}
-        self.active_containers: dict[str, tuple[str, str, dict[str, str]]] = {}
+        self.active_containers: dict[str, dict[str, Any]] = {}
+        if preexisting_containers:
+            for cid, rec in preexisting_containers.items():
+                self.active_containers[cid] = dict(rec)
         self.build_time: list[float] = []
         self.removed: list[str] = []
         self.removed_containers: list[str] = []
+        self.killed_containers: list[str] = []
+        self.probe_starts: list[tuple[str, bytes]] = []
         self.invoked: list[list[str]] = []
+        self.first_probe_nonce: str | None = None
+        self.reap_failed_index: int | None = None
+        self.inline_running_injected = False
+        self._seq = 0
 
     def _handle_build(self, a: list[str], env: dict[str, str], timeout: float) -> bytes:
         assert a == [
@@ -464,7 +539,7 @@ class _ProtocolDaemon:
             "default",
             "--no-cache",
         ]
-        assert timeout == 900 and env["COMPOSE_BUILD_CONTEXT"] == str(ROOT)
+        assert timeout == 900 and env["COMPOSE_BUILD_CONTEXT"] == str(self.context)
         assert not self.images
         for i, service in enumerate(self.inv.SERVICES, 1):
             rec = protocol_image_record(
@@ -485,8 +560,6 @@ class _ProtocolDaemon:
         return b""
 
     def _handle_image_inspect(self, a: list[str]) -> bytes:
-        import json
-
         rec = next(
             r
             for r in self.images.values()
@@ -512,61 +585,201 @@ class _ProtocolDaemon:
             [rec.key, sorted(rec.names), sorted(rec.digests), dict(rec.labels)]
         ).encode()
 
-    def _handle_container(self, a: list[str]) -> bytes:
-        import json
-
-        if a[1] == "create":
-            assert "--pull" in a and "--read-only" in a and "--no-healthcheck" in a
+    def _create_container(self, a: list[str]) -> bytes:
+        assert "--pull" in a and "--read-only" in a and "--no-healthcheck" in a
+        assert "-t" not in a and "--tty" not in a and "--rm" not in a
+        name = a[a.index("--name") + 1]
+        labels: dict[str, str] = {}
+        for idx, token in enumerate(a):
+            if token == "--label":
+                k, v = a[idx + 1].split("=", 1)
+                labels[k] = v
+        probe = labels.get("org.marketplace.ci.probe")
+        if probe == "one-off":
             assert "--entrypoint" not in a and "--interactive" not in a
-            name = a[a.index("--name") + 1]
             rec = next(r for r in self.images.values() if a[-1] in r.names)
-            labels = dict(rec.labels)
-            for idx, token in enumerate(a):
-                if token == "--label":
-                    k, v = a[idx + 1].split("=", 1)
-                    labels[k] = v
-            assert labels.get("org.marketplace.ci.probe") == "one-off"
-            seq = len(self.removed_containers) + len(self.active_containers) + 1
-            cid = f"{seq:064x}"
-            self.active_containers[cid] = (name, rec.key, labels)
-            return (cid + "\n").encode()
+            entrypoint: list[str] | None = None
+            cmd_args: list[str] | None = None
+            open_stdin = False
+            stdin_once = False
+            cap_drop: list[str] | None = None
+            security_opt: list[str] | None = None
+        else:
+            assert probe in {"venv", "base"}
+            assert "--interactive" in a and "--cap-drop" in a and "--security-opt" in a
+            ep_idx = a.index("--entrypoint")
+            entrypoint = [a[ep_idx + 1]]
+            image_ref = a[ep_idx + 2]
+            cmd_args = a[ep_idx + 3 :]
+            rec = self.images[image_ref]
+            open_stdin = True
+            stdin_once = True
+            cap_drop = ["ALL"]
+            security_opt = ["no-new-privileges:true"]
+        merged_labels = {**dict(rec.labels), **labels}
+        self._seq += 1
+        cid = f"{self._seq:064x}"
+        self.active_containers[cid] = {
+            "cid": cid,
+            "name": name,
+            "image": rec.key,
+            "labels": merged_labels,
+            "probe": probe,
+            "preexisting": False,
+            "status": "created",
+            "running": False,
+            "pid": 0,
+            "started_at": "0001-01-01T00:00:00Z",
+            "finished_at": "0001-01-01T00:00:00Z",
+            "exit_code": 0,
+            "oom_killed": False,
+            "open_stdin": open_stdin,
+            "stdin_once": stdin_once,
+            "tty": False,
+            "entrypoint": entrypoint,
+            "cmd": cmd_args,
+            "cap_drop": cap_drop,
+            "security_opt": security_opt,
+            "inspect_count": 0,
+        }
+        return (cid + "\n").encode()
+
+    def _inspect_container(self, a: list[str]) -> bytes:
+        ref = a[-1]
+        rec = next(
+            (
+                item
+                for item in self.active_containers.values()
+                if ref in {item["cid"], item["name"]}
+            ),
+            None,
+        )
+        if rec is None:
+            raise importlib.import_module("processes").Failure(
+                "command failed (status 1)"
+            )
+        fmt = a[3]
+        if fmt in {
+            "[{{json .ID}},{{json .Name}},{{json .Config.Labels}}]",
+            "[{{json .Id}},{{json .Name}},{{json .Config.Labels}}]",
+        }:
+            return json.dumps([rec["cid"], "/" + rec["name"], rec["labels"]]).encode()
+        rec["inspect_count"] += 1
+        if (
+            self.fault == "probe_inline_running"
+            and len(self.probe_starts) == 5
+            and not self.inline_running_injected
+            and rec["inspect_count"] == 3
+        ):
+            self.inline_running_injected = True
+            rec["status"] = "running"
+            rec["running"] = True
+            rec["pid"] = 4242
+            rec["finished_at"] = "0001-01-01T00:00:00Z"
+        return json.dumps(
+            [
+                rec["cid"],
+                "/" + rec["name"],
+                rec["image"],
+                rec["labels"],
+                "10001:10001",
+                {"Test": ["NONE"]},
+                True,
+                "none",
+                False,
+                None,
+                None,
+                None,
+                None,
+                [],
+                {"none": {}},
+                rec["status"],
+                rec["running"],
+                rec["pid"],
+                rec["started_at"],
+                rec["open_stdin"],
+                rec["stdin_once"],
+                rec["tty"],
+                rec["entrypoint"],
+                rec["cmd"],
+                rec["cap_drop"],
+                rec["security_opt"],
+                rec["finished_at"],
+                rec["exit_code"],
+                rec["oom_killed"],
+            ]
+        ).encode()
+
+    def _start_container(self, a: list[str], data: bytes) -> bytes:
+        processes = importlib.import_module("processes")
+        assert a[:4] == ["container", "start", "--attach", "--interactive"]
+        assert len(a) == 5 and "-t" not in a and "--tty" not in a
+        cid = a[4]
+        rec = self.active_containers[cid]
+        assert rec["probe"] in {"venv", "base"} and not rec["preexisting"]
+        assert bool(data)
+        self.probe_starts.append((cid, data))
+        spec = json.loads(data.decode("utf-8"))
+        if self.first_probe_nonce is None:
+            self.first_probe_nonce = spec["nonce"]
+        rec["started_at"] = "2026-12-28T00:00:01Z"
+        probe_num = len(self.probe_starts)
+        if self.fault == "probe_start_fail" and probe_num == 5:
+            rec["status"] = "running"
+            rec["running"] = True
+            rec["pid"] = 4141
+            rec["finished_at"] = "0001-01-01T00:00:00Z"
+            raise processes.Failure("command failed (status 1)")
+        if self.fault == "probe_reap_failed" and probe_num == 5:
+            rec["status"] = "running"
+            rec["running"] = True
+            rec["pid"] = 4142
+            assert self.runner is not None
+            self.runner.reap_state = "REAP_FAILED"
+            self.reap_failed_index = len(self.invoked) - 1
+            raise processes.Failure("command timed out")
+        if self.fault == "probe_cancel" and probe_num == 5:
+            rec["status"] = "running"
+            rec["running"] = True
+            rec["pid"] = 4143
+            assert self.runner is not None
+            self.runner.cancel(self.cancel_sig, None)
+            raise processes.Cancelled(self.cancel_sig)
+        rec["status"] = "exited"
+        rec["running"] = False
+        rec["pid"] = 0
+        rec["finished_at"] = "2026-12-28T00:00:02Z"
+        rec["exit_code"] = 0
+        if self.fault == "probe_bad_output" and probe_num == 6:
+            return _protocol_probe_output(spec, corrupt_framing=True)
+        if self.fault == "probe_pair_mismatch" and probe_num == 6:
+            return _protocol_probe_output(
+                spec, base_executable="/opt/python/cpython-3.14.10/bin/python3.13"
+            )
+        return _protocol_probe_output(spec)
+
+    def _handle_container(self, a: list[str], data: bytes) -> bytes:
+        if a[1] == "create":
+            return self._create_container(a)
         if a[1] == "inspect":
-            name, image_key, labels = self.active_containers[a[-1]]
-            return json.dumps(
-                [
-                    a[-1],
-                    "/" + name,
-                    image_key,
-                    labels,
-                    "10001:10001",
-                    {"Test": ["NONE"]},
-                    True,
-                    "none",
-                    False,
-                    None,
-                    None,
-                    None,
-                    None,
-                    [],
-                    {"none": {}},
-                    "created",
-                    False,
-                    0,
-                    "0001-01-01T00:00:00Z",
-                    False,
-                    False,
-                    False,
-                    None,
-                    None,
-                    None,
-                    None,
-                    "0001-01-01T00:00:00Z",
-                    0,
-                    False,
-                ]
-            ).encode()
+            return self._inspect_container(a)
+        if a[1] == "start":
+            return self._start_container(a, data)
+        if a[1] == "kill":
+            assert len(a) == 3
+            cid = a[2]
+            rec = self.active_containers[cid]
+            assert not rec["preexisting"]
+            self.killed_containers.append(cid)
+            rec["status"] = "exited"
+            rec["running"] = False
+            rec["pid"] = 0
+            rec["finished_at"] = "2026-12-28T00:00:02Z"
+            rec["exit_code"] = 137
+            return b""
         assert a[1] == "rm" and "-v" not in a and "--force" not in a and "-f" not in a
-        self.active_containers.pop(a[-1])
+        rec = self.active_containers.pop(a[-1])
+        assert not rec["preexisting"] and not rec["running"]
         self.removed_containers.append(a[-1])
         return b""
 
@@ -582,9 +795,10 @@ class _ProtocolDaemon:
         assert cwd == self.tmp_path and args[0] == "/usr/bin/docker"
         assert env["DOCKER_HOST"] == self.host and env["DOCKER_BUILDKIT"] == "1"
         assert "HTTPS_PROXY" not in env and "DOCKER_AUTH_CONFIG" not in env
-        assert data == b""
-        self.invoked.append(args)
         a = args[1:]
+        if a[:2] != ["container", "start"]:
+            assert data == b""
+        self.invoked.append(args)
         if a[0] == "version":
             return b"28"
         if a[:2] == ["buildx", "inspect"]:
@@ -599,34 +813,40 @@ class _ProtocolDaemon:
         if a[:2] == ["image", "inspect"]:
             return self._handle_image_inspect(a)
         if a[0] == "container":
-            return self._handle_container(a)
+            return self._handle_container(a, data)
         assert a[:3] == ["image", "rm", "--no-prune"]
+        assert "-f" not in a and "--force" not in a and "-v" not in a
         self.removed.append(self.images.pop(a[-1]).key)
         return b""
 
 
-@pytest.mark.parametrize("with_digest", [False, True])
-@pytest.mark.parametrize("delayed", [False, True])
-def test_full_construction_protocol_on_doubles_only(
+def _setup_activated_protocol(
     build: ModuleType,
     inv: ModuleType,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    with_digest: bool,
-    delayed: bool,
-) -> None:
+    *,
+    with_digest: bool = False,
+    delayed: bool = False,
+    preexisting_containers: dict[str, dict[str, Any]] | None = None,
+    fault: str | None = None,
+    real_check: bool = False,
+    cancel_sig: int = signal.SIGTERM,
+) -> tuple[Any, _ProtocolDaemon, list[float], str]:
     from types import SimpleNamespace
 
+    context = _extract_committed_context_for_build(tmp_path)
     runner = build.Supervisor()
     now = [0.0]
-    monkeypatch.setattr(
-        build,
-        "time",
-        SimpleNamespace(
-            monotonic=lambda: now[0], sleep=lambda t: now.__setitem__(0, now[0] + t)
-        ),
+    clock = SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda t: now.__setitem__(0, now[0] + t)
     )
-    runner.check = lambda *a: None
+    monkeypatch.setattr(build, "time", clock)
+    processes = importlib.import_module("processes")
+    monkeypatch.setattr(processes, "time", clock)
+    runner.end = now[0] + 1200
+    if not real_check:
+        runner.check = lambda *a: None
     run, host = "ci-unique", "unix:///unit-fixture"
     env = {"DOCKER_HOST": "unix:///nonexistent.sock", "PATH": "/usr/bin:/bin"}
     cmd = [
@@ -645,7 +865,7 @@ def test_full_construction_protocol_on_doubles_only(
     ]
     monkeypatch.setattr(build, "endpoint", lambda _: tmp_path)
     monkeypatch.setattr(build, "environment", lambda _: env)
-    monkeypatch.setattr(build, "extract", lambda *args: (ROOT, tmp_path, 302))
+    monkeypatch.setattr(build, "extract", lambda *args: (context, tmp_path, 305))
     one_off_refs = {
         "marketplace-migrate": f"{run}-marketplace:local",
         "marketplace-seed": f"{run}-marketplace:local",
@@ -657,7 +877,7 @@ def test_full_construction_protocol_on_doubles_only(
         lambda *args: (
             run,
             cmd,
-            {**env, "COMPOSE_BUILD_CONTEXT": str(ROOT)},
+            {**env, "COMPOSE_BUILD_CONTEXT": str(context)},
             one_off_refs,
         ),
     )
@@ -665,15 +885,39 @@ def test_full_construction_protocol_on_doubles_only(
         inv=inv,
         image_config=importlib.import_module("image_config"),
         tmp_path=tmp_path,
+        context=context,
         run=run,
         host=host,
         cmd=cmd,
         now=now,
         with_digest=with_digest,
         delayed=delayed,
+        preexisting_containers=preexisting_containers,
+        fault=fault,
+        runner=runner,
+        cancel_sig=cancel_sig,
     )
     monkeypatch.setattr(runner, "run", daemon.execute)
+    return runner, daemon, now, host
+
+
+@pytest.mark.parametrize("with_digest", [False, True])
+@pytest.mark.parametrize("delayed", [False, True])
+def test_full_construction_protocol_on_doubles_only(
+    build: ModuleType,
+    inv: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    with_digest: bool,
+    delayed: bool,
+) -> None:
+    runner, daemon, now, host = _setup_activated_protocol(
+        build, inv, tmp_path, monkeypatch, with_digest=with_digest, delayed=delayed
+    )
     result = build.execute(tmp_path, runner, host)
+    stdout = capsys.readouterr().out
+    assert "STAGE runtime_probe_verification" in stdout
     assert isinstance(result["constructed"], dict)
     assert len(set(result["constructed"].values())) == 3
     assert result["lock_counts"] == {
@@ -687,22 +931,473 @@ def test_full_construction_protocol_on_doubles_only(
         "notification-migrate": result["constructed"]["notification"],
     }
     assert result["reconciled"] is True
-    assert result["runtime_probes_verified"] is False
+    assert result["runtime_probes_verified"] is True
+    runtime_probes = result["runtime_probes"]
+    assert isinstance(runtime_probes, dict)
+    assert set(runtime_probes) == set(inv.SERVICES)
+    nonces: set[str] = set()
+    for svc in inv.SERVICES:
+        assert set(runtime_probes[svc]) == {"venv", "base"}
+        for probe in ("venv", "base"):
+            nonce = runtime_probes[svc][probe]["nonce"]
+            assert re.fullmatch(r"[0-9a-f]{32}", nonce)
+            nonces.add(nonce)
+    assert len(nonces) == 6
     assert len(daemon.removed) == 3 and not daemon.images and not daemon.pending
-    assert len(daemon.removed_containers) == 3 and not daemon.active_containers
+    assert len(daemon.removed_containers) == 9 and not daemon.active_containers
+    assert len(daemon.probe_starts) == 6
+    assert not daemon.killed_containers
     assert not delayed or now[0] >= daemon.build_time[0] + 7
-    assert all(
-        not {
+    started_cids = {cid for cid, _ in daemon.probe_starts}
+    assert len(started_cids) == 6
+    for invoked in daemon.invoked:
+        assert not {
             "push",
             "up",
             "prune",
-            "start",
             "kill",
             "--force",
             "--bootstrap",
-        }.intersection(a)
-        for a in daemon.invoked
+        }.intersection(invoked)
+        if tuple(invoked[1:3]) in {("container", "rm"), ("image", "rm")}:
+            assert "-f" not in invoked and "-v" not in invoked
+        if tuple(invoked[1:3]) in {("container", "create"), ("container", "start")}:
+            assert "-t" not in invoked and "--tty" not in invoked
+        if "start" in invoked:
+            assert invoked[:5] == [
+                "/usr/bin/docker",
+                "container",
+                "start",
+                "--attach",
+                "--interactive",
+            ]
+            assert invoked[5] in started_cids
+
+
+def _preexisting_container_fixture() -> dict[str, dict[str, Any]]:
+    cid = "f" * 64
+    return {
+        cid: {
+            "cid": cid,
+            "name": "preexisting-unrelated",
+            "image": "sha256:" + "9" * 64,
+            "labels": {"com.example.owner": "preexisting"},
+            "probe": None,
+            "preexisting": True,
+            "status": "running",
+            "running": True,
+            "pid": 999,
+            "started_at": "2026-12-27T00:00:00Z",
+            "finished_at": "0001-01-01T00:00:00Z",
+            "exit_code": 0,
+            "oom_killed": False,
+            "open_stdin": False,
+            "stdin_once": False,
+            "tty": False,
+            "entrypoint": None,
+            "cmd": None,
+            "cap_drop": None,
+            "security_opt": None,
+            "inspect_count": 0,
+        }
+    }
+
+
+@pytest.mark.parametrize("fault", ["probe_start_fail", "probe_inline_running"])
+def test_activated_uncertain_probe_lifecycle_withholds_image_teardown(
+    build: ModuleType,
+    inv: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fault: str,
+) -> None:
+    preexisting = _preexisting_container_fixture()
+    pre_cid = next(iter(preexisting))
+    runner, daemon, _now, host = _setup_activated_protocol(
+        build,
+        inv,
+        tmp_path,
+        monkeypatch,
+        preexisting_containers=preexisting,
+        fault=fault,
     )
+    with pytest.raises(build.Failure):
+        build.execute(tmp_path, runner, host)
+    stdout = capsys.readouterr().out
+    assert "STAGE runtime_probe_verification" in stdout
+    assert "PROBE_SETTLEMENT_UNKNOWN" in stdout
+    assert "CLEANUP_INCOMPLETE" in stdout
+    assert "runtime_probes_verified" not in stdout
+    assert len(daemon.probe_starts) == 5
+    assert len(daemon.killed_containers) == 1
+    assert len(daemon.removed_containers) == 8
+    assert daemon.removed == []
+    assert len(daemon.images) == 3
+    assert list(daemon.active_containers) == [pre_cid]
+
+
+def _patch_consistent_duplicate_nonce(monkeypatch: pytest.MonkeyPatch) -> None:
+    probes = importlib.import_module("probes")
+    real_specs = probes.build_probe_specs
+
+    def dup_specs(
+        context: Path, dists: dict[str, dict[str, str]]
+    ) -> dict[str, dict[str, dict[str, Any]]]:
+        specs = real_specs(context, dists)
+        shared_nonce = specs["marketplace"]["venv"]["nonce"]
+        target = dict(specs["telegram-gateway"]["base"])
+        target["nonce"] = shared_nonce
+        target["begin_marker"] = f"__PROBE_BASE_BEGIN_{shared_nonce}__"
+        target["end_marker"] = f"__PROBE_BASE_END_{shared_nonce}__"
+        specs["telegram-gateway"]["base"] = target
+        return specs
+
+    monkeypatch.setattr(probes, "build_probe_specs", dup_specs)
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_match"),
+    [
+        ("probe_bad_output", "bad probe framing"),
+        ("probe_duplicate_nonce", "duplicate probe nonce"),
+        ("probe_pair_mismatch", "pair mismatch"),
+    ],
+)
+def test_activated_invalid_probe_evidence_after_removal_preserves_settled_cleanup(
+    build: ModuleType,
+    inv: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fault: str,
+    expected_match: str,
+) -> None:
+    preexisting = _preexisting_container_fixture()
+    pre_cid = next(iter(preexisting))
+    if fault == "probe_duplicate_nonce":
+        _patch_consistent_duplicate_nonce(monkeypatch)
+    runner, daemon, _now, host = _setup_activated_protocol(
+        build,
+        inv,
+        tmp_path,
+        monkeypatch,
+        preexisting_containers=preexisting,
+        fault=fault,
+    )
+    with pytest.raises(build.Failure, match=expected_match):
+        build.execute(tmp_path, runner, host)
+    stdout = capsys.readouterr().out
+    assert "STAGE runtime_probe_verification" in stdout
+    assert "PROBE_SETTLEMENT_UNKNOWN" not in stdout
+    assert "CLEANUP_INCOMPLETE" not in stdout
+    assert "runtime_probes_verified" not in stdout
+    assert len(daemon.probe_starts) == 6
+    assert daemon.killed_containers == []
+    assert len(daemon.removed_containers) == 9
+    assert len(daemon.removed) == 3 and not daemon.images
+    assert list(daemon.active_containers) == [pre_cid]
+
+
+def test_activated_probe_reap_failure_refuses_further_docker_operations(
+    build: ModuleType,
+    inv: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    preexisting = _preexisting_container_fixture()
+    pre_cid = next(iter(preexisting))
+    runner, daemon, _now, host = _setup_activated_protocol(
+        build,
+        inv,
+        tmp_path,
+        monkeypatch,
+        preexisting_containers=preexisting,
+        fault="probe_reap_failed",
+    )
+    with pytest.raises(build.Failure, match="command timed out"):
+        build.execute(tmp_path, runner, host)
+    stdout = capsys.readouterr().out
+    assert runner.reap_state == "REAP_FAILED"
+    assert "PROBE_SETTLEMENT_UNKNOWN" in stdout
+    assert "CLEANUP_INCOMPLETE" in stdout
+    assert daemon.reap_failed_index is not None
+    assert daemon.invoked[daemon.reap_failed_index + 1 :] == []
+    assert daemon.killed_containers == []
+    assert daemon.removed == []
+    assert pre_cid in daemon.active_containers
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_activated_probe_cancellation_preserves_signal_status_and_bounded_recovery(
+    build: ModuleType,
+    inv: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    sig: int,
+) -> None:
+    preexisting = _preexisting_container_fixture()
+    pre_cid = next(iter(preexisting))
+    runner, daemon, now, host = _setup_activated_protocol(
+        build,
+        inv,
+        tmp_path,
+        monkeypatch,
+        preexisting_containers=preexisting,
+        fault="probe_cancel",
+        real_check=True,
+        cancel_sig=sig,
+    )
+    with pytest.raises(build.Cancelled) as caught:
+        build.execute(tmp_path, runner, host)
+    assert caught.value.status == 128 + sig
+    assert now[0] <= 7.0
+    stdout = capsys.readouterr().out
+    assert "PROBE_SETTLEMENT_UNKNOWN" in stdout
+    assert "CLEANUP_INCOMPLETE" in stdout
+    assert "runtime_probes_verified" not in stdout
+    assert len(daemon.killed_containers) == 1
+    assert len(daemon.removed_containers) == 8
+    assert daemon.removed == []
+    assert list(daemon.active_containers) == [pre_cid]
+
+
+_CONTROLLER_CANCEL_FAKE_DOCKER = r"""
+import json
+import os
+import pathlib
+import sys
+import time
+
+STATE_PATH = pathlib.Path(os.environ["B3B2B_CANCEL_STATE"])
+
+
+def _load() -> dict:
+    return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+
+
+def _save(state: dict) -> None:
+    STATE_PATH.write_text(json.dumps(state), encoding="utf-8")
+
+
+def main() -> int:
+    a = sys.argv[1:]
+    state = _load()
+    if a[0] == "version":
+        sys.stdout.write("28")
+        return 0
+    if a[:2] == ["buildx", "inspect"]:
+        host = state["host"]
+        sys.stdout.write(
+            f"Name: default\nDriver: docker\n\nNodes:\nName: default\n"
+            f"Endpoint: {host}\nStatus: running\nBuildKit version: v0.25.0\n"
+        )
+        return 0
+    if a == ["compose", "--env-file", "/dev/null", "build", "--help"]:
+        sys.stdout.write("--builder string")
+        return 0
+    if a[:3] == ["compose", "--progress", "plain"]:
+        if state["scenario"] in {"sigint", "sigterm"}:
+            sys.stderr.write(
+                "#12 [marketplace builder 7/12] RUN uv sync --locked "
+                "--package marketplace --no-default-groups --no-editable "
+                "--no-install-workspace\n"
+                "#12 0.100 Downloading marketplace\n"
+            )
+            sys.stderr.flush()
+            time.sleep(10)
+            return 1
+        state["images"] = dict(state["built_images"])
+        _save(state)
+        return 0
+    if a[1] == "ls":
+        if a[0] == "image":
+            sys.stdout.write("\n".join(sorted(state["images"])))
+        return 0
+    if a[:2] == ["image", "inspect"]:
+        ref = a[-1]
+        rec = next(
+            (
+                r
+                for r in state["images"].values()
+                if ref == r["key"] or ref in r["names"]
+            ),
+            None,
+        )
+        if rec is None:
+            return 1
+        out = [rec["key"], sorted(rec["names"]), [], rec["labels"]]
+        sys.stdout.write(json.dumps(out))
+        return 0
+    if a[:3] == ["image", "rm", "--no-prune"]:
+        state["images"].pop(a[-1], None)
+        _save(state)
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+"""
+
+
+def _load_controller_module_for_build(name: str) -> ModuleType:
+    import importlib.util
+
+    path = Path(__file__).with_name("live_image_verification.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _prepare_controller_cancel_fixture(
+    inv: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+) -> tuple[ModuleType, Path, list[str], str]:
+    module = _load_controller_module_for_build(f"live_b3b2b_cancel_{scenario}")
+    run_dir = tmp_path / f"ctrl-cancel-{scenario}"
+    run_dir.mkdir()
+    run, host = f"ci-cancel-{scenario}", f"unix:///unit-cancel-{scenario}"
+    built_images = {
+        "sha256:" + str(i) * 64: {
+            "key": "sha256:" + str(i) * 64,
+            "names": [f"{run}-{svc}:local"],
+            "labels": dict(inv.ownership(run, svc)),
+        }
+        for i, svc in enumerate(inv.SERVICES, 1)
+    }
+    state_path = tmp_path / f"cancel-state-{scenario}.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "host": host,
+                "scenario": scenario,
+                "built_images": built_images,
+                "images": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    fake_docker = tmp_path / f"fake-cancel-docker-{scenario}"
+    fake_docker.write_text(
+        f"#!{sys.executable}\n{_CONTROLLER_CANCEL_FAKE_DOCKER}", encoding="utf-8"
+    )
+    fake_docker.chmod(0o755)
+    real_popen = subprocess.Popen
+
+    def redirect_popen(
+        argv: list[str],
+        *,
+        cwd: Path,
+        env: dict[str, str],
+        stdin: IO[bytes] | int | None,
+        stdout: IO[bytes] | int | None,
+        stderr: IO[bytes] | int | None,
+        start_new_session: bool,
+    ) -> subprocess.Popen[bytes]:
+        actual = [str(fake_docker), *argv[1:]] if argv[0] == "/usr/bin/docker" else argv
+        proc = real_popen(
+            actual,
+            cwd=cwd,
+            env=env,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=start_new_session,
+        )
+        proc.args = argv
+        return proc
+
+    clean_env = {"PATH": "/usr/bin:/bin", "B3B2B_CANCEL_STATE": str(state_path)}
+    cmd = [
+        "/usr/bin/docker",
+        "compose",
+        "--env-file",
+        "/dev/null",
+        "-p",
+        run,
+        "-f",
+        "source",
+        "-f",
+        "labels",
+        "--profile",
+        "gateway",
+    ]
+    one_offs = {
+        "marketplace-migrate": f"{run}-marketplace:local",
+        "marketplace-seed": f"{run}-marketplace:local",
+        "notification-migrate": f"{run}-notification:local",
+    }
+    snapshot_calls: list[str] = []
+
+    def state_snapshot(snap_host: str, _scratch: Path) -> str:
+        snapshot_calls.append(snap_host)
+        cur = json.loads(state_path.read_text(encoding="utf-8"))
+        return json.dumps(sorted(cur["images"]))
+
+    real_monitor = module.monitor
+    monkeypatch.setattr(module, "snapshot", state_snapshot)
+    monkeypatch.setattr(
+        module,
+        "monitor",
+        lambda child, ipc, sc, st: real_monitor(
+            child, ipc, sc, st, watchdog_seconds=10.0
+        ),
+    )
+    monkeypatch.setattr(module.build, "endpoint", lambda _: tmp_path)
+    monkeypatch.setattr(module.build, "environment", lambda _: clean_env)
+    monkeypatch.setattr(module.build, "extract", lambda *a: (tmp_path, tmp_path, 305))
+    monkeypatch.setattr(
+        module.build,
+        "resolve_config",
+        lambda *a: (
+            run,
+            cmd,
+            {**clean_env, "COMPOSE_BUILD_CONTEXT": str(tmp_path)},
+            one_offs,
+        ),
+    )
+    monkeypatch.setattr(module.build, "stable", lambda c, _r: inv.inventory(c))
+    monkeypatch.setattr(subprocess, "Popen", redirect_popen)
+    return module, run_dir, snapshot_calls, host
+
+
+@pytest.mark.parametrize("scenario", ["sigint", "sigterm", "post-settlement"])
+def test_b3b2b_controller_cancellation_scenarios_reconcile_within_deadline(
+    inv: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+) -> None:
+    import argparse
+
+    module, run_dir, snapshot_calls, host = _prepare_controller_cancel_fixture(
+        inv, tmp_path, monkeypatch, scenario
+    )
+    args = argparse.Namespace(
+        docker_host=host, scenario=scenario, disposable_environment="unit-cancel-env"
+    )
+    status = module.verify(args, run_dir)
+    expected_sig = signal.SIGINT if scenario == "sigint" else signal.SIGTERM
+    assert len(snapshot_calls) == 2
+    assert status["build_captured"] is True
+    assert status["reaped"] is True
+    assert status["final_reaped"] is True
+    assert status["signal"] == expected_sig
+    assert status["exit_status"] == 128 + expected_sig
+    assert status["cancel_seconds"] <= 7.0
+    if scenario == "post-settlement":
+        assert status["settled"] is True
+        assert status["baseline_restored"] is True
+    else:
+        assert status["service"] == "marketplace"
+        assert status["step"] == 12
 
 
 @pytest.mark.parametrize("kind", ["name", "label"])
@@ -1293,6 +1988,18 @@ def test_live_acceptance_rejects_construction_only_reaping(
     monkeypatch.setattr(module, "snapshot", lambda *_: "fixture")
 
     def instrumented(_args: object, ipc: socket.socket, report: IO[bytes]) -> int:
+        pidfd = os.pidfd_open(os.getpid())
+        try:
+            with (
+                (tmp_path / "build-out").open("w+b") as out,
+                (tmp_path / "build-err").open("w+b") as err,
+            ):
+                descriptors = array.array("i", [out.fileno(), err.fileno(), pidfd])
+                ipc.sendmsg(
+                    [b"BUILD"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)]
+                )
+        finally:
+            os.close(pidfd)
         ipc.send(b"REAPED")
         report.write(b"BUILD_SETTLEMENT_UNKNOWN\nCLEANUP_INCOMPLETE\n")
         report.flush()
