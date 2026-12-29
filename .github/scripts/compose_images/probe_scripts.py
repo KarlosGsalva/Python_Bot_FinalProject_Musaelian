@@ -55,6 +55,8 @@ import sys
 import sysconfig
 from importlib import import_module, metadata, resources, util
 from pathlib import Path
+
+_STARTUP_LC_CTYPE = os.environ.get("LC_CTYPE")
 """
 
 _PROBE_COMMON = r"""
@@ -195,13 +197,42 @@ main()
 
 _VENV_BODY = r"""SITE_PACKAGES = "/opt/venv/lib/python3.14/site-packages"
 WRITE_ERRNOS = {errno.EROFS, errno.EACCES, errno.EPERM}
+COERCED_LC_CTYPE = ("C.UTF-8", "C.utf8")
+MAX_INITIAL_ENV_BYTES = 65536
+
+def _read_initial_env():
+    try:
+        with open("/proc/self/environ", "rb") as fh:
+            raw = fh.read(MAX_INITIAL_ENV_BYTES + 1)
+        req(0 < len(raw) <= MAX_INITIAL_ENV_BYTES and raw.endswith(b"\x00"), "invalid initial env")
+        entries = raw[:-1].decode("utf-8").split("\x00")
+    except OSError:
+        raise SystemExit("unreadable initial env") from None
+    except UnicodeDecodeError:
+        raise SystemExit("invalid initial env") from None
+    initial = {}
+    for entry in entries:
+        key, sep, val = entry.partition("=")
+        req(bool(sep) and bool(key), "invalid initial env")
+        req(key not in initial, "duplicate initial env key")
+        initial[key] = val
+    return initial
 
 def _check_env(expected):
     req(os.getcwd() == "/app" and not os.path.lexists("/nonexistent"), "bad cwd/home")
     for k, v in expected.items():
         req(os.environ.get(k) == v, f"env mismatch {k}")
-    req(set(os.environ) <= set(expected) | {"HOSTNAME", "HOME"}, "unexpected env var")
+    extra = set(os.environ) - set(expected) - {"HOSTNAME", "HOME"}
+    req(not extra or extra == {"LC_CTYPE"}, "unexpected env var")
     req(os.environ.get("HOME", "/nonexistent") == "/nonexistent", "unexpected HOME")
+    if not extra:
+        req(_STARTUP_LC_CTYPE is None, "LC_CTYPE changed after startup")
+        return
+    req(os.environ["LC_CTYPE"] in COERCED_LC_CTYPE, "unexpected LC_CTYPE")
+    req(os.environ["LC_CTYPE"] == _STARTUP_LC_CTYPE, "LC_CTYPE changed after startup")
+    initial = _read_initial_env()
+    req("LC_CTYPE" not in initial, "injected LC_CTYPE")
+    req(initial == {k: v for k, v in os.environ.items() if k != "LC_CTYPE"}, "initial env mismatch")
 
 def _check_origin(mod_name, rel_path, roots):
     origin = getattr(import_module(mod_name), "__file__", None)

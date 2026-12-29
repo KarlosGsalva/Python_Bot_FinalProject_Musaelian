@@ -2197,3 +2197,806 @@ def test_i5_service_module_shadow_and_independent_missing_extra(
         item.unlink()
     extra_dist.rmdir()
     _assert_fails_with(env_extra.run_venv(), "distributions mismatch")
+
+
+# ---------------------------------------------------------------------------
+# B1 prerequisite: genuine CPython startup locale-coercion regression suite
+# ---------------------------------------------------------------------------
+
+_B1_COERCED_LC_CTYPE: tuple[str, str] = ("C.UTF-8", "C.utf8")
+_B1_MAX_INITIAL_ENV_BYTES = 65536
+_B1_BOUNDED_READ_SIZE = 65537
+_B1_DIRECT_TIMEOUT = 15
+_B1_FULL_TIMEOUT = 20
+_B1_ENV_RESET_BLOCK = '\nos.environ.clear()\nos.environ.update(_cfg["env"])\n'
+
+_B1_FULL_DIAG_SNIPPET = r"""
+import platform as _b1_platform
+
+with _orig_open("/proc/self/environ", "rb") as _b1_fh:
+    _b1_raw = _b1_fh.read()
+_b1_initial: dict[str, str] = {}
+for _b1_entry in _b1_raw.split(b"\x00"):
+    if not _b1_entry:
+        continue
+    _b1_k, _b1_sep, _b1_v = _b1_entry.partition(b"=")
+    if _b1_sep:
+        _b1_initial[_b1_k.decode("utf-8", errors="surrogateescape")] = (
+            _b1_v.decode("utf-8", errors="surrogateescape")
+        )
+with _orig_open(_B1_DIAG_PATH, "w", encoding="utf-8") as _b1_dfh:
+    json.dump(
+        {
+            "python_implementation": _b1_platform.python_implementation(),
+            "python_version": _b1_platform.python_version(),
+            "isolated": sys.flags.isolated,
+            "dont_write_bytecode": sys.flags.dont_write_bytecode,
+            "initial_has_lc_ctype": "LC_CTYPE" in _b1_initial,
+            "initial_lc_ctype": _b1_initial.get("LC_CTYPE"),
+            "observed_lc_ctype": os.environ.get("LC_CTYPE"),
+        },
+        _b1_dfh,
+    )
+"""
+
+_B1_DIRECT_CHILD_RUNNER = r"""
+import ast
+import builtins
+import errno
+import json
+import os
+import pathlib
+import platform
+import sys
+
+_orig_open = builtins.open
+_orig_lexists = os.path.lexists
+_cfg = json.loads(pathlib.Path(_B1_CFG_PATH).read_text(encoding="utf-8"))
+_script_text = pathlib.Path(_cfg["script_path"]).read_text(encoding="utf-8")
+
+with _orig_open("/proc/self/environ", "rb") as _fh:
+    _raw_proc = _fh.read()
+
+_initial_proc: dict[str, str] = {}
+for _entry in _raw_proc.split(b"\x00"):
+    if not _entry:
+        continue
+    _k, _sep, _v = _entry.partition(b"=")
+    if _sep:
+        _initial_proc[_k.decode("utf-8", errors="surrogateescape")] = (
+            _v.decode("utf-8", errors="surrogateescape")
+        )
+
+_read_sizes: list[int | None] = []
+_diag: dict[str, object] = {
+    "python_implementation": platform.python_implementation(),
+    "python_version": platform.python_version(),
+    "isolated": sys.flags.isolated,
+    "dont_write_bytecode": sys.flags.dont_write_bytecode,
+    "initial_has_lc_ctype": "LC_CTYPE" in _initial_proc,
+    "initial_lc_ctype": _initial_proc.get("LC_CTYPE"),
+    "observed_lc_ctype": os.environ.get("LC_CTYPE"),
+    "swapped_to": None,
+    "read_sizes": _read_sizes,
+}
+
+for _k, _v in _cfg["pre_capture_env"].items():
+    if _v is None:
+        os.environ.pop(_k, None)
+    else:
+        os.environ[_k] = _v
+
+_tree = ast.parse(_script_text, filename="venv_probe.py")
+assert _tree.body, "empty VENV_SCRIPT"
+_last = _tree.body[-1]
+assert (
+    isinstance(_last, ast.Expr)
+    and isinstance(_last.value, ast.Call)
+    and isinstance(_last.value.func, ast.Name)
+    and _last.value.func.id == "main"
+), "unexpected VENV_SCRIPT tail"
+_tree.body.pop()
+
+_ns: dict[str, object] = {"__name__": "__b1_probe__"}
+exec(compile(_tree, "venv_probe.py", "exec"), _ns)
+
+if _cfg["post_capture_swap_alias"]:
+    _cur = os.environ.get("LC_CTYPE")
+    assert _cur in ("C.UTF-8", "C.utf8"), f"uncoerced LC_CTYPE: {_cur!r}"
+    _opp = "C.utf8" if _cur == "C.UTF-8" else "C.UTF-8"
+    os.environ["LC_CTYPE"] = _opp
+    _diag["swapped_to"] = _opp
+
+for _k, _v in _cfg["post_capture_env"].items():
+    if _v is None:
+        os.environ.pop(_k, None)
+    else:
+        os.environ[_k] = _v
+
+_proc_fault = _cfg["proc_fault"]
+if _proc_fault is not None:
+    _mode = _proc_fault["mode"]
+    _payload_bytes = (
+        pathlib.Path(_proc_fault["payload_file"]).read_bytes()
+        if _mode == "payload_file"
+        else b""
+    )
+    if _proc_fault.get("sync_hostname"):
+        for _item in _payload_bytes[:-1].split(b"\x00"):
+            _hk, _hsep, _hv = _item.partition(b"=")
+            if _hsep and _hk == b"HOSTNAME":
+                os.environ["HOSTNAME"] = _hv.decode("utf-8")
+                break
+
+    class _SpyReader:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+            self._pos = 0
+
+        def __enter__(self) -> "_SpyReader":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read(self, size: int | None = -1) -> bytes:
+            _read_sizes.append(size)
+            if size is None or size < 0:
+                chunk = self._data[self._pos :]
+                self._pos = len(self._data)
+                return chunk
+            chunk = self._data[self._pos : self._pos + size]
+            self._pos += len(chunk)
+            return chunk
+
+    class _FailingReader:
+        def __init__(self, detail: str) -> None:
+            self._detail = detail
+
+        def __enter__(self) -> "_FailingReader":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read(self, size: int | None = -1) -> bytes:
+            _read_sizes.append(size)
+            raise OSError(errno.EIO, self._detail)
+
+    def _wrap_proc_open(file: object, *args: object, **kwargs: object) -> object:
+        if not isinstance(file, int) and os.fspath(file) == "/proc/self/environ":
+            if _mode == "open_eacces":
+                raise PermissionError(errno.EACCES, _proc_fault["detail"])
+            if _mode == "open_enoent":
+                raise FileNotFoundError(errno.ENOENT, _proc_fault["detail"])
+            if _mode == "read_eio":
+                return _FailingReader(_proc_fault["detail"])
+            if _mode == "payload_file":
+                return _SpyReader(_payload_bytes)
+            raise AssertionError(f"unknown proc_fault mode: {_mode!r}")
+        return _orig_open(file, *args, **kwargs)
+
+    builtins.open = _wrap_proc_open
+
+os.getcwd = lambda: "/app"
+os.path.lexists = (
+    lambda p: False if os.fspath(p) == "/nonexistent" else _orig_lexists(p)
+)
+
+try:
+    _check_fn = _ns["_check_env"]
+    assert callable(_check_fn)
+    _check_fn(_cfg["expected_env"])
+finally:
+    with _orig_open(_cfg["diag_path"], "w", encoding="utf-8") as _dfh:
+        json.dump(_diag, _dfh)
+"""
+
+
+def _committed_python_pin() -> str:
+    return (REPO_ROOT / ".python-version").read_text(encoding="utf-8").strip()
+
+
+def _encode_initial_env(mapping: dict[str, str]) -> bytes:
+    return b"".join(f"{key}={value}\x00".encode() for key, value in mapping.items())
+
+
+def _assert_pinned_child_identity(diag: dict[str, Any]) -> None:
+    assert diag["python_implementation"] == "CPython"
+    assert diag["python_version"] == _committed_python_pin()
+    assert diag["isolated"] == 1
+    assert diag["dont_write_bytecode"] == 1
+
+
+def _assert_sanitized_failure(
+    proc: subprocess.CompletedProcess[bytes],
+    expected_msg: str,
+    *,
+    forbidden_sentinels: tuple[str, ...] = (),
+) -> None:
+    assert proc.returncode != 0, f"expected failure {expected_msg!r}, got rc=0"
+    assert proc.stdout == b"", f"expected empty stdout, got {proc.stdout!r}"
+    stderr = proc.stderr.decode("utf-8")
+    expected_line = f"{expected_msg}\n"
+    assert stderr == expected_line, (
+        f"expected exact stderr {expected_line!r}, got {stderr!r}"
+    )
+    for sentinel in forbidden_sentinels:
+        assert sentinel, "forbidden_sentinels must contain only non-empty sentinels"
+        assert sentinel not in stderr
+        assert sentinel.encode("utf-8") not in proc.stdout
+
+
+def _run_b1_direct(
+    tmp_path: Path,
+    child_env: dict[str, str],
+    *,
+    expected_env: dict[str, str] | None = None,
+    pre_capture_env: dict[str, str | None] | None = None,
+    post_capture_env: dict[str, str | None] | None = None,
+    post_capture_swap_alias: bool = False,
+    proc_fault: dict[str, Any] | None = None,
+) -> tuple[subprocess.CompletedProcess[bytes], dict[str, Any]]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    mod = _probe_scripts()
+    script_path = tmp_path / "venv_probe.py"
+    script_path.write_text(mod.VENV_SCRIPT, encoding="utf-8")
+    diag_path = tmp_path / "b1_diag.json"
+    cfg_path = tmp_path / "b1_cfg.json"
+    cfg = {
+        "script_path": str(script_path),
+        "diag_path": str(diag_path),
+        "expected_env": (
+            dict(EXPECTED_ENV) if expected_env is None else dict(expected_env)
+        ),
+        "pre_capture_env": {} if pre_capture_env is None else dict(pre_capture_env),
+        "post_capture_env": {} if post_capture_env is None else dict(post_capture_env),
+        "post_capture_swap_alias": post_capture_swap_alias,
+        "proc_fault": proc_fault,
+    }
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    runner = f"_B1_CFG_PATH = {str(cfg_path)!r}\n{_B1_DIRECT_CHILD_RUNNER}"
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", runner],
+        env=dict(child_env),
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+        timeout=_B1_DIRECT_TIMEOUT,
+    )
+    assert diag_path.is_file(), (
+        f"missing diag file; rc={proc.returncode}, "
+        f"stderr={proc.stderr.decode('utf-8', errors='replace')!r}"
+    )
+    diag = json.loads(diag_path.read_text(encoding="utf-8"))
+    assert isinstance(diag, dict)
+    return proc, diag
+
+
+def _derive_non_resetting_bootstrap() -> str:
+    assert _HARNESS_BOOTSTRAP.count(_B1_ENV_RESET_BLOCK) == 1
+    derived = _HARNESS_BOOTSTRAP.replace(_B1_ENV_RESET_BLOCK, _B1_FULL_DIAG_SNIPPET, 1)
+    assert "os.environ.clear" not in derived
+    assert "os.environ.update" not in derived
+    return derived
+
+
+def _run_b1_full_venv(
+    env: SyntheticEnv,
+    child_env: dict[str, str],
+    diag_name: str,
+) -> tuple[subprocess.CompletedProcess[bytes], dict[str, Any]]:
+    mod = _probe_scripts()
+    script_path = env.work_dir / "venv_probe.py"
+    script_path.write_text(mod.VENV_SCRIPT, encoding="utf-8")
+    cfg_path = env._harness_config(
+        probe="venv", script_path=script_path, script_name="venv_probe.py"
+    )
+    diag_path = env.work_dir / diag_name
+    derived = _derive_non_resetting_bootstrap()
+    bootstrap = (
+        f"_HARNESS_CFG_PATH = {str(cfg_path)!r}\n"
+        f"_B1_DIAG_PATH = {str(diag_path)!r}\n"
+        f"{derived}"
+    )
+    payload = json.dumps(env.venv_spec).encode("utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", bootstrap],
+        input=payload,
+        env=dict(child_env),
+        cwd=env.work_dir,
+        capture_output=True,
+        check=False,
+        timeout=_B1_FULL_TIMEOUT,
+    )
+    assert diag_path.is_file(), (
+        f"missing full-script diag file; rc={proc.returncode}, "
+        f"stderr={proc.stderr.decode('utf-8', errors='replace')!r}"
+    )
+    diag = json.loads(diag_path.read_text(encoding="utf-8"))
+    assert isinstance(diag, dict)
+    return proc, diag
+
+
+@pytest.mark.parametrize(
+    "extra_env",
+    [
+        {},
+        {"HOSTNAME": "ci-probe-1", "HOME": "/nonexistent"},
+        {"HOSTNAME": "ci-probe-2"},
+    ],
+)
+def test_b1_genuine_startup_coercion_passes_without_env_reset(
+    tmp_path: Path, extra_env: dict[str, str]
+) -> None:
+    proc, diag = _run_b1_direct(tmp_path, {**EXPECTED_ENV, **extra_env})
+    _assert_pinned_child_identity(diag)
+    assert diag["initial_has_lc_ctype"] is False
+    assert diag["observed_lc_ctype"] in _B1_COERCED_LC_CTYPE
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    assert proc.stdout == b""
+    assert proc.stderr == b""
+
+
+@pytest.mark.parametrize("spelling", ["C.UTF-8", "C.utf8"])
+def test_b1_synthetic_positive_accepts_each_allowlisted_locale_spelling(
+    tmp_path: Path, spelling: str
+) -> None:
+    proc, diag = _run_b1_direct(
+        tmp_path,
+        dict(EXPECTED_ENV),
+        pre_capture_env={"LC_CTYPE": spelling},
+    )
+    _assert_pinned_child_identity(diag)
+    assert diag["initial_has_lc_ctype"] is False
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    assert proc.stdout == b""
+    assert proc.stderr == b""
+
+
+@pytest.mark.parametrize(
+    "supplied",
+    [
+        "C.UTF-8",
+        "C.utf8",
+        "C",
+        "POSIX",
+        "",
+        "en_US.UTF-8",
+        "UTF-8",
+        "invalid-locale-sentinel",
+    ],
+)
+def test_b1_genuine_injected_lc_ctype_rejected_by_observed_outcome(
+    tmp_path: Path, supplied: str
+) -> None:
+    proc, diag = _run_b1_direct(tmp_path, {**EXPECTED_ENV, "LC_CTYPE": supplied})
+    _assert_pinned_child_identity(diag)
+    assert diag["initial_has_lc_ctype"] is True
+    assert diag["initial_lc_ctype"] == supplied
+    expected_msg = (
+        "injected LC_CTYPE"
+        if diag["observed_lc_ctype"] in _B1_COERCED_LC_CTYPE
+        else "unexpected LC_CTYPE"
+    )
+    sentinels = (supplied,) if len(supplied) > 1 else ()
+    _assert_sanitized_failure(proc, expected_msg, forbidden_sentinels=sentinels)
+
+
+def test_b1_genuine_c_locale_injection_transforms_and_fails_as_injected(
+    tmp_path: Path,
+) -> None:
+    proc, diag = _run_b1_direct(tmp_path, {**EXPECTED_ENV, "LC_CTYPE": "C"})
+    _assert_pinned_child_identity(diag)
+    assert diag["initial_has_lc_ctype"] is True
+    assert diag["initial_lc_ctype"] == "C"
+    assert diag["observed_lc_ctype"] in _B1_COERCED_LC_CTYPE
+    _assert_sanitized_failure(proc, "injected LC_CTYPE")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_msg", "sentinels"),
+    [
+        ({"LANG": "C.UTF-8"}, "unexpected env var", ("C.UTF-8",)),
+        ({"LC_ALL": "C.UTF-8"}, "unexpected env var", ("C.UTF-8",)),
+        ({"PYTHONCOERCECLOCALE": "0"}, "unexpected env var", ("PYTHONCOERCECLOCALE",)),
+        (
+            {"EXTRA_VAR": "secret-extra-sentinel"},
+            "unexpected env var",
+            ("EXTRA_VAR", "secret-extra-sentinel"),
+        ),
+        ({"LD_PRELOAD": ""}, "unexpected env var", ("LD_PRELOAD",)),
+        ({"HOME": "/tmp"}, "unexpected HOME", ("/tmp",)),
+        (
+            {"PYTHONUNBUFFERED": "sentinel-bad-unbuffered"},
+            "env mismatch PYTHONUNBUFFERED",
+            ("sentinel-bad-unbuffered",),
+        ),
+    ],
+)
+def test_b1_genuine_initial_env_rejects_disallowed_or_mismatched_vars(
+    tmp_path: Path,
+    overrides: dict[str, str],
+    expected_msg: str,
+    sentinels: tuple[str, ...],
+) -> None:
+    proc, diag = _run_b1_direct(tmp_path, {**EXPECTED_ENV, **overrides})
+    _assert_pinned_child_identity(diag)
+    _assert_sanitized_failure(proc, expected_msg, forbidden_sentinels=sentinels)
+
+
+def test_b1_post_startup_nonempty_ld_preload_rejected_without_exec(
+    tmp_path: Path,
+) -> None:
+    sentinel = "synthetic-ld-preload-sentinel"
+    proc, diag = _run_b1_direct(
+        tmp_path,
+        dict(EXPECTED_ENV),
+        post_capture_env={"LD_PRELOAD": sentinel},
+    )
+    _assert_pinned_child_identity(diag)
+    assert diag["initial_has_lc_ctype"] is False
+    _assert_sanitized_failure(
+        proc, "unexpected env var", forbidden_sentinels=("LD_PRELOAD", sentinel)
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    ["en_US.UTF-8", "UTF-8", "C", "POSIX", "", "invalid-post-capture-sentinel"],
+)
+def test_b1_post_capture_invalid_lc_ctype_deterministically_rejected(
+    tmp_path: Path, bad_value: str
+) -> None:
+    proc, diag = _run_b1_direct(
+        tmp_path,
+        dict(EXPECTED_ENV),
+        post_capture_env={"LC_CTYPE": bad_value},
+    )
+    _assert_pinned_child_identity(diag)
+    assert diag["initial_has_lc_ctype"] is False
+    assert diag["observed_lc_ctype"] in _B1_COERCED_LC_CTYPE
+    sentinels = (bad_value,) if len(bad_value) > 1 else ()
+    _assert_sanitized_failure(
+        proc, "unexpected LC_CTYPE", forbidden_sentinels=sentinels
+    )
+
+
+def test_b1_post_capture_genuine_alias_substitution_rejected(tmp_path: Path) -> None:
+    proc, diag = _run_b1_direct(
+        tmp_path, dict(EXPECTED_ENV), post_capture_swap_alias=True
+    )
+    _assert_pinned_child_identity(diag)
+    assert diag["initial_has_lc_ctype"] is False
+    assert diag["observed_lc_ctype"] in _B1_COERCED_LC_CTYPE
+    swapped = diag["swapped_to"]
+    assert isinstance(swapped, str) and swapped in _B1_COERCED_LC_CTYPE
+    assert swapped != diag["observed_lc_ctype"]
+    _assert_sanitized_failure(
+        proc,
+        "LC_CTYPE changed after startup",
+        forbidden_sentinels=(swapped,),
+    )
+
+
+@pytest.mark.parametrize(
+    ("start_val", "end_val"),
+    [("C.UTF-8", "C.utf8"), ("C.utf8", "C.UTF-8")],
+)
+def test_b1_post_capture_synthetic_alias_substitution_rejected(
+    tmp_path: Path, start_val: str, end_val: str
+) -> None:
+    proc, diag = _run_b1_direct(
+        tmp_path,
+        dict(EXPECTED_ENV),
+        pre_capture_env={"LC_CTYPE": start_val},
+        post_capture_env={"LC_CTYPE": end_val},
+    )
+    _assert_pinned_child_identity(diag)
+    _assert_sanitized_failure(
+        proc,
+        "LC_CTYPE changed after startup",
+        forbidden_sentinels=(start_val, end_val),
+    )
+
+
+def test_b1_post_capture_removal_and_insertion_rejected(tmp_path: Path) -> None:
+    (tmp_path / "removal").mkdir()
+    proc_rm, diag_rm = _run_b1_direct(
+        tmp_path / "removal",
+        dict(EXPECTED_ENV),
+        post_capture_env={"LC_CTYPE": None},
+    )
+    _assert_pinned_child_identity(diag_rm)
+    assert diag_rm["initial_has_lc_ctype"] is False
+    assert diag_rm["observed_lc_ctype"] in _B1_COERCED_LC_CTYPE
+    _assert_sanitized_failure(proc_rm, "LC_CTYPE changed after startup")
+
+    (tmp_path / "insertion").mkdir()
+    proc_ins, diag_ins = _run_b1_direct(
+        tmp_path / "insertion",
+        dict(EXPECTED_ENV),
+        pre_capture_env={"LC_CTYPE": None},
+        post_capture_env={"LC_CTYPE": "C.UTF-8"},
+    )
+    _assert_pinned_child_identity(diag_ins)
+    _assert_sanitized_failure(
+        proc_ins,
+        "LC_CTYPE changed after startup",
+        forbidden_sentinels=("C.UTF-8",),
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "sentinels"),
+    [
+        ("HOSTNAME", "tampered-host-sentinel", ("tampered-host-sentinel",)),
+        ("HOME", "/nonexistent", ("/nonexistent",)),
+    ],
+)
+def test_b1_post_capture_optional_key_drift_rejected(
+    tmp_path: Path, key: str, value: str, sentinels: tuple[str, ...]
+) -> None:
+    proc, diag = _run_b1_direct(
+        tmp_path,
+        dict(EXPECTED_ENV),
+        post_capture_env={key: value},
+    )
+    _assert_pinned_child_identity(diag)
+    assert diag["initial_has_lc_ctype"] is False
+    assert diag["observed_lc_ctype"] in _B1_COERCED_LC_CTYPE
+    _assert_sanitized_failure(
+        proc, "initial env mismatch", forbidden_sentinels=sentinels
+    )
+
+
+def test_b1_parser_size_boundary_and_bounded_read_spy(tmp_path: Path) -> None:
+    base = _encode_initial_env(EXPECTED_ENV)
+    sentinel = "host-boundary-sentinel-"
+
+    for total_len, expect_pass in (
+        (_B1_MAX_INITIAL_ENV_BYTES, True),
+        (_B1_MAX_INITIAL_ENV_BYTES + 1, False),
+    ):
+        case_dir = tmp_path / f"size_{total_len}"
+        case_dir.mkdir()
+        pad_len = total_len - len(base) - len(b"HOSTNAME=") - 1
+        assert pad_len > len(sentinel)
+        hostname_val = sentinel + ("h" * (pad_len - len(sentinel)))
+        payload = base + f"HOSTNAME={hostname_val}\x00".encode()
+        assert len(payload) == total_len
+        payload_path = case_dir / "proc_environ.bin"
+        payload_path.write_bytes(payload)
+
+        proc, diag = _run_b1_direct(
+            case_dir,
+            dict(EXPECTED_ENV),
+            proc_fault={
+                "mode": "payload_file",
+                "payload_file": str(payload_path),
+                "sync_hostname": True,
+            },
+        )
+        _assert_pinned_child_identity(diag)
+        assert diag["read_sizes"] == [_B1_BOUNDED_READ_SIZE]
+        if expect_pass:
+            assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+            assert proc.stdout == b""
+            assert proc.stderr == b""
+        else:
+            _assert_sanitized_failure(
+                proc, "invalid initial env", forbidden_sentinels=(sentinel,)
+            )
+
+
+@pytest.mark.parametrize(
+    ("case", "extra_bytes", "expected_msg", "sentinels"),
+    [
+        (
+            "duplicate_identical",
+            b"PYTHONUNBUFFERED=1\x00",
+            "duplicate initial env key",
+            ("PYTHONUNBUFFERED",),
+        ),
+        (
+            "duplicate_conflicting",
+            b"PYTHONUNBUFFERED=dup-conflict-sentinel\x00",
+            "duplicate initial env key",
+            ("dup-conflict-sentinel",),
+        ),
+        (
+            "hidden_extra_var",
+            b"HIDDEN_EXTRA=secret-hidden-sentinel\x00",
+            "initial env mismatch",
+            ("HIDDEN_EXTRA", "secret-hidden-sentinel"),
+        ),
+        (
+            "stray_trailing_nul",
+            b"\x00",
+            "invalid initial env",
+            (),
+        ),
+        (
+            "missing_equals",
+            b"NOEQUALS_SENTINEL\x00",
+            "invalid initial env",
+            ("NOEQUALS_SENTINEL",),
+        ),
+        (
+            "empty_key",
+            b"=empty-key-sentinel\x00",
+            "invalid initial env",
+            ("empty-key-sentinel",),
+        ),
+        (
+            "invalid_utf8",
+            b"HOSTNAME=bad\xffutf8-sentinel\x00",
+            "invalid initial env",
+            ("utf8-sentinel",),
+        ),
+    ],
+)
+def test_b1_parser_rejects_malformed_duplicate_and_extra_initial_env(
+    tmp_path: Path,
+    case: str,
+    extra_bytes: bytes,
+    expected_msg: str,
+    sentinels: tuple[str, ...],
+) -> None:
+    payload_path = tmp_path / f"{case}.bin"
+    payload_path.write_bytes(_encode_initial_env(EXPECTED_ENV) + extra_bytes)
+    proc, diag = _run_b1_direct(
+        tmp_path,
+        dict(EXPECTED_ENV),
+        proc_fault={"mode": "payload_file", "payload_file": str(payload_path)},
+    )
+    _assert_pinned_child_identity(diag)
+    assert diag["read_sizes"] == [_B1_BOUNDED_READ_SIZE]
+    _assert_sanitized_failure(proc, expected_msg, forbidden_sentinels=sentinels)
+
+
+@pytest.mark.parametrize(
+    ("case", "raw_payload", "expected_msg", "sentinels"),
+    [
+        (
+            "changed_expected_value",
+            _encode_initial_env(
+                {**EXPECTED_ENV, "PYTHONUNBUFFERED": "changed-expected-sentinel"}
+            ),
+            "initial env mismatch",
+            ("changed-expected-sentinel",),
+        ),
+        (
+            "missing_trailing_nul",
+            _encode_initial_env(EXPECTED_ENV)[:-1],
+            "invalid initial env",
+            (),
+        ),
+        ("empty_bytes", b"", "invalid initial env", ()),
+        ("single_nul", b"\x00", "invalid initial env", ()),
+    ],
+)
+def test_b1_parser_rejects_truncated_empty_and_changed_expected_initial_env(
+    tmp_path: Path,
+    case: str,
+    raw_payload: bytes,
+    expected_msg: str,
+    sentinels: tuple[str, ...],
+) -> None:
+    payload_path = tmp_path / f"{case}.bin"
+    payload_path.write_bytes(raw_payload)
+    proc, diag = _run_b1_direct(
+        tmp_path,
+        dict(EXPECTED_ENV),
+        proc_fault={"mode": "payload_file", "payload_file": str(payload_path)},
+    )
+    _assert_pinned_child_identity(diag)
+    assert diag["read_sizes"] == [_B1_BOUNDED_READ_SIZE]
+    _assert_sanitized_failure(proc, expected_msg, forbidden_sentinels=sentinels)
+
+
+@pytest.mark.parametrize(
+    ("mode", "detail", "expected_reads"),
+    [
+        ("open_eacces", "sentinel-open-eacces", []),
+        ("open_enoent", "sentinel-open-enoent", []),
+        ("read_eio", "sentinel-read-eio", [_B1_BOUNDED_READ_SIZE]),
+    ],
+)
+def test_b1_parser_fails_closed_on_open_and_read_oserrors(
+    tmp_path: Path, mode: str, detail: str, expected_reads: list[int]
+) -> None:
+    proc, diag = _run_b1_direct(
+        tmp_path,
+        dict(EXPECTED_ENV),
+        proc_fault={"mode": mode, "detail": detail},
+    )
+    _assert_pinned_child_identity(diag)
+    assert diag["read_sizes"] == expected_reads
+    _assert_sanitized_failure(
+        proc, "unreadable initial env", forbidden_sentinels=(detail,)
+    )
+
+
+@pytest.mark.parametrize(
+    ("case_name", "extra_env"),
+    [
+        ("clean", {}),
+        (
+            "runtime_hostname_home",
+            {"HOSTNAME": "ci-probe-full", "HOME": "/nonexistent"},
+        ),
+    ],
+)
+def test_b1_full_script_main_passes_with_genuine_startup_coercion(
+    tmp_path: Path, case_name: str, extra_env: dict[str, str]
+) -> None:
+    contracts = _probe_contracts()
+    env = _build_synthetic_env(tmp_path / case_name, "marketplace")
+    proc, diag = _run_b1_full_venv(
+        env, {**EXPECTED_ENV, **extra_env}, f"diag_{case_name}.json"
+    )
+    _assert_pinned_child_identity(diag)
+    assert diag["initial_has_lc_ctype"] is False
+    assert diag["observed_lc_ctype"] in _B1_COERCED_LC_CTYPE
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    assert proc.stderr == b""
+
+    parsed = _parse_framed_json(
+        proc.stdout,
+        env.venv_spec["begin_marker"],
+        env.venv_spec["end_marker"],
+    )
+    contract_parsed = contracts.parse_probe_output(proc.stdout, env.venv_spec)
+    assert parsed == contract_parsed
+    assert set(parsed) == VENV_EXPECTED_KEYS
+    assert parsed["ok"] is True
+    assert parsed["service"] == "marketplace"
+    assert parsed["probe"] == "venv"
+    assert parsed["python_version"] == _committed_python_pin()
+    assert parsed["base_prefix"] == BASE_PREFIX
+    assert parsed["base_executable"] == f"{BASE_PREFIX}/bin/python3.14"
+    assert parsed["physical_interpreter_count"] == 1
+    assert parsed["distributions_count"] == len(env.venv_spec["expected_distributions"])
+    assert parsed["app_dirs_count"] == 3
+    assert parsed["app_files_count"] == 3
+    assert parsed["city_seed_verified"] is True
+    expected_writes = len(env.venv_spec["write_probe_targets"]) + len(
+        env.venv_spec["append_probe_targets"]
+    )
+    assert expected_writes > 0
+    assert parsed["write_probes_rejected"] == expected_writes
+
+
+@pytest.mark.parametrize("supplied", ["C.UTF-8", "C"])
+def test_b1_full_script_main_rejects_genuine_injected_locale(
+    tmp_path: Path, supplied: str
+) -> None:
+    env = _build_synthetic_env(tmp_path / f"inj_{supplied}", "marketplace")
+    proc, diag = _run_b1_full_venv(
+        env, {**EXPECTED_ENV, "LC_CTYPE": supplied}, f"diag_inj_{supplied}.json"
+    )
+    _assert_pinned_child_identity(diag)
+    assert diag["initial_has_lc_ctype"] is True
+    assert diag["initial_lc_ctype"] == supplied
+    assert diag["observed_lc_ctype"] in _B1_COERCED_LC_CTYPE
+    sentinels = (supplied,) if len(supplied) > 1 else ()
+    _assert_sanitized_failure(proc, "injected LC_CTYPE", forbidden_sentinels=sentinels)
+
+
+def test_b1_static_contract_guards_preserve_exact_env_and_hardcoded_procfs() -> None:
+    mod = _probe_scripts()
+    image_config = _compose_module("image_config")
+    contracts = _probe_contracts()
+    assert "/proc/self/environ" in mod.VENV_SCRIPT
+    for forbidden_switch in ("PROC_ENVIRON", "TEST_ENVIRON", "INITIAL_ENV_PATH"):
+        assert forbidden_switch not in mod.VENV_SCRIPT
+    assert image_config.EXPECTED_ENV == EXPECTED_ENV
+    assert contracts.EXPECTED_ENV == EXPECTED_ENV
+    assert set(EXPECTED_ENV) == {
+        "PATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONUNBUFFERED",
+    }
+    for locale_key in ("LC_CTYPE", "LANG", "LC_ALL"):
+        assert locale_key not in EXPECTED_ENV
