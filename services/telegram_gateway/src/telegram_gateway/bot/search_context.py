@@ -1,0 +1,213 @@
+"""Ephemeral actor-bound search FSM state and strict Redis JSON validation."""
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from decimal import Decimal, InvalidOperation
+from enum import Enum
+from secrets import token_hex
+from typing import Self
+from uuid import UUID
+
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+
+from telegram_gateway.bot.draft_rendering import read_id
+from telegram_gateway.bot.owner_listings_rendering import valid_token
+from telegram_gateway.discovery.application.search import SearchState
+from telegram_gateway.discovery.domain.criteria import (
+    SearchDraft,
+    SearchSort,
+    single_line,
+)
+from telegram_gateway.discovery.domain.results import (
+    MAX_CITY_LABEL_LENGTH,
+    MAX_WINDOW,
+)
+from telegram_gateway.identity.contract import GatewayTelegramActor as Actor
+from telegram_gateway.listings.draft_values import (
+    GatewayCurrency,
+    GatewayRentalPeriodUnit,
+)
+
+_DEC_RE = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?", re.ASCII)
+_KEYS = frozenset(
+    "telegram_user_id token keyword city_id city_label latitude longitude "
+    "radius_km currency period_unit min_price max_price sort limit offset "
+    "has_more".split()
+)
+
+
+class SearchStates(StatesGroup):
+    active = State()
+
+
+def _fmt_dec(value: Decimal | None) -> str | None:
+    return None if value is None else format(value, "f")
+
+
+def _opt_dec(raw: object) -> Decimal | None:
+    if raw is None:
+        return None
+    if type(raw) is not str or _DEC_RE.fullmatch(raw) is None:
+        raise ValueError
+    value = Decimal(raw)
+    if not value.is_finite():
+        raise ValueError
+    return value
+
+
+def _opt_enum[EnumT: Enum](raw: object, enum_cls: type[EnumT]) -> EnumT | None:
+    if raw is None:
+        return None
+    if type(raw) is not str:
+        raise ValueError
+    return enum_cls(raw)
+
+
+def _opt_city(raw_id: object, raw_label: object) -> tuple[UUID | None, str | None]:
+    city_id = None if raw_id is None else read_id(raw_id)
+    if raw_id is not None and city_id is None:
+        raise ValueError
+    if raw_label is None:
+        return city_id, None
+    if (
+        city_id is None
+        or type(raw_label) is not str
+        or not single_line(raw_label)
+        or raw_label != raw_label.strip()
+        or not 1 <= len(raw_label) <= MAX_CITY_LABEL_LENGTH
+    ):
+        raise ValueError
+    return city_id, raw_label
+
+
+def _opt_str(raw: object) -> str | None:
+    if raw is None:
+        return None
+    if type(raw) is not str:
+        raise ValueError
+    return raw
+
+
+def _opt_int(raw: object) -> int | None:
+    if raw is None:
+        return None
+    if type(raw) is not int:
+        raise ValueError
+    return raw
+
+
+def _parse_draft(
+    uid: int, data: Mapping[str, object]
+) -> tuple[SearchDraft, str | None]:
+    keyword = _opt_str(data["keyword"])
+    limit = _opt_int(data["limit"])
+    radius = _opt_int(data["radius_km"])
+    sort = _opt_enum(data["sort"], SearchSort)
+    if sort is None or limit is None:
+        raise ValueError
+    city_id, city_label = _opt_city(data["city_id"], data["city_label"])
+    draft = SearchDraft(
+        telegram_user_id=uid,
+        keyword=keyword,
+        city_id=city_id,
+        latitude=_opt_dec(data["latitude"]),
+        longitude=_opt_dec(data["longitude"]),
+        radius_km=radius,
+        currency=_opt_enum(data["currency"], GatewayCurrency),
+        period_unit=_opt_enum(data["period_unit"], GatewayRentalPeriodUnit),
+        min_price=_opt_dec(data["min_price"]),
+        max_price=_opt_dec(data["max_price"]),
+        sort=sort,
+        limit=limit,
+    )
+    if draft.correction_hint() is not None:
+        raise ValueError
+    return draft, city_label
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SearchSession:
+    """Private TTL-bounded search session; never exposes coordinates in repr."""
+
+    telegram_user_id: int
+    token: str
+    draft: SearchDraft
+    city_label: str | None = None
+    offset: int = 0
+    has_more: bool = False
+
+    @classmethod
+    def fresh(cls, actor: Actor) -> Self:
+        draft = SearchDraft(telegram_user_id=actor.telegram_user_id)
+        return cls(actor.telegram_user_id, token_hex(8), draft)
+
+    def rotate(self) -> Self:
+        return replace(self, token=token_hex(8))
+
+    def to_state(self) -> SearchState:
+        return SearchState(self.draft, self.offset, self.has_more)
+
+    def with_view_state(self, state: SearchState) -> Self:
+        label = self.city_label if state.draft.city_id == self.draft.city_id else None
+        return replace(
+            self,
+            token=token_hex(8),
+            draft=state.draft,
+            city_label=label,
+            offset=state.offset,
+            has_more=state.has_more,
+        )
+
+    def to_storage(self) -> dict[str, object]:
+        d = self.draft
+        return {
+            "telegram_user_id": self.telegram_user_id,
+            "token": self.token,
+            "keyword": d.keyword,
+            "city_id": None if d.city_id is None else d.city_id.hex,
+            "city_label": self.city_label,
+            "latitude": _fmt_dec(d.latitude),
+            "longitude": _fmt_dec(d.longitude),
+            "radius_km": d.radius_km,
+            "currency": None if d.currency is None else d.currency.value,
+            "period_unit": None if d.period_unit is None else d.period_unit.value,
+            "min_price": _fmt_dec(d.min_price),
+            "max_price": _fmt_dec(d.max_price),
+            "sort": d.sort.value,
+            "limit": d.limit,
+            "offset": self.offset,
+            "has_more": self.has_more,
+        }
+
+    async def save(self, state: FSMContext) -> None:
+        await state.set_data(self.to_storage())
+        await state.set_state(SearchStates.active)
+
+    @classmethod
+    def has_wrong_actor(cls, actor: Actor, data: Mapping[str, object]) -> bool:
+        uid = data.get("telegram_user_id") if isinstance(data, Mapping) else None
+        return type(uid) is int and uid != actor.telegram_user_id
+
+    @classmethod
+    def load(cls, actor: Actor, data: Mapping[str, object]) -> Self | None:
+        if not isinstance(data, Mapping) or data.keys() != _KEYS:
+            return None
+        uid, tok = data["telegram_user_id"], data["token"]
+        offset, has_more = data["offset"], data["has_more"]
+        if not (
+            type(uid) is int
+            and uid == actor.telegram_user_id
+            and type(tok) is str
+            and valid_token(tok)
+            and type(offset) is int
+            and 0 <= offset < MAX_WINDOW
+            and type(has_more) is bool
+        ):
+            return None
+        try:
+            draft, city_label = _parse_draft(uid, data)
+        except ValueError, InvalidOperation:
+            return None
+        return cls(uid, tok, draft, city_label, offset, has_more)
