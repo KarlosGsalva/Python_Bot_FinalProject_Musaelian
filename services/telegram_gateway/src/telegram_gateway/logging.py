@@ -35,6 +35,8 @@ _CLIENT_OPERATIONS = {
     "republish_listing",
     "restrict_listing",
     "unrestrict_listing",
+    "search_listings",
+    "get_public_listing_detail",
 }
 _TRACE = ContextVar[str | None]("correlation_id", default=None)
 _HANDLER = "telegram_gateway.operational"
