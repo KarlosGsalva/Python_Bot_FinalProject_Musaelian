@@ -26,13 +26,73 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[4] / ".github/scripts/compose_images"
 sys.path.insert(0, str(SCRIPTS))
 build = importlib.import_module("build")
+probe_contracts = importlib.import_module("probe_contracts")
+probes_mod = importlib.import_module("probes")
 SERVICES = build.SERVICES
 Failure = build.Failure
+_no_dups = probe_contracts._no_dups
+
+
+def _canon(obj: object) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+STDIN_LIMIT, CREATE_STDOUT_LIMIT, REPORT_LIMIT = 262144, 256, 65536
+IPC_FRAME_LIMIT, OBSERVER_SEND_TIMEOUT, EOF_WAIT_SECONDS = 4096, 1.0, 10.0
+CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
+NONCE_RE = re.compile(r"[0-9a-f]{32}")
+SHA256_RE = re.compile(r"sha256:[0-9a-f]{64}")
+BUILD_TAIL = ["build", "--builder", "default", "--no-cache"]
+PROBE_COMMAND_HASHES: dict[str, str] = {
+    p: _sha(_canon([ep, c])) for p, (ep, c) in probes_mod.PROBE_COMMANDS.items()
+}
 
 
 def check(ok: bool, message: str) -> None:
     if not ok:
         raise Failure(message)
+
+
+def _is_match(value: object, pattern: re.Pattern[str]) -> bool:
+    return isinstance(value, str) and bool(pattern.fullmatch(value))
+
+
+def _read_bounded_pread(stream: IO[bytes], limit: int, label: str) -> bytes:
+    fd = stream.fileno()
+    size = os.fstat(fd).st_size
+    check(0 < size <= limit, f"{label} size invalid")
+    raw = os.pread(fd, limit + 1, 0)
+    check(len(raw) == size <= limit, f"{label} size mismatch")
+    return raw
+
+
+def _send_ipc_bounded(
+    ipc: socket.socket,
+    data: bytes,
+    ancillary: list[tuple[int, int, bytes]] | None = None,
+    *,
+    timeout: float = OBSERVER_SEND_TIMEOUT,
+) -> None:
+    check(len(data) <= IPC_FRAME_LIMIT, "observer frame exceeded size limit")
+    deadline = time.monotonic() + timeout
+    wait = max(0.0, deadline - time.monotonic())
+    check(bool(select.select([], [ipc], [], wait)[1]), "observer send timed out")
+    left = deadline - time.monotonic()
+    check(left > 0, "observer send timed out")
+    prev = ipc.gettimeout()
+    try:
+        ipc.settimeout(left)
+        ipc.sendmsg([data], ancillary) if ancillary else ipc.send(data)
+    finally:
+        ipc.settimeout(prev)
+
+
+def _send_ipc_json(ipc: socket.socket, payload: dict[str, Any]) -> None:
+    _send_ipc_bounded(ipc, _canon(payload))
 
 
 def snapshot(host: str, scratch: Path) -> str:
@@ -92,10 +152,96 @@ def send_capture(
 ) -> None:
     pidfd = os.pidfd_open(proc.pid)
     try:
-        descriptors = array.array("i", [stdout.fileno(), stderr.fileno(), pidfd])
-        ipc.sendmsg([b"BUILD"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)])
+        fds = array.array("i", [stdout.fileno(), stderr.fileno(), pidfd]).tobytes()
+        _send_ipc_bounded(ipc, b"BUILD", [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds)])
     finally:
         os.close(pidfd)
+
+
+PROBE_CREATE_PREFIX = (
+    "/usr/bin/docker container create --pull never --interactive --read-only "
+    "--network none --no-healthcheck --cap-drop ALL "
+    "--security-opt no-new-privileges:true"
+).split()
+ONEOFF_CREATE_PREFIX = (
+    "/usr/bin/docker container create --pull never --read-only "
+    "--network none --no-healthcheck"
+).split()
+
+
+def _parse_probe_create_argv(argv: list[str]) -> tuple[str, dict[str, Any] | None]:
+    n = len(PROBE_CREATE_PREFIX)
+    if (
+        argv[: len(ONEOFF_CREATE_PREFIX)] == ONEOFF_CREATE_PREFIX
+        and "org.marketplace.ci.probe=one-off" in argv
+    ):
+        return "ignore", None
+    if (
+        argv[:n] != PROBE_CREATE_PREFIX
+        or len(argv) < n + 13
+        or argv[n] != "--name"
+        or argv[n + 2 : n + 10 : 2] != ["--label"] * 4
+        or argv[n + 10] != "--entrypoint"
+    ):
+        return "invalid", None
+    raw_labels = argv[n + 3 : n + 10 : 2]
+    if not all("=" in item for item in raw_labels):
+        return "invalid", None
+    labels = dict(item.split("=", 1) for item in raw_labels)
+    probe = labels.get("org.marketplace.ci.probe")
+    svc = labels.get("org.marketplace.ci.service")
+    name, ep, img, cmd = argv[n + 1], argv[n + 11], argv[n + 12], argv[n + 13 :]
+    if probe not in {"venv", "base"} or svc not in SERVICES or not name:
+        return "invalid", None
+    ch = _sha(_canon([ep, cmd]))
+    if not _is_match(img, SHA256_RE) or ch != PROBE_COMMAND_HASHES[probe]:
+        return "invalid", None
+    meta = {"service": svc, "probe": probe, "image_id": img, "name": name}
+    return "probe", {**meta, "command_sha256": ch}
+
+
+def _observe_probe_start(
+    argv: list[str], stdin: IO[bytes], proc: subprocess.Popen[bytes], ipc: socket.socket
+) -> dict[str, Any] | None:
+    prefix = ["/usr/bin/docker", "container", "start", "--attach", "--interactive"]
+    if len(argv) != 6 or argv[:5] != prefix or not _is_match(argv[5], CONTAINER_ID):
+        _send_ipc_json(ipc, {"kind": "probe_invalid", "reason": "start"})
+        return None
+    raw = _read_bounded_pread(stdin, STDIN_LIMIT, "probe stdin")
+    parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups)
+    check(isinstance(parsed, dict), "invalid probe stdin payload")
+    svc, prb, nonce = parsed.get("service"), parsed.get("probe"), parsed.get("nonce")
+    check(
+        svc in SERVICES and prb in {"venv", "base"} and _is_match(nonce, NONCE_RE),
+        "invalid probe stdin header",
+    )
+    frame = {"cid": argv[5], "service": svc, "probe": prb, "pid": proc.pid}
+    extra = {"nonce": nonce, "stdin_sha256": _sha(raw), "stdin_bytes": len(raw)}
+    _send_ipc_json(ipc, {"kind": "probe_start", **frame, **extra})
+    return frame
+
+
+def _observe_completion(
+    runner: build.Supervisor,
+    proc: subprocess.Popen[bytes],
+    ipc: socket.socket,
+    create_pending: tuple[dict[str, Any], IO[bytes]] | None,
+    start_pending: dict[str, Any] | None,
+) -> None:
+    is_build = isinstance(proc.args, list) and proc.args[-4:] == BUILD_TAIL
+    if is_build or create_pending is not None or start_pending is not None:
+        check(runner.reap_state == "IDLE", "reaping not established")
+    if is_build:
+        _send_ipc_bounded(ipc, b"REAPED")
+    elif create_pending is not None and proc.returncode == 0:
+        meta, stdout = create_pending
+        cid = (
+            _read_bounded_pread(stdout, CREATE_STDOUT_LIMIT, "create").decode().strip()
+        )
+        check(_is_match(cid, CONTAINER_ID), "invalid probe container id")
+        _send_ipc_json(ipc, {"kind": "probe_create", "cid": cid, **meta})
+    elif start_pending is not None and proc.returncode == 0:
+        _send_ipc_json(ipc, {"kind": "probe_complete", **start_pending})
 
 
 def final_supervision_proven(supervisor: build.Supervisor) -> bool:
@@ -116,6 +262,46 @@ def request_observer_cancel() -> None:
         pass
 
 
+def _observe_launched_process(
+    argv: list[str],
+    proc: subprocess.Popen[bytes],
+    stdin: IO[bytes],
+    stdout: IO[bytes],
+    stderr: IO[bytes],
+    ipc: socket.socket,
+    pending_creates: dict[int, tuple[dict[str, Any], IO[bytes]]],
+    pending_starts: dict[int, dict[str, Any]],
+) -> None:
+    if (
+        argv[:4] == ["/usr/bin/docker", "compose", "--progress", "plain"]
+        and argv[-4:] == BUILD_TAIL
+    ):
+        send_capture(ipc, proc, stdout, stderr)
+    elif argv[:3] == ["/usr/bin/docker", "container", "create"]:
+        kind, meta = _parse_probe_create_argv(argv)
+        if kind == "invalid":
+            _send_ipc_json(ipc, {"kind": "probe_invalid", "reason": "create"})
+        elif kind == "probe" and meta is not None:
+            pending_creates[id(proc)] = (meta, stdout)
+    elif argv[:3] == ["/usr/bin/docker", "container", "start"]:
+        started = _observe_probe_start(argv, stdin, proc, ipc)
+        if started is not None:
+            pending_starts[id(proc)] = started
+
+
+def _finish_instrumented(
+    ipc: socket.socket, observer_failed: bool, final_reaped: bool, code: int
+) -> int:
+    if observer_failed or not final_reaped:
+        print("FINAL_SUPERVISION_UNPROVEN")
+        return 1
+    try:
+        _send_ipc_bounded(ipc, b"FINAL_REAPED")
+    except BaseException:
+        return 1
+    return code
+
+
 def instrumented(
     args: argparse.Namespace, ipc: socket.socket, report: IO[bytes]
 ) -> int:
@@ -127,6 +313,8 @@ def instrumented(
     exit_supervisor = build.Supervisor.__exit__
     observer_failed = False
     final_reaped = False
+    pending_creates: dict[int, tuple[dict[str, Any], IO[bytes]]] = {}
+    pending_starts: dict[int, dict[str, Any]] = {}
 
     def observe_launch(
         argv: list[str],
@@ -148,36 +336,35 @@ def instrumented(
             stderr=stderr,
             start_new_session=start_new_session,
         )
-        if argv[:4] == ["/usr/bin/docker", "compose", "--progress", "plain"] and argv[
-            -4:
-        ] == ["build", "--builder", "default", "--no-cache"]:
-            try:
-                send_capture(ipc, proc, stdout, stderr)
-            except BaseException:
-                # The actual Popen must return to the production supervisor even
-                # if observation fails. Ask its installed signal handler to cancel;
-                # a failed notification cannot bypass bounded command reconciliation.
-                observer_failed = True
-                request_observer_cancel()
+        try:
+            _observe_launched_process(
+                argv, proc, stdin, stdout, stderr, ipc, pending_creates, pending_starts
+            )
+        except BaseException:
+            # The actual Popen must return to the production supervisor even
+            # if observation fails. Ask its installed signal handler to cancel;
+            # a failed notification cannot bypass bounded command reconciliation.
+            observer_failed = True
+            request_observer_cancel()
         return proc
 
     def settled(self: build.Construction, submit: Callable[[], None]) -> None:
         construct(self, submit)
         if args.scenario == "post-settlement":
-            ipc.send(b"SETTLED")
+            _send_ipc_bounded(ipc, b"SETTLED")
             ipc.settimeout(3)
             check(ipc.recv(16) == b"CONTINUE", "barrier acknowledgement missing")
 
     def completion(self: build.Supervisor, proc: subprocess.Popen[bytes]) -> None:
+        nonlocal observer_failed
         stop(self, proc)
-        if isinstance(proc.args, list) and proc.args[-4:] == [
-            "build",
-            "--builder",
-            "default",
-            "--no-cache",
-        ]:
-            check(self.reap_state == "IDLE", "reaping not established")
-            ipc.send(b"REAPED")
+        try:
+            create_pending = pending_creates.pop(id(proc), None)
+            start_pending = pending_starts.pop(id(proc), None)
+            _observe_completion(self, proc, ipc, create_pending, start_pending)
+        except BaseException:
+            observer_failed = True
+            request_observer_cancel()
 
     def on_final_exit(
         self: build.Supervisor,
@@ -198,11 +385,7 @@ def instrumented(
         patch.object(build.Supervisor, "__exit__", on_final_exit),
     ):
         code = build.main(args)
-    if observer_failed or not final_reaped:
-        print("FINAL_SUPERVISION_UNPROVEN")
-        return 1
-    ipc.send(b"FINAL_REAPED")
-    return code
+    return _finish_instrumented(ipc, observer_failed, final_reaped, code)
 
 
 # Only reviewed, identical, initial Dockerfile operations are alias-compatible.
@@ -396,35 +579,132 @@ def progress_drained(streams: dict[int, tuple[int, bytes]]) -> bool:
     )
 
 
+def _adopt_ancillary_fds(
+    ancillary: list[tuple[int, int, bytes]], stack: ExitStack
+) -> tuple[list[int], list[tuple[int, int, bytes]]]:
+    fds: list[int] = []
+    for level, kind, raw in ancillary:
+        if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+            arr = array.array("i")
+            arr.frombytes(raw[: len(raw) - (len(raw) % arr.itemsize)])
+            for fd in arr:
+                stack.callback(os.close, fd)
+                fds.append(fd)
+    cred = (socket.SOL_SOCKET, socket.SCM_CREDENTIALS)
+    return fds, [c for c in ancillary if c[:2] != cred]
+
+
+def _record_probe_create(
+    frame: dict[str, Any],
+    by_cid: dict[str, tuple[str, str]],
+    observed: dict[str, dict[str, dict[str, Any]]],
+) -> None:
+    svc, prb, cid = frame.get("service"), frame.get("probe"), frame.get("cid")
+    img, name, ch = (
+        frame.get("image_id"),
+        frame.get("name"),
+        frame.get("command_sha256"),
+    )
+    check(
+        svc in SERVICES
+        and prb in {"venv", "base"}
+        and _is_match(cid, CONTAINER_ID)
+        and _is_match(img, SHA256_RE)
+        and isinstance(name, str)
+        and bool(name)
+        and ch == PROBE_COMMAND_HASHES[prb],
+        "invalid probe create frame",
+    )
+    assert isinstance(svc, str) and isinstance(prb, str) and isinstance(cid, str)
+    svc_map = observed.setdefault(svc, {})
+    check(cid not in by_cid and prb not in svc_map, "duplicate probe create")
+    by_cid[cid] = (svc, prb)
+    base = {"cid": cid, "image_id": img, "name": name, "command_sha256": ch}
+    svc_map[prb] = {**base, "state": "created", "completed": False}
+
+
+def _record_probe_frame(
+    msg: bytes,
+    by_cid: dict[str, tuple[str, str]],
+    observed: dict[str, dict[str, dict[str, Any]]],
+) -> None:
+    try:
+        frame = json.loads(msg.decode("utf-8"), object_pairs_hook=_no_dups)
+    except ValueError, UnicodeDecodeError:
+        raise Failure("invalid probe observation") from None
+    check(isinstance(frame, dict), "invalid probe observation")
+    kind = frame.get("kind")
+    if kind == "probe_create":
+        _record_probe_create(frame, by_cid, observed)
+        return
+    cid, svc, prb = frame.get("cid"), frame.get("service"), frame.get("probe")
+    check(isinstance(cid, str) and by_cid.get(cid) == (svc, prb), "untracked probe")
+    assert isinstance(svc, str) and isinstance(prb, str)
+    entry = observed[svc][prb]
+    if kind == "probe_start":
+        nonce, digest = frame.get("nonce"), frame.get("stdin_sha256")
+        size, pid = frame.get("stdin_bytes"), frame.get("pid")
+        check(
+            entry["state"] == "created"
+            and _is_match(nonce, NONCE_RE)
+            and _is_match(digest, CONTAINER_ID)
+            and type(size) is int
+            and 0 < size <= STDIN_LIMIT
+            and type(pid) is int
+            and pid > 0,
+            "invalid probe start frame",
+        )
+        entry.update(
+            state="started", nonce=nonce, stdin_sha256=digest, stdin_bytes=size, pid=pid
+        )
+    elif kind == "probe_complete":
+        pid = frame.get("pid")
+        check(
+            entry["state"] == "started" and type(pid) is int and pid == entry["pid"],
+            "invalid probe completion frame",
+        )
+        entry.update(state="completed", completed=True)
+    else:
+        raise Failure("invalid probe observation")
+
+
+def _wait_child_bounded(
+    child: int, deadline: float, message: str = "worker exit timed out after EOF"
+) -> int:
+    while True:
+        reaped, result = os.waitpid(child, os.WNOHANG)
+        if reaped:
+            return os.waitstatus_to_exitcode(result)
+        remaining = deadline - time.monotonic()
+        check(remaining > 0, message)
+        time.sleep(min(0.02, remaining))
+
+
 def register_capture(
     ancillary: list[tuple[int, int, bytes]],
+    received_fds: list[int],
     streams: dict[int, tuple[int, bytes]],
     poll: select.poll,
-    stack: ExitStack,
 ) -> None:
     check(len(ancillary) == 1 and not streams, "invalid descriptor frame")
-    level, kind, raw = ancillary[0]
+    level, kind, _ = ancillary[0]
     check(
         (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS),
         "invalid observation channel",
     )
-    fds = array.array("i")
-    fds.frombytes(raw)
-    for fd in fds:
-        stack.callback(os.close, fd)
-    check(len(fds) == 3, "missing capture descriptors")
-    streams.update({fd: (0, b"") for fd in fds[:2]})
-    poll.register(fds[2], select.POLLIN)
+    check(len(received_fds) == 3, "missing capture descriptors")
+    streams.update({fd: (0, b"") for fd in received_fds[:2]})
+    poll.register(received_fds[2], select.POLLIN)
 
 
-def record_reaping(message: bytes, status: dict[str, Any]) -> None:
+def record_reaping(message: bytes, status: dict[str, Any], phase: str) -> str:
     if message == b"REAPED":
+        check(phase == "BUILD_CAPTURED", "invalid build reaping sequence")
         status["reaped"] = True
-    else:
-        check(
-            status.get("reaped") is True, "final evidence without build reconciliation"
-        )
-        status["final_reaped"] = True
+        return "BUILD_REAPED"
+    check(phase == "BUILD_REAPED", "final evidence without build reconciliation")
+    status["final_reaped"] = True
+    return "TERMINAL"
 
 
 def signal_when_ready(
@@ -453,30 +733,67 @@ def signal_when_ready(
         signal.pidfd_send_signal(supervisor, sig)
 
 
+def _finish_eof(
+    child: int,
+    observed: dict[str, dict[str, dict[str, Any]]],
+    status: dict[str, Any],
+    deadline: float,
+) -> int:
+    if observed:
+        status["observed_probes"] = observed
+    return _wait_child_bounded(child, deadline)
+
+
 def monitor(
-    child: int, ipc: socket.socket, scenario: str, status: dict[str, Any]
+    child: int,
+    ipc: socket.socket,
+    scenario: str,
+    status: dict[str, Any],
+    *,
+    watchdog_seconds: float = 1280.0,
 ) -> int:
     step_signals = {"sigint": signal.SIGINT, "sigterm": signal.SIGTERM}
     progress = Progress()
     streams: dict[int, tuple[int, bytes]] = {}
     poll = select.poll()
+    phase, by_cid, observed = "INIT", {}, {}
     with ExitStack() as stack:
+        ipc.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
         supervisor = os.pidfd_open(child)
         stack.callback(os.close, supervisor)
-        watchdog = time.monotonic() + 1280
+        watchdog = time.monotonic() + watchdog_seconds
         while True:
             if time.monotonic() > watchdog:
                 raise Failure("controller deadline expired")
             if select.select([ipc], [], [], 0.025)[0]:
-                msg, ancillary, flags, _ = ipc.recvmsg(64, socket.CMSG_SPACE(12))
-                check(not flags & socket.MSG_CTRUNC, "truncated observer channel")
+                msg, ancillary, flags, _ = ipc.recvmsg(
+                    IPC_FRAME_LIMIT, socket.CMSG_SPACE(12) + socket.CMSG_SPACE(16)
+                )
+                fds, rights = _adopt_ancillary_fds(ancillary, stack)
+                check(
+                    not (flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)),
+                    "truncated observer channel",
+                )
+                check(
+                    msg == b"BUILD" or (not rights and not fds),
+                    "unexpected observer descriptors",
+                )
+                if not msg:
+                    check(not ancillary, "empty observer frame")
+                    eof_end = min(watchdog, time.monotonic() + EOF_WAIT_SECONDS)
+                    return _finish_eof(child, observed, status, eof_end)
+                check(phase != "TERMINAL", "post-terminal observer frame")
                 if msg == b"BUILD":
-                    register_capture(ancillary, streams, poll, stack)
+                    check(phase == "INIT", "duplicate build capture")
+                    register_capture(rights, fds, streams, poll)
+                    status["build_captured"], phase = True, "BUILD_CAPTURED"
                 elif msg in {b"REAPED", b"FINAL_REAPED"}:
-                    record_reaping(msg, status)
+                    phase = record_reaping(msg, status, phase)
                 elif msg == b"SETTLED":
                     check(
-                        scenario == "post-settlement" and status.get("reaped") is True,
+                        phase == "BUILD_REAPED"
+                        and scenario == "post-settlement"
+                        and not status.get("settled"),
                         "invalid settlement barrier",
                     )
                     status.update(
@@ -485,10 +802,10 @@ def monitor(
                         signalled_at=time.monotonic(),
                     )
                     signal.pidfd_send_signal(supervisor, signal.SIGTERM)
-                    ipc.send(b"CONTINUE")
-                elif not msg:
-                    _, result = os.waitpid(child, 0)
-                    return os.waitstatus_to_exitcode(result)
+                    _send_ipc_bounded(ipc, b"CONTINUE")
+                elif msg.startswith(b"{"):
+                    check(phase == "BUILD_REAPED", "premature probe observation")
+                    _record_probe_frame(msg, by_cid, observed)
                 else:
                     raise Failure("invalid observer frame")
             if scenario not in step_signals or "signal" in status:
@@ -513,7 +830,12 @@ def cancel_and_collect(child: int) -> None:
             return
         time.sleep(0.05)
     os.kill(child, signal.SIGKILL)
-    os.waitpid(child, 0)
+    try:
+        _wait_child_bounded(
+            child, time.monotonic() + 5.0, "worker collection timed out"
+        )
+    except ChildProcessError:
+        return
 
 
 SAFE_CHILD_LINES = frozenset(
@@ -529,6 +851,7 @@ SAFE_CHILD_LINES = frozenset(
         "STAGE lockfile_verification",
         "STAGE image_config_verification",
         "STAGE one_off_identity_verification",
+        "STAGE runtime_probe_verification",
         "STAGE engine_reconciliation",
         "BUILD_SETTLEMENT_UNKNOWN",
         "PROBE_SETTLEMENT_UNKNOWN",
@@ -589,6 +912,162 @@ def sanitized_child_lines(lines: list[str]) -> list[str]:
     ]
 
 
+def _finalize_worker(
+    parent: socket.socket | None,
+    child: int | None,
+    report: IO[bytes] | None,
+    rc: int | None,
+) -> tuple[bytes, bool, list[str], BaseException | None]:
+    raw, truncated, lines, error = b"", False, [], None
+
+    def _safe(fn: Callable[[], None]) -> None:
+        nonlocal error
+        try:
+            fn()
+        except BaseException as exc:
+            error = error or exc
+
+    if parent is not None:
+        _safe(parent.close)
+    if child is not None:
+        _safe(lambda: cancel_and_collect(child))
+    if report is not None:
+        try:
+            report.seek(0)
+            raw = report.read(REPORT_LIMIT + 1)
+            truncated = len(raw) > REPORT_LIMIT
+            lines = raw[:REPORT_LIMIT].decode("utf-8", errors="replace").splitlines()
+            for line in sanitized_child_lines(lines):
+                print(line, flush=True)
+        except BaseException as exc:
+            error = error or exc
+        finally:
+            _safe(report.close)
+    if rc is not None:
+        _safe(lambda: print(f"LIVE_WORKER_EXIT {rc}", flush=True))
+    _safe(lambda: print("LIVE_STAGE final_snapshot", flush=True))
+    return raw, truncated, lines, error
+
+
+def _parse_success_report(raw: bytes, truncated: bool) -> dict[str, Any]:
+    check(not truncated and bool(raw), "invalid or empty worker report")
+    try:
+        report_lines = raw.decode("utf-8").splitlines()
+        check(bool(report_lines), "empty worker report")
+        data = json.loads(
+            report_lines[-1], object_pairs_hook=_no_dups, parse_constant=int
+        )
+    except UnicodeDecodeError, ValueError:
+        raise Failure("malformed worker report") from None
+    check(isinstance(data, dict), "malformed worker report JSON")
+    return data
+
+
+def _extract_expected_context(
+    temp: Path,
+) -> tuple[dict[str, int], dict[str, dict[str, dict[str, Any]]]]:
+    root = temp / "expected-context"
+    root.mkdir()
+    with build.Supervisor() as runner:
+        ctx, _, _ = build.extract(
+            runner, Path(__file__).resolve().parents[4], root, build.environment(root)
+        )
+    py_ver = (ctx / ".python-version").read_text(encoding="utf-8").strip()
+    check(bool(re.fullmatch(r"3\.\d+\.\d+", py_ver)), "invalid python version")
+    dists = build.expected_distributions(ctx)
+    locks = {svc: len(pkgs) for svc, pkgs in dists.items()}
+    return locks, probe_contracts.build_probe_specs(ctx, dists)
+
+
+def _check_dict_keys(obj: object, keys: set[str], msg: str) -> dict[str, Any]:
+    check(isinstance(obj, dict) and set(obj) == keys, msg)
+    assert isinstance(obj, dict)
+    return obj
+
+
+def _verify_probe_entry(
+    image_id: str, obs: object, rep: object, base_spec: dict[str, Any]
+) -> tuple[str, str, dict[str, Any]]:
+    probe = str(base_spec["probe"])
+    check(
+        isinstance(obs, dict)
+        and isinstance(rep, dict)
+        and obs.get("completed") is True
+        and obs.get("image_id") == image_id
+        and obs.get("command_sha256") == PROBE_COMMAND_HASHES[probe]
+        and obs.get("nonce") == rep.get("nonce")
+        and _is_match(obs.get("nonce"), NONCE_RE),
+        "mismatched runtime probe binding",
+    )
+    assert isinstance(obs, dict) and isinstance(rep, dict)
+    cid, nonce, tag = obs["cid"], obs["nonce"], probe.upper()
+    begin, end = f"__PROBE_{tag}_BEGIN_{nonce}__", f"__PROBE_{tag}_END_{nonce}__"
+    expected = {**base_spec, "nonce": nonce, "begin_marker": begin, "end_marker": end}
+    canon = _canon(expected)
+    check(
+        _sha(canon) == obs.get("stdin_sha256") and len(canon) == obs.get("stdin_bytes"),
+        "submitted probe stdin mismatch",
+    )
+    framed = f"{begin}\n{_canon(rep).decode('utf-8')}\n{end}\n".encode()
+    parsed = probe_contracts.parse_probe_output(framed, expected)
+    check(parsed["python_version"] == base_spec["python_version"], "python mismatch")
+    return cid, nonce, parsed
+
+
+def _validate_runtime_probes(
+    data: dict[str, Any],
+    ids: dict[str, str],
+    observed: object,
+    expected_specs: dict[str, dict[str, dict[str, Any]]],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    check(data.get("runtime_probes_verified") is True, "runtime probes unverified")
+    rp = _check_dict_keys(data.get("runtime_probes"), set(SERVICES), "missing probes")
+    obs_all = _check_dict_keys(observed, set(SERVICES), "missing observed probes")
+    validated: dict[str, dict[str, dict[str, Any]]] = {}
+    seen_cids: set[str] = set()
+    seen_nonces: set[str] = set()
+    for svc in SERVICES:
+        svc_rp = _check_dict_keys(rp[svc], {"venv", "base"}, "missing service probes")
+        svc_obs = _check_dict_keys(obs_all[svc], {"venv", "base"}, "missing observed")
+        validated[svc] = {}
+        for probe in ("venv", "base"):
+            cid, nonce, parsed = _verify_probe_entry(
+                ids[svc], svc_obs[probe], svc_rp[probe], expected_specs[svc][probe]
+            )
+            check(cid not in seen_cids and nonce not in seen_nonces, "duplicate probe")
+            seen_cids.add(cid)
+            seen_nonces.add(nonce)
+            validated[svc][probe] = parsed
+        probe_contracts.validate_service_pair(
+            svc, validated[svc]["venv"], validated[svc]["base"]
+        )
+    check(len(seen_cids) == len(SERVICES) * 2 == len(seen_nonces), "incomplete probes")
+    return validated
+
+
+def _exec_worker_child(
+    args: argparse.Namespace,
+    parent: socket.socket,
+    worker: socket.socket,
+    report: IO[bytes],
+) -> None:
+    code = 1
+    try:
+        try:
+            parent.close()
+            code = instrumented(args, worker, report)
+        except BaseException:
+            code = 1
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            worker.close()
+        except BaseException:
+            code = 1
+    finally:
+        os._exit(code)
+
+
 def verify(args: argparse.Namespace, temp: Path) -> dict[str, Any]:
     print("LIVE_STAGE baseline_snapshot", flush=True)
     build.endpoint(args.docker_host)
@@ -597,70 +1076,79 @@ def verify(args: argparse.Namespace, temp: Path) -> dict[str, Any]:
         "scenario": args.scenario,
         "environment": args.disposable_environment,
     }
-    with (temp / "status").open("x+b") as report:
+    rc: int | None = None
+    end: float | None = None
+    after: str | None = None
+    primary_err: BaseException | None = None
+    snap_err: BaseException | None = None
+    parent: socket.socket | None = None
+    child: int | None = None
+    report: IO[bytes] | None = None
+    try:
+        report = (temp / "status").open("x+b")
         parent, worker = socket.socketpair(type=socket.SOCK_SEQPACKET)
         child = os.fork()
         if child == 0:
-            parent.close()
-            try:
-                code = instrumented(args, worker, report)
-            except Exception:
-                code = 1
-            sys.stdout.flush()
-            sys.stderr.flush()
-            worker.close()
-            os._exit(code)
+            _exec_worker_child(args, parent, worker, report)
         worker.close()
         print("LIVE_STAGE worker_monitor", flush=True)
+        rc = monitor(child, parent, args.scenario, status)
+        end = time.monotonic()
+    except BaseException as exc:
+        primary_err = exc
+    finally:
+        raw_report, report_truncated, lines, collect_err = _finalize_worker(
+            parent, child, report, rc
+        )
         try:
-            rc = monitor(child, parent, args.scenario, status)
-            end = time.monotonic()
-        finally:
-            parent.close()
-            cancel_and_collect(child)
-            report.seek(0)
-            lines = report.read(8192).decode("utf-8", errors="replace").splitlines()
-            for line in sanitized_child_lines(lines):
-                print(line, flush=True)
-        print(f"LIVE_WORKER_EXIT {rc}", flush=True)
-    print("LIVE_STAGE final_snapshot", flush=True)
-    after = snapshot(args.docker_host, temp)
-    status.update(exit_status=rc, baseline_restored=before == after)
+            after = snapshot(args.docker_host, temp)
+            status.update(exit_status=rc, baseline_restored=before == after)
+        except BaseException as exc:
+            snap_err = exc
+    err = primary_err or snap_err or collect_err
+    if err is not None:
+        raise err
     check(
-        status.get("reaped") is True and status.get("final_reaped") is True,
+        status.get("build_captured") is True
+        and status.get("reaped") is True
+        and status.get("final_reaped") is True,
         "no conclusive process reconciliation",
     )
     if args.scenario == "success":
         check(rc == 0 and before == after, "successful construction not verified")
-        data = json.loads(lines[-1])
-        ids = data["constructed"]
+        data = _parse_success_report(raw_report, report_truncated)
+        ids = data.get("constructed")
+        check(isinstance(ids, dict), "invalid construction evidence")
+        assert isinstance(ids, dict)
+        expected_locks, exp_specs = _extract_expected_context(temp)
         expected_one_offs = {
             "marketplace-migrate": ids.get("marketplace"),
             "marketplace-seed": ids.get("marketplace"),
             "notification-migrate": ids.get("notification"),
         }
-        expected_locks = {
-            "marketplace": 29,
-            "notification": 21,
-            "telegram-gateway": 24,
-        }
         check(
             set(ids) == set(SERVICES)
             and len(set(ids.values())) == 3
-            and all(re.fullmatch(r"sha256:[0-9a-f]{64}", v) for v in ids.values())
+            and all(_is_match(v, SHA256_RE) for v in ids.values())
             and data.get("reconciled") is True
-            and data.get("runtime_probes_verified") is False
             and data.get("one_offs") == expected_one_offs
+            and isinstance(data.get("lock_counts"), dict)
+            and all(type(v) is int for v in data["lock_counts"].values())
             and data.get("lock_counts") == expected_locks,
             "invalid construction evidence",
+        )
+        validated = _validate_runtime_probes(
+            data, ids, status.get("observed_probes"), exp_specs
         )
         status.update(
             images=ids,
             one_offs=data["one_offs"],
             lock_counts=data["lock_counts"],
-            runtime_probes_verified=False,
+            runtime_probes=validated,
+            runtime_probes_verified=True,
         )
     else:
+        assert end is not None
         check(
             "signal" in status and rc == 128 + status["signal"],
             "expected cancellation not observed",

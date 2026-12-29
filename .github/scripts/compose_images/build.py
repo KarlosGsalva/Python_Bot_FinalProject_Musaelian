@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from tempfile import mkdtemp
+from typing import Any
 
 from containers import ContainerTracker
 from image_config import verify_image_configs
@@ -37,6 +38,7 @@ from inventory import (
     tagged,
 )
 from lockfile import expected_distributions
+from probes import verify_runtime_probes
 
 
 def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -141,6 +143,7 @@ class Construction:
         self.images: dict[str, Resource] = {}
         self.one_offs: dict[str, str] = {}
         self.lock_counts: dict[str, int] = {}
+        self.runtime_probes: dict[str, dict[str, dict[str, Any]]] = {}
         self.containers = ContainerTracker(runner, cmd, run, baseline)
         self.verified: Snapshot | None = None
 
@@ -186,6 +189,17 @@ class Construction:
         verify_image_configs(self.cmd, self.images)
         print("STAGE one_off_identity_verification")
         self.one_offs = self.containers.verify_one_offs(self.images, one_off_refs)
+        print("STAGE runtime_probe_verification")
+        results = verify_runtime_probes(self.containers, context, self.images, dists)
+        require(
+            set(results) == set(SERVICES)
+            and all(
+                isinstance(results[svc], dict) and set(results[svc]) == {"venv", "base"}
+                for svc in SERVICES
+            ),
+            "incomplete runtime probe results",
+        )
+        self.runtime_probes = results
 
     def remove_owned(self, current: Snapshot) -> bool:
         complete = True
@@ -334,12 +348,18 @@ def execute(root: Path, runner: Supervisor, host: str) -> dict[str, object]:
         print("STAGE image_identity_verification")
         task.verify()
         task.verify_identity(context, one_offs)
+    require(
+        set(task.runtime_probes) == set(SERVICES)
+        and all(set(task.runtime_probes[svc]) == {"venv", "base"} for svc in SERVICES),
+        "runtime probes unverified",
+    )
     return {
         "constructed": task.results,
         "lock_counts": task.lock_counts,
         "one_offs": task.one_offs,
         "reconciled": True,
-        "runtime_probes_verified": False,
+        "runtime_probes": task.runtime_probes,
+        "runtime_probes_verified": True,
     }
 
 

@@ -57,7 +57,7 @@ jobs:
         run: |
           "$UV_PROJECT_ENVIRONMENT/bin/python" -E -s -B .github/scripts/compose_images/inputs.py
 
-      - name: Construct, verify identity, and reconcile application images on the disposable hosted runner
+      - name: Construct, verify identity and runtime probes, and reconcile application images on the disposable hosted runner
         run: |
           exec "$UV_PROJECT_ENVIRONMENT/bin/python" -E -s -B .github/scripts/compose_images/build.py \
             --execute-live --docker-host unix:///var/run/docker.sock \
