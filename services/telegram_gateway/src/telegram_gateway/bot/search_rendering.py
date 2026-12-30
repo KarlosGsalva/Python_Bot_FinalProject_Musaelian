@@ -225,6 +225,8 @@ async def show_filter_hub(
     await ui.reply(
         message,
         "\n".join(lines),
+        ("Ключевые слова", f"src:flt:kw:{tok}"),
+        ("Цена", f"src:flt:price:{tok}"),
         ("Найти объявления", f"src:act:run:{tok}"),
         ("Сбросить фильтры", f"src:act:reset:{tok}"),
         ("Отменить поиск", f"src:act:cancel:{tok}"),

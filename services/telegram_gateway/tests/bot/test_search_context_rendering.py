@@ -434,12 +434,13 @@ async def test_filter_hub_escapes_html_and_hides_coordinates_city_id_and_token()
         assert forbidden not in text
 
     btns = _buttons(markup)
-    callbacks = [cb for _, cb in btns]
-    assert callbacks == [
-        f"src:act:run:{TOKEN}",
-        f"src:act:reset:{TOKEN}",
-        f"src:act:cancel:{TOKEN}",
-        f"src:act:menu:{TOKEN}",
+    assert btns == [
+        ("Ключевые слова", f"src:flt:kw:{TOKEN}"),
+        ("Цена", f"src:flt:price:{TOKEN}"),
+        ("Найти объявления", f"src:act:run:{TOKEN}"),
+        ("Сбросить фильтры", f"src:act:reset:{TOKEN}"),
+        ("Отменить поиск", f"src:act:cancel:{TOKEN}"),
+        ("В главное меню", f"src:act:menu:{TOKEN}"),
     ]
 
 
@@ -816,3 +817,100 @@ async def test_detail_unavailable_and_sanitized_error_views() -> None:
     rendered_exp, markup_exp = _sent_messages(ans_exp)[0]
     assert _decode_valid_html_chunk(rendered_exp) == expired_text
     assert [cb for _, cb in _buttons(markup_exp)] == ["nav:search", "src:exit"]
+
+
+def test_callback_byte_limits_session_36_stateless_41_and_telegram_64() -> None:
+    from telegram_gateway.bot.search_filter_rendering import parse_filter_callback
+
+    stateless_open = f"src:open:{LISTING_ID.hex}"
+    assert len(stateless_open.encode("utf-8")) == 41
+    assert parse_callback(stateless_open) == ["open", LISTING_ID.hex]
+
+    session_callbacks = (
+        f"src:act:filters:{TOKEN}",
+        f"src:nav:retry:{TOKEN}",
+        f"src:flt:price:{TOKEN}",
+        f"src:clr:price:{TOKEN}",
+        f"src:pcur:RUB:{TOKEN}",
+        f"src:punit:RUB:MONTH:{TOKEN}",
+        f"src:pbnd:back:{TOKEN}",
+    )
+    for raw in session_callbacks:
+        assert len(raw.encode("utf-8")) <= 36
+    assert len(f"src:punit:RUB:MONTH:{TOKEN}".encode()) == 36
+    assert parse_filter_callback(f"src:punit:RUB:MONTH:{TOKEN}") == [
+        "punit",
+        "RUB",
+        "MONTH",
+        TOKEN,
+    ]
+    oversized = "src:flt:" + "a" * 57
+    assert len(oversized.encode("utf-8")) == 65
+    assert parse_callback(oversized) is None
+    assert parse_filter_callback(oversized) is None
+
+
+async def test_twelve_search_states_and_session_with_draft_resets_offset() -> None:
+    from telegram_gateway.bot.search_context import (
+        CURRENCY_PERIOD_STATE,
+        PASSIVE_STATES,
+        PERIOD_STATE_CURRENCY,
+        SEARCH_STATES,
+        is_search_state,
+    )
+
+    expected_names = (
+        "active",
+        "results",
+        "results_error",
+        "detail",
+        "awaiting_keyword",
+        "choosing_currency",
+        "choosing_period_rub",
+        "choosing_period_usd",
+        "choosing_period_eur",
+        "price_menu",
+        "awaiting_min_price",
+        "awaiting_max_price",
+    )
+    all_states = {getattr(SearchStates, name) for name in expected_names}
+    assert len(SEARCH_STATES) == 12
+    assert SEARCH_STATES == frozenset(state.state for state in all_states)
+    assert len(PASSIVE_STATES) == 9
+    assert {
+        SearchStates.awaiting_keyword,
+        SearchStates.awaiting_min_price,
+        SearchStates.awaiting_max_price,
+    }.isdisjoint(PASSIVE_STATES)
+    assert set(CURRENCY_PERIOD_STATE) == {Currency.RUB, Currency.USD, Currency.EUR}
+    assert {
+        state.state: cur for cur, state in CURRENCY_PERIOD_STATE.items()
+    } == PERIOD_STATE_CURRENCY
+    for state in all_states:
+        assert is_search_state(state.state) is True
+    assert is_search_state(None) is False
+    assert is_search_state("DraftStates:waiting_text") is False
+
+    storage = MemoryStorage()
+    key = StorageKey(bot_id=1, chat_id=ACTOR.telegram_user_id, user_id=42)
+    fsm = FSMContext(storage=storage, key=key)
+    session = _combined_session(offset=15, has_more=True)
+    expected_keys = set(session.to_storage())
+
+    await session.save(fsm, SearchStates.detail)
+    assert await fsm.get_state() == SearchStates.detail.state
+    assert set(await fsm.get_data()) == expected_keys
+
+    same_city_draft = replace(session.draft, keyword="новая дрель")
+    updated = session.with_draft(same_city_draft)
+    assert updated.token != session.token
+    assert updated.draft == same_city_draft
+    assert updated.city_label == CITY_LABEL
+    assert updated.offset == 0
+    assert updated.has_more is False
+
+    other_city = UUID("00000000-0000-4000-8000-0000000000ef")
+    cleared_city = session.with_draft(replace(session.draft, city_id=other_city))
+    assert cleared_city.city_label is None
+    assert cleared_city.offset == 0
+    assert cleared_city.has_more is False

@@ -132,6 +132,12 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+def _search_state(name: str) -> State:
+    value = getattr(SearchStates, name)
+    assert isinstance(value, State)
+    return value
+
+
 def _combined_draft(user_id: int = ACTOR.telegram_user_id) -> SearchDraft:
     return SearchDraft(
         telegram_user_id=user_id,
@@ -678,6 +684,7 @@ async def test_token_rotation_back_detail_roundtrip_reset_and_exit_isolation() -
     # Running search rotates the session token; replaying t0 is rejected.
     await chat.feed(callback=f"src:act:run:{t0}")
     assert not chat.photos
+    assert await chat.state.get_state() == _search_state("results").state
     t1 = str((await chat.state.get_data())["token"])
     assert t1 != t0
     await chat.feed(callback=f"src:act:run:{t0}")
@@ -688,6 +695,7 @@ async def test_token_rotation_back_detail_roundtrip_reset_and_exit_isolation() -
     # Pagination forward rotates token; replaying t1 is rejected.
     await chat.feed(callback=f"src:nav:next:{t1}")
     assert not chat.photos
+    assert await chat.state.get_state() == _search_state("results").state
     t2 = str((await chat.state.get_data())["token"])
     assert t2 != t1
     await chat.feed(callback=f"src:nav:next:{t1}")
@@ -697,6 +705,7 @@ async def test_token_rotation_back_detail_roundtrip_reset_and_exit_isolation() -
     # Positive pagination back (offset 5 -> 0) preserves combined filters.
     await chat.feed(callback=f"src:nav:back:{t2}")
     assert not chat.photos
+    assert await chat.state.get_state() == _search_state("results").state
     assert search_port.calls[2] == (ACTOR, combined.with_exact_prices(), 0)
     back_state = SearchSession.load(ACTOR, await chat.state.get_data())
     assert back_state is not None
@@ -711,6 +720,7 @@ async def test_token_rotation_back_detail_roundtrip_reset_and_exit_isolation() -
     t2c = str((await chat.state.get_data())["token"])
     await chat.feed(callback=f"src:open:{LISTING_ID.hex}")
     assert not chat.photos
+    assert await chat.state.get_state() == _search_state("detail").state
     t3 = str((await chat.state.get_data())["token"])
     assert t3 != t2c
     assert f"src:nav:retry:{t3}" in chat.buttons()
@@ -721,6 +731,7 @@ async def test_token_rotation_back_detail_roundtrip_reset_and_exit_isolation() -
     # "К результатам" from detail runs fresh read at offset=5 preserving combined draft.
     await chat.feed(callback=f"src:nav:retry:{t3}")
     assert not chat.photos
+    assert await chat.state.get_state() == _search_state("results").state
     assert search_port.calls[4] == (ACTOR, combined.with_exact_prices(), 5)
     after_return = SearchSession.load(ACTOR, await chat.state.get_data())
     assert after_return is not None
@@ -867,7 +878,7 @@ async def test_repeated_stateless_opens_uniform_not_found_and_non_auth_errors() 
         await chat.feed(callback=f"src:open:{LISTING_ID.hex}")
         assert len(chat.answers) == 1 and chat.answers[0].text is None
         assert not chat.photos
-        assert await chat.state.get_state() == SearchStates.active.state
+        assert await chat.state.get_state() == _search_state("detail").state
         reloaded = SearchSession.load(ACTOR, await chat.state.get_data())
         assert reloaded is not None
         assert reloaded.draft == combined
@@ -910,12 +921,14 @@ async def test_failed_page_retry_targets_intended_offset_and_keeps_filters() -> 
 
     await chat.feed(callback=f"src:act:run:{seeded.token}")
     assert not chat.photos
+    assert await chat.state.get_state() == _search_state("results").state
     t1 = str((await chat.state.get_data())["token"])
     assert search_port.calls[0] == (ACTOR, combined.with_exact_prices(), 0)
 
     # Next page fails at offset=5 -> preserves filters & intended offset=5.
     await chat.feed(callback=f"src:nav:next:{t1}")
     assert not chat.photos
+    assert await chat.state.get_state() == _search_state("results_error").state
     t2 = str((await chat.state.get_data())["token"])
     assert "временно недоступен" in chat.messages[0].text
     assert SECRET_KEYWORD not in chat.all_texts()
@@ -930,6 +943,7 @@ async def test_failed_page_retry_targets_intended_offset_and_keeps_filters() -> 
     # Explicit retry re-runs at the failed intended offset=5 (not offset=0).
     await chat.feed(callback=f"src:nav:retry:{t2}")
     assert not chat.photos
+    assert await chat.state.get_state() == _search_state("results").state
     assert search_port.calls[2] == (ACTOR, combined.with_exact_prices(), 5)
     assert "Найденные объявления" in chat.messages[0].text
     reloaded = SearchSession.load(ACTOR, await chat.state.get_data())
@@ -983,13 +997,18 @@ async def test_empty_page_cap_and_invalid_transitions_preserve_filters() -> None
     assert f"src:nav:next:{t1}" not in chat.buttons()
     assert f"src:nav:back:{t1}" not in chat.buttons()
 
-    # Invalid transitions (next when has_more=False, back at offset=0) preserve filters
-    # without issuing a Marketplace call.
+    # Unoffered pagination (next when has_more=False, back at offset=0) is rejected
+    # as stale with unchanged token/filters and zero Marketplace calls.
+    assert await chat.state.get_state() == _search_state("results").state
     await chat.feed(callback=f"src:nav:next:{t1}")
-    t2 = str((await chat.state.get_data())["token"])
-    assert "недоступна" in chat.messages[0].text.lower()
-    await chat.feed(callback=f"src:nav:back:{t2}")
-    assert "недоступна" in chat.messages[0].text.lower()
+    assert len(chat.answers) == 1 and chat.answers[0].text
+    assert "устарела" in chat.answers[0].text or "недоступна" in chat.answers[0].text
+    assert not chat.messages
+    assert (await chat.state.get_data())["token"] == t1
+    await chat.feed(callback=f"src:nav:back:{t1}")
+    assert len(chat.answers) == 1 and chat.answers[0].text
+    assert "устарела" in chat.answers[0].text or "недоступна" in chat.answers[0].text
+    assert not chat.messages
     assert len(search_port.calls) == 1
     after_invalid = SearchSession.load(ACTOR, await chat.state.get_data())
     assert after_invalid is not None
@@ -997,6 +1016,7 @@ async def test_empty_page_cap_and_invalid_transitions_preserve_filters() -> None
     assert after_invalid.city_label == CITY_LABEL
     assert after_invalid.offset == 0
     assert after_invalid.has_more is False
+    assert after_invalid.token == t1
 
     # 1,000-result cap (valid 3 km buckets within 10 km radius) omits Next.
     near_cap = SearchSession(
@@ -1007,9 +1027,10 @@ async def test_empty_page_cap_and_invalid_transitions_preserve_filters() -> None
         offset=995,
         has_more=False,
     )
-    await near_cap.save(chat.state)
+    await near_cap.save(chat.state, _search_state("results"))
     await chat.feed(callback=f"src:nav:retry:{near_cap.token}")
     assert not chat.photos
+    assert await chat.state.get_state() == _search_state("results").state
     cap_state = SearchSession.load(ACTOR, await chat.state.get_data())
     assert cap_state is not None
     assert cap_state.draft == filtered
@@ -1095,7 +1116,7 @@ async def test_mid_session_authorization_revocation_back_and_retry(
         offset=5,
         has_more=True,
     )
-    await seeded.save(chat.state)
+    await seeded.save(chat.state, _search_state("results"))
     control = f"src:nav:{action}:{seeded.token}"
 
     await chat.feed(callback=control)
@@ -1453,17 +1474,19 @@ async def test_asgi_search_free_restricted_radius_and_rate_limits(
             )
 
             # Non-radius LISTING_SEARCH hits 30/60s fail-closed without retries
-            # (1 search already consumed -> 29 more succeed, 31st returns 429).
+            # (1 already consumed -> 29 succeed via results refresh, 31st 429).
+            assert await chat.state.get_state() == _search_state("results").state
             tok = str((await chat.state.get_data())["token"])
             for _ in range(29):
-                await chat.feed(callback=f"src:act:run:{tok}")
+                await chat.feed(callback=f"src:nav:retry:{tok}")
                 assert transport.statuses[-1] == 200
                 tok = str((await chat.state.get_data())["token"])
             before_search_limit = len(transport.statuses)
-            await chat.feed(callback=f"src:act:run:{tok}")
+            await chat.feed(callback=f"src:nav:retry:{tok}")
             assert len(transport.statuses) == before_search_limit + 1
             assert transport.statuses[-1] == 429
             assert "слишком часто" in chat.messages[0].text.lower()
+            assert await chat.state.get_state() == _search_state("results_error").state
 
             # Same-window quota independence (no clock advance): radius quota 5/60s
             # remains available after plain LISTING_SEARCH exhaustion.
@@ -1485,10 +1508,16 @@ async def test_asgi_search_free_restricted_radius_and_rate_limits(
             await radius_session.save(chat.state)
 
             rad_tok = radius_session.token
-            for _ in range(5):
-                await chat.feed(callback=f"src:act:run:{rad_tok}")
+            for attempt in range(5):
+                cb = (
+                    f"src:act:run:{rad_tok}"
+                    if attempt == 0
+                    else f"src:nav:retry:{rad_tok}"
+                )
+                await chat.feed(callback=cb)
                 assert transport.statuses[-1] == 200
                 assert not chat.photos
+                assert await chat.state.get_state() == _search_state("results").state
                 body = chat.all_texts()
                 assert "Фотоаппарат Sony" in body
                 assert "Самокат без координат" not in body
@@ -1501,11 +1530,11 @@ async def test_asgi_search_free_restricted_radius_and_rate_limits(
                 rad_tok = str((await chat.state.get_data())["token"])
 
             before_count = len(transport.statuses)
-            await chat.feed(callback=f"src:act:run:{rad_tok}")
+            await chat.feed(callback=f"src:nav:retry:{rad_tok}")
             assert len(transport.statuses) == before_count + 1
             assert transport.statuses[-1] == 429
             assert "слишком часто" in chat.messages[0].text.lower()
-            assert await chat.state.get_state() == SearchStates.active.state
+            assert await chat.state.get_state() == _search_state("results_error").state
 
             # Advance window once, trigger limiter outage -> verify BOTH radius 503
             # and ordinary non-radius search 503 without retries or cached items.
@@ -1514,10 +1543,11 @@ async def test_asgi_search_free_restricted_radius_and_rate_limits(
 
             rad_outage_tok = str((await chat.state.get_data())["token"])
             before_rad_outage = len(transport.statuses)
-            await chat.feed(callback=f"src:act:run:{rad_outage_tok}")
+            await chat.feed(callback=f"src:nav:retry:{rad_outage_tok}")
             assert len(transport.statuses) == before_rad_outage + 1
             assert transport.statuses[-1] == 503
             assert not chat.photos
+            assert await chat.state.get_state() == _search_state("results_error").state
             assert "временно недоступен" in chat.messages[0].text
             rad_outage_text = chat.all_texts()
             assert "Фотоаппарат Sony" not in rad_outage_text
@@ -1600,6 +1630,7 @@ async def test_asgi_detail_auth_revocation_visibility_and_30_per_60s_limit() -> 
 
         await chat.feed(callback=open_cb)
         assert not chat.photos
+        assert await chat.state.get_state() == _search_state("detail").state
         header = chat.messages[0].text
         assert f"<code>{listing_id}</code>" in header
         assert "Создано:" in header and "Обновлено:" in header
@@ -1779,6 +1810,7 @@ async def test_mock_transport_detail_and_search_503_map_unavailable_without_leak
             assert len(requests) == before_reqs + 1
             assert observer.error_codes == [Code.UNAVAILABLE, Code.UNAVAILABLE]
             assert not chat.photos
+            assert await chat.state.get_state() == _search_state("results_error").state
             assert (
                 chat.messages[0].text
                 == "Поиск временно недоступен. Повторите попытку позже."
