@@ -289,6 +289,21 @@ def _core_import_guard_config() -> tuple[
                 {"AuthorizationDeniedError"}
             ),
         },
+        application / "saved_search_boundary_checks.py": {
+            "marketplace.identity.domain.values": frozenset(
+                {"TelegramUserId", "TrustedTelegramIdentity", "UserId"}
+            ),
+            "marketplace.identity.domain.legal": frozenset(
+                {
+                    "PrivacyNoticeAcknowledgment",
+                    "RequiredLegalVersions",
+                    "TermsOfServiceAcceptance",
+                }
+            ),
+            "marketplace.identity.domain.user": frozenset(
+                {"RegisteredUser", "RegistrationState"}
+            ),
+        },
     }
     return source, saved_search_path, identity_imports, allowed_symbols
 
@@ -546,6 +561,33 @@ def test_saved_search_domain_import_exception_is_strictly_scoped(
             ")\n",
             None,
         ),
+        # Positive exact-symbol probes (SAV-02a2a2 boundary checks exceptions).
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.values import (\n"
+            "    TelegramUserId,\n"
+            "    TrustedTelegramIdentity,\n"
+            "    UserId,\n"
+            ")\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.legal import (\n"
+            "    PrivacyNoticeAcknowledgment,\n"
+            "    RequiredLegalVersions,\n"
+            "    TermsOfServiceAcceptance,\n"
+            ")\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.user import (\n"
+            "    RegisteredUser,\n"
+            "    RegistrationState,\n"
+            ")\n",
+            None,
+        ),
         # Preserved detail.py and search.py regression probes.
         (
             "marketplace/discovery/application/detail.py",
@@ -770,6 +812,190 @@ def test_saved_search_domain_import_exception_is_strictly_scoped(
             "marketplace/discovery/application/saved_search_ports.py",
             "import fastapi\n",
             "fastapi",
+        ),
+        # Negative probes for saved_search_boundary_checks.py (wildcard, bare,
+        # extra/unrelated symbols, forbidden modules, relative imports).
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.values import *\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.legal import *\n",
+            "marketplace.identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.user import *\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "import marketplace.identity.domain.values\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "import marketplace.identity.domain.legal\n",
+            "marketplace.identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "import marketplace.identity.domain.user\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "import uuid, marketplace.identity.domain.user\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.values import ActorMismatchError\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.values import IdentityValidationError\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.values import (\n"
+            "    UserId,\n"
+            "    normalize_phone,\n"
+            ")\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.legal import (\n"
+            "    DirectContactDisclosureRecord,\n"
+            ")\n",
+            "marketplace.identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.legal import (\n"
+            "    RequiredLegalVersions,\n"
+            "    normalize_policy_version,\n"
+            ")\n",
+            "marketplace.identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.user import register_user\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.user import (\n"
+            "    RegisteredUser,\n"
+            "    registration_state,\n"
+            ")\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    AuthorizationDeniedError,\n"
+            ")\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.application.authorization import (\n"
+            "    require_current_actor,\n"
+            ")\n",
+            "marketplace.identity.application.authorization",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            "marketplace.identity.domain.permissions",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.domain.rate_limits import RateLimitAction\n",
+            "marketplace.identity.domain.rate_limits",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from ...identity.domain.values import TelegramUserId\n",
+            "relative:...identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from ...identity.domain.legal import RequiredLegalVersions\n",
+            "relative:...identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from ...identity.domain.user import RegisteredUser\n",
+            "relative:...identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "import fastapi\n",
+            "fastapi",
+        ),
+        # Negative cross-file probes confirming boundary-only symbols stay excluded.
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.values import TelegramUserId\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.user import RegistrationState\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.domain.values import TelegramUserId\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.domain.user import RegistrationState\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/catalog.py",
+            "from marketplace.identity.domain.values import TelegramUserId\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/catalog.py",
+            "from marketplace.identity.domain.legal import RequiredLegalVersions\n",
+            "marketplace.identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/application/catalog.py",
+            "from marketplace.identity.domain.user import RegisteredUser\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/catalog.py",
+            "from marketplace.identity.domain.user import RegistrationState\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.domain.values import TelegramUserId\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.domain.user import RegistrationState\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.discovery.application.saved_search_boundary_checks "
+            "import validate_trusted_actor\n",
+            "marketplace.discovery.application.saved_search_boundary_checks",
         ),
     ],
 )
