@@ -444,6 +444,30 @@ async def test_filter_hub_escapes_html_and_hides_coordinates_city_id_and_token()
     ]
 
 
+async def test_filter_hub_renders_city_button_only_when_city_enabled() -> None:
+    session = _combined_session()
+
+    msg_wired, ans_wired = _make_message()
+    await show_filter_hub(msg_wired, session, city_enabled=True)
+    wired_sent = _sent_messages(ans_wired)
+    assert len(wired_sent) == 1
+    assert _buttons(wired_sent[0][1]) == [
+        ("Ключевые слова", f"src:flt:kw:{TOKEN}"),
+        ("Город", f"src:flt:city:{TOKEN}"),
+        ("Цена", f"src:flt:price:{TOKEN}"),
+        ("Найти объявления", f"src:act:run:{TOKEN}"),
+        ("Сбросить фильтры", f"src:act:reset:{TOKEN}"),
+        ("Отменить поиск", f"src:act:cancel:{TOKEN}"),
+        ("В главное меню", f"src:act:menu:{TOKEN}"),
+    ]
+
+    msg_unwired, ans_unwired = _make_message()
+    await show_filter_hub(msg_unwired, session, city_enabled=False)
+    unwired_sent = _sent_messages(ans_unwired)
+    assert len(unwired_sent) == 1
+    assert all(cb != f"src:flt:city:{TOKEN}" for _, cb in _buttons(unwired_sent[0][1]))
+
+
 async def test_filter_hub_escapes_notice_and_renders_city_without_label() -> None:
     message, answer = _make_message()
     session = replace(_combined_session(), city_label=None)
@@ -850,7 +874,9 @@ def test_callback_byte_limits_session_36_stateless_41_and_telegram_64() -> None:
     assert parse_filter_callback(oversized) is None
 
 
-async def test_twelve_search_states_and_session_with_draft_resets_offset() -> None:
+async def test_fifteen_search_states_and_session_with_draft_resets_offset() -> None:
+    from aiogram.fsm.state import State
+
     from telegram_gateway.bot.search_context import (
         CURRENCY_PERIOD_STATE,
         PASSIVE_STATES,
@@ -872,16 +898,29 @@ async def test_twelve_search_states_and_session_with_draft_resets_offset() -> No
         "price_menu",
         "awaiting_min_price",
         "awaiting_max_price",
+        "awaiting_city_query",
+        "choosing_city",
+        "city_error",
     )
-    all_states = {getattr(SearchStates, name) for name in expected_names}
-    assert len(SEARCH_STATES) == 12
+    resolved: dict[str, State] = {}
+    for name in expected_names:
+        state_obj = getattr(SearchStates, name, None)
+        assert isinstance(state_obj, State), f"Missing SearchStates.{name}"
+        resolved[name] = state_obj
+    all_states = set(resolved.values())
+    assert len(SEARCH_STATES) == 15
     assert SEARCH_STATES == frozenset(state.state for state in all_states)
-    assert len(PASSIVE_STATES) == 9
+    assert len(PASSIVE_STATES) == 11
     assert {
-        SearchStates.awaiting_keyword,
-        SearchStates.awaiting_min_price,
-        SearchStates.awaiting_max_price,
+        resolved["awaiting_keyword"],
+        resolved["awaiting_min_price"],
+        resolved["awaiting_max_price"],
+        resolved["awaiting_city_query"],
     }.isdisjoint(PASSIVE_STATES)
+    assert {
+        resolved["choosing_city"],
+        resolved["city_error"],
+    } <= set(PASSIVE_STATES)
     assert set(CURRENCY_PERIOD_STATE) == {Currency.RUB, Currency.USD, Currency.EUR}
     assert {
         state.state: cur for cur, state in CURRENCY_PERIOD_STATE.items()
