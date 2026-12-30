@@ -9,8 +9,15 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from telegram_gateway.bot import rendering as ui
+from telegram_gateway.bot import search_filter_rendering as filter_render
+from telegram_gateway.bot import search_filters as filters
 from telegram_gateway.bot import search_rendering as render
-from telegram_gateway.bot.search_context import SearchSession, SearchStates
+from telegram_gateway.bot.search_context import (
+    PASSIVE_STATES,
+    SearchSession,
+    SearchStates,
+    is_search_state,
+)
 from telegram_gateway.discovery.application.deep_link import PublicListingDetailPort
 from telegram_gateway.discovery.application.search import (
     Navigation,
@@ -53,10 +60,18 @@ def create_search_router(
     )
     router.message.register(
         _ignore_message,
-        StateFilter(SearchStates.active),
+        StateFilter(*PASSIVE_STATES),
         ~CommandStart(),
         _trusted_message,
     )
+    for st, handler in (
+        (SearchStates.awaiting_keyword, filters.handle_keyword_message),
+        (SearchStates.awaiting_min_price, filters.handle_min_price_message),
+        (SearchStates.awaiting_max_price, filters.handle_max_price_message),
+    ):
+        router.message.register(
+            handler, StateFilter(st), ~CommandStart(), _trusted_message
+        )
     return router
 
 
@@ -66,6 +81,7 @@ class _Step:
     message: Message
     state: FSMContext
     actor: Actor
+    raw_state: str | None
     in_search: bool
 
 
@@ -82,16 +98,16 @@ class _SearchHandlers:
         if actor is None or not isinstance(message, Message):
             return
         raw = query.data or ""
-        in_search = raw_state == SearchStates.active.state
+        in_search = is_search_state(raw_state)
         if raw_state is not None and not in_search:
             await query.answer(_UNAVAILABLE)
             return
-        step = _Step(query, message, state, actor, in_search)
+        step = _Step(query, message, state, actor, raw_state, in_search)
         if raw == _ENTRY:
             await query.answer()
             await self._enter(step)
             return
-        parts = render.parse_callback(raw)
+        parts = render.parse_callback(raw) or filter_render.parse_filter_callback(raw)
         if parts is None:
             await query.answer(_UNAVAILABLE)
             return
@@ -163,11 +179,18 @@ class _SearchHandlers:
             await step.query.answer()
             await render.show_expired(step.message)
             return
-        if session.token != parts[2]:
+        if session.token != parts[-1] or not filters.is_allowed_callback(
+            step.raw_state, session, parts
+        ):
             await step.query.answer(_STALE)
             return
         await step.query.answer()
-        await self._dispatch_session(step, session, parts[0], parts[1])
+        if parts[0] in {"act", "nav"}:
+            await self._dispatch_session(step, session, parts[0], parts[1])
+        else:
+            await filters.handle_filter_callback(
+                step.message, step.state, session, parts
+            )
 
     async def _dispatch_session(
         self, step: _Step, session: SearchSession, kind: str, action: str
@@ -203,7 +226,10 @@ class _SearchHandlers:
             await render.show_auth_error(step.message, view.message)
             return
         updated = session.with_view_state(view.state)
-        await updated.save(step.state)
+        target = (
+            SearchStates.results if view.error is None else SearchStates.results_error
+        )
+        await updated.save(step.state, target)
         await render.show_search_results(step.message, updated, view)
 
     async def _open_detail(self, step: _Step, listing_id: UUID) -> None:
@@ -215,7 +241,7 @@ class _SearchHandlers:
                 return
             if session is not None:
                 session = session.rotate()
-                await session.save(step.state)
+                await session.save(step.state, SearchStates.detail)
         try:
             item = await self.detail.get_public_listing_detail(
                 step.actor, listing_id, correlation_id=active_correlation_id()

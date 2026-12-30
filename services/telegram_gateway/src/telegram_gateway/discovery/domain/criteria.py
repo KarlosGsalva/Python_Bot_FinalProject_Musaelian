@@ -30,12 +30,20 @@ def single_line(text: str) -> bool:
     )
 
 
-def _valid_keyword(raw: str) -> bool:
+def normalize_keyword(raw: str) -> str | None:
+    """Apply authoritative SRC-003 keyword validation and normalization."""
     if type(raw) is not str or len(raw) > 256 or not single_line(raw):
-        return False
+        return None
     folded = normalize("NFC", raw).casefold()
     words = normalize("NFC", folded).replace("ё", "е").split()
-    return len(words) <= 8 and 2 <= len(" ".join(words)) <= 100
+    normalized = " ".join(words)
+    if len(words) > 8 or not 2 <= len(normalized) <= 100:
+        return None
+    return normalized
+
+
+def _valid_keyword(raw: str) -> bool:
+    return normalize_keyword(raw) is not None
 
 
 def _exact(value: object, scale: int) -> TypeGuard[Decimal]:

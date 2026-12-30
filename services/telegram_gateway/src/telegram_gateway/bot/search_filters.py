@@ -1,0 +1,297 @@
+"""Per-screen callback permissions and structured keyword/price filter entry."""
+
+import re
+from dataclasses import replace
+from decimal import Context, Decimal
+
+from aiogram.fsm.context import FSMContext
+from aiogram.types import Message
+
+from telegram_gateway.bot import rendering as ui
+from telegram_gateway.bot import search_filter_rendering as filter_render
+from telegram_gateway.bot import search_rendering as render
+from telegram_gateway.bot.search_context import (
+    CURRENCY_PERIOD_STATE,
+    PERIOD_STATE_CURRENCY,
+    SEARCH_STATES,
+    SearchSession,
+    SearchStates,
+)
+from telegram_gateway.discovery.domain.criteria import (
+    SearchDraft,
+    SearchSort,
+    single_line,
+    valid_amount,
+)
+from telegram_gateway.identity.contract import GatewayContractErrorCode as Code
+from telegram_gateway.listings.draft_values import (
+    GatewayCurrency,
+    GatewayRentalPeriodUnit,
+)
+
+S = SearchStates
+_PRICE_RE = re.compile(r"[0-9]+(?:[.,][0-9]{1,2})?", re.ASCII)
+_PRICE_CTX = Context(prec=18)
+_KW_ERROR = "Введите до 8 слов в одну строку, от 2 до 100 символов после обработки."
+_PRICE_ERROR = (
+    "Проверьте цену. Укажите сумму от нуля с точностью до двух знаков после запятой."
+)
+_NEED_UNIT = "Сначала выберите валюту и период аренды."
+_PRICE_SORT_RESET = "Фильтр цены сброшен, сортировка возвращена к «Сначала новые»."
+
+_PERIOD_STATES = frozenset(PERIOD_STATE_CURRENCY)
+_CORE_STATES = frozenset(
+    (S.active.state, S.results.state, S.results_error.state, S.detail.state)
+)
+_SUB_STATES = SEARCH_STATES - _CORE_STATES
+_ACT_ALLOWED: dict[str, frozenset[str | None]] = {
+    "run": frozenset((S.active.state,)),
+    "reset": frozenset((S.active.state, S.results.state, S.results_error.state)),
+    "filters": SEARCH_STATES - frozenset((S.active.state,)),
+    "cancel": _SUB_STATES | frozenset((S.active.state,)),
+    "menu": _CORE_STATES,
+}
+
+
+def _has_unit(draft: SearchDraft) -> bool:
+    return draft.currency is not None and draft.period_unit is not None
+
+
+def _allowed_nav(raw_state: str | None, session: SearchSession, action: str) -> bool:
+    if action == "retry":
+        return raw_state in (S.results.state, S.results_error.state, S.detail.state)
+    if raw_state != S.results.state:
+        return False
+    return session.offset > 0 if action == "back" else session.has_more
+
+
+def _allowed_clear(raw_state: str | None, draft: SearchDraft, target: str) -> bool:
+    if target == "kw":
+        return raw_state == S.awaiting_keyword.state and draft.keyword is not None
+    if not _has_unit(draft):
+        return False
+    if target == "price":
+        return raw_state in (S.choosing_currency.state, S.price_menu.state)
+    if raw_state != S.price_menu.state:
+        return False
+    return (
+        draft.min_price is not None if target == "pmin" else draft.max_price is not None
+    )
+
+
+def _allowed_pbnd(raw_state: str | None, draft: SearchDraft, target: str) -> bool:
+    if target == "unit":
+        return raw_state in _PERIOD_STATES or raw_state == S.price_menu.state
+    if not _has_unit(draft):
+        return False
+    if target == "back":
+        return raw_state in (S.awaiting_min_price.state, S.awaiting_max_price.state)
+    return raw_state == S.price_menu.state
+
+
+def is_allowed_callback(
+    raw_state: str | None, session: SearchSession, parts: list[str]
+) -> bool:
+    if raw_state == S.price_menu.state and not _has_unit(session.draft):
+        return False
+    kind, action = parts[0], parts[1]
+    if kind == "act":
+        return raw_state in _ACT_ALLOWED.get(action, frozenset())
+    if kind == "nav":
+        return _allowed_nav(raw_state, session, action)
+    if kind == "flt":
+        return raw_state == S.active.state
+    if kind == "clr":
+        return _allowed_clear(raw_state, session.draft, action)
+    if kind == "pcur":
+        return raw_state == S.choosing_currency.state
+    if kind == "punit":
+        expected = PERIOD_STATE_CURRENCY.get(raw_state or "")
+        return expected is not None and action == expected.value
+    if kind == "pbnd":
+        return _allowed_pbnd(raw_state, session.draft, action)
+    return False
+
+
+def parse_price_input(raw: str) -> Decimal | None:
+    if type(raw) is not str or len(raw) > 64 or not single_line(raw):
+        return None
+    if _PRICE_RE.fullmatch(raw) is None:
+        return None
+    value = Decimal(raw.replace(",", "."))
+    if not valid_amount(value):
+        return None
+    if value.is_zero():
+        return Decimal("0.00")
+    return value.quantize(Decimal("0.01"), context=_PRICE_CTX)
+
+
+async def _show_hub(
+    message: Message,
+    state: FSMContext,
+    session: SearchSession,
+    notice: str | None = None,
+) -> None:
+    await session.save(state, S.active)
+    await render.show_filter_hub(message, session, notice=notice)
+
+
+async def _show_price(
+    message: Message, state: FSMContext, session: SearchSession
+) -> None:
+    await session.save(state, S.price_menu)
+    await filter_render.show_price_menu(message, session)
+
+
+async def _handle_clear(
+    message: Message, state: FSMContext, session: SearchSession, target: str
+) -> None:
+    if target == "kw":
+        await _show_hub(
+            message, state, session.with_draft(replace(session.draft, keyword=None))
+        )
+        return
+    if target == "price":
+        reset_sort = session.draft.sort in (SearchSort.PRICE_ASC, SearchSort.PRICE_DESC)
+        draft = replace(
+            session.draft,
+            currency=None,
+            period_unit=None,
+            min_price=None,
+            max_price=None,
+            sort=SearchSort.NEWEST if reset_sort else session.draft.sort,
+        )
+        notice = _PRICE_SORT_RESET if reset_sort else None
+        await _show_hub(message, state, session.with_draft(draft), notice)
+        return
+    draft = (
+        replace(session.draft, min_price=None)
+        if target == "pmin"
+        else replace(session.draft, max_price=None)
+    )
+    await _show_price(message, state, session.with_draft(draft))
+
+
+async def _handle_pbnd(
+    message: Message, state: FSMContext, session: SearchSession, target: str
+) -> None:
+    rotated = session.rotate()
+    if target == "unit":
+        await rotated.save(state, S.choosing_currency)
+        await filter_render.show_currency_picker(message, rotated)
+    elif target == "back":
+        await _show_price(message, state, rotated)
+    else:
+        is_max = target == "max"
+        await rotated.save(
+            state, S.awaiting_max_price if is_max else S.awaiting_min_price
+        )
+        await filter_render.show_price_bound_prompt(message, rotated, is_max=is_max)
+
+
+async def handle_filter_callback(
+    message: Message, state: FSMContext, session: SearchSession, parts: list[str]
+) -> None:
+    kind, action = parts[0], parts[1]
+    if kind == "flt" and action == "kw":
+        rotated = session.rotate()
+        await rotated.save(state, S.awaiting_keyword)
+        await filter_render.show_keyword_prompt(message, rotated)
+    elif kind == "flt":
+        target = "back" if _has_unit(session.draft) else "unit"
+        await _handle_pbnd(message, state, session, target)
+    elif kind == "clr":
+        await _handle_clear(message, state, session, action)
+    elif kind == "pcur":
+        currency = GatewayCurrency(action)
+        rotated = session.rotate()
+        await rotated.save(state, CURRENCY_PERIOD_STATE[currency])
+        await filter_render.show_period_picker(message, rotated, currency)
+    elif kind == "punit":
+        cur, unit = GatewayCurrency(action), GatewayRentalPeriodUnit(parts[2])
+        if session.draft.currency is cur and session.draft.period_unit is unit:
+            updated = session.rotate()
+        else:
+            updated = session.with_draft(
+                replace(
+                    session.draft,
+                    currency=cur,
+                    period_unit=unit,
+                    min_price=None,
+                    max_price=None,
+                )
+            )
+        await _show_price(message, state, updated)
+    else:
+        await _handle_pbnd(message, state, session, action)
+
+
+async def _load_message_session(
+    message: Message, state: FSMContext
+) -> SearchSession | None:
+    actor = ui.extract_trusted_actor(message)
+    if actor is None:
+        return None
+    data = await state.get_data()
+    if SearchSession.has_wrong_actor(actor, data):
+        await state.clear()
+        await render.show_detail_error(message, Code.ACTOR_MISMATCH)
+        return None
+    session = SearchSession.load(actor, data)
+    if session is None:
+        await state.clear()
+        await render.show_expired(message)
+    return session
+
+
+async def handle_keyword_message(message: Message, state: FSMContext) -> None:
+    session = await _load_message_session(message, state)
+    if session is None:
+        return
+    raw = message.text
+    candidate = None if raw is None else replace(session.draft, keyword=raw)
+    error = _KW_ERROR if candidate is None else candidate.correction_hint()
+    if candidate is None or error is not None:
+        rotated = session.rotate()
+        await rotated.save(state, S.awaiting_keyword)
+        await filter_render.show_keyword_prompt(message, rotated, error=error)
+        return
+    await _show_hub(message, state, session.with_draft(candidate))
+
+
+async def _handle_price_message(
+    message: Message, state: FSMContext, *, is_max: bool
+) -> None:
+    session = await _load_message_session(message, state)
+    if session is None:
+        return
+    if not _has_unit(session.draft):
+        await _show_hub(message, state, session.rotate(), _NEED_UNIT)
+        return
+    amount = None if message.text is None else parse_price_input(message.text)
+    if amount is None:
+        candidate, error = None, _PRICE_ERROR
+    else:
+        d = session.draft
+        candidate = (
+            replace(d, max_price=amount) if is_max else replace(d, min_price=amount)
+        )
+        error = candidate.correction_hint()
+    if candidate is None or error is not None:
+        rotated = session.rotate()
+        await rotated.save(
+            state, S.awaiting_max_price if is_max else S.awaiting_min_price
+        )
+        await filter_render.show_price_bound_prompt(
+            message, rotated, is_max=is_max, error=error
+        )
+        return
+    await _show_price(message, state, session.with_draft(candidate))
+
+
+async def handle_min_price_message(message: Message, state: FSMContext) -> None:
+    await _handle_price_message(message, state, is_max=False)
+
+
+async def handle_max_price_message(message: Message, state: FSMContext) -> None:
+    await _handle_price_message(message, state, is_max=True)

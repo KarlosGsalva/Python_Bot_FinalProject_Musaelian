@@ -40,6 +40,48 @@ _KEYS = frozenset(
 
 class SearchStates(StatesGroup):
     active = State()
+    results = State()
+    results_error = State()
+    detail = State()
+    awaiting_keyword = State()
+    choosing_currency = State()
+    choosing_period_rub = State()
+    choosing_period_usd = State()
+    choosing_period_eur = State()
+    price_menu = State()
+    awaiting_min_price = State()
+    awaiting_max_price = State()
+
+
+CURRENCY_PERIOD_STATE: dict[GatewayCurrency, State] = {
+    GatewayCurrency.RUB: SearchStates.choosing_period_rub,
+    GatewayCurrency.USD: SearchStates.choosing_period_usd,
+    GatewayCurrency.EUR: SearchStates.choosing_period_eur,
+}
+PERIOD_STATE_CURRENCY: dict[str, GatewayCurrency] = {
+    s.state: cur for cur, s in CURRENCY_PERIOD_STATE.items() if s.state is not None
+}
+PASSIVE_STATES: tuple[State, ...] = (
+    SearchStates.active,
+    SearchStates.results,
+    SearchStates.results_error,
+    SearchStates.detail,
+    SearchStates.choosing_currency,
+    *CURRENCY_PERIOD_STATE.values(),
+    SearchStates.price_menu,
+)
+_INPUT_STATES = (
+    SearchStates.awaiting_keyword,
+    SearchStates.awaiting_min_price,
+    SearchStates.awaiting_max_price,
+)
+SEARCH_STATES: frozenset[str] = frozenset(
+    s.state for s in (*PASSIVE_STATES, *_INPUT_STATES) if s.state is not None
+)
+
+
+def is_search_state(raw_state: str | None) -> bool:
+    return raw_state in SEARCH_STATES
 
 
 def _fmt_dec(value: Decimal | None) -> str | None:
@@ -149,6 +191,9 @@ class SearchSession:
     def to_state(self) -> SearchState:
         return SearchState(self.draft, self.offset, self.has_more)
 
+    def with_draft(self, draft: SearchDraft) -> Self:
+        return self.with_view_state(SearchState(draft))
+
     def with_view_state(self, state: SearchState) -> Self:
         label = self.city_label if state.draft.city_id == self.draft.city_id else None
         return replace(
@@ -181,9 +226,11 @@ class SearchSession:
             "has_more": self.has_more,
         }
 
-    async def save(self, state: FSMContext) -> None:
+    async def save(
+        self, state: FSMContext, target: State = SearchStates.active
+    ) -> None:
         await state.set_data(self.to_storage())
-        await state.set_state(SearchStates.active)
+        await state.set_state(target)
 
     @classmethod
     def has_wrong_actor(cls, actor: Actor, data: Mapping[str, object]) -> bool:
