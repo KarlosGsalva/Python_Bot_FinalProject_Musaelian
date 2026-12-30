@@ -2,18 +2,21 @@
 
 import ast
 import asyncio
+import inspect
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError, dataclass, fields
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Self, cast
+from types import SimpleNamespace, TracebackType
+from typing import Self, TypeAliasType, cast, get_args, get_origin, get_type_hints
 from uuid import UUID
 
 import pytest
 
+from marketplace.discovery.application import saved_search_ports
+from marketplace.discovery.application.catalog import CityCatalogPort
 from marketplace.discovery.application.saved_search_ports import (
     ConcurrentSavedSearchUpdateError,
     SavedSearchAccessDeniedError,
@@ -52,7 +55,10 @@ from marketplace.discovery.domain.saved_search import (
     SavedSearchValidationError,
     SavedSearchValidity,
 )
-from marketplace.identity.application.ports import AuthorizationDeniedError
+from marketplace.identity.application.ports import (
+    AuthorizationDeniedError,
+    IdentityLookup,
+)
 from marketplace.identity.domain.values import UserId
 from marketplace.listings.domain.money import (
     MAX_REPRESENTABLE_AMOUNT,
@@ -457,6 +463,7 @@ def test_pure_validator_module_never_imports_ports_or_service() -> None:
     forbidden = {
         "saved_search_ports",
         "saved_searches",
+        "saved_search_service",
         "saved_search_boundary_checks",
     }
     targets = _imported_module_targets(APP_DIR / "saved_search_validation.py")
@@ -464,6 +471,144 @@ def test_pure_validator_module_never_imports_ports_or_service() -> None:
         assert not any(name in target for name in forbidden), (
             f"saved_search_validation.py must not import {target}"
         )
+
+
+def test_ports_module_never_imports_service_or_infrastructure() -> None:
+    forbidden = {
+        "saved_search_service",
+        "saved_searches",
+        "saved_search_boundary_checks",
+        "marketplace.discovery.infrastructure",
+        "marketplace.http",
+    }
+    targets = _imported_module_targets(APP_DIR / "saved_search_ports.py")
+    for target in targets:
+        assert not any(name in target for name in forbidden), (
+            f"saved_search_ports.py must not import {target}"
+        )
+    assert not any("inmemory" in attr.lower() for attr in vars(saved_search_ports)), (
+        "In-memory test doubles must live in tests/discovery/in_memory.py"
+    )
+
+
+def _require_protocol_class(name: str) -> type[object]:
+    protocol_cls = getattr(saved_search_ports, name, None)
+    assert isinstance(protocol_cls, type), f"saved_search_ports must define {name}"
+    assert getattr(protocol_cls, "_is_protocol", False) is True, (
+        f"{name} must be a typing.Protocol"
+    )
+    return protocol_cls
+
+
+def _public_protocol_members(protocol_cls: type[object]) -> set[str]:
+    return {name for name in protocol_cls.__dict__ if not name.startswith("_")}
+
+
+def test_saved_search_access_policy_protocol_contract() -> None:
+    policy_cls = _require_protocol_class("SavedSearchAccessPolicy")
+    assert _public_protocol_members(policy_cls) == {"can_create_saved_search"}
+
+    method = policy_cls.__dict__["can_create_saved_search"]
+    assert inspect.iscoroutinefunction(method)
+    assert list(inspect.signature(method).parameters) == ["self", "user_id"]
+    hints = get_type_hints(method, globalns=vars(saved_search_ports))
+    assert hints == {"user_id": UserId, "return": bool}
+
+
+def test_saved_search_repository_protocol_contract() -> None:
+    repo_cls = _require_protocol_class("SavedSearchRepository")
+    assert _public_protocol_members(repo_cls) == {"list_active_by_owner", "add"}
+
+    list_method = repo_cls.__dict__["list_active_by_owner"]
+    assert inspect.iscoroutinefunction(list_method)
+    assert list(inspect.signature(list_method).parameters) == [
+        "self",
+        "owner_user_id",
+    ]
+    assert get_type_hints(list_method, globalns=vars(saved_search_ports)) == {
+        "owner_user_id": UserId,
+        "return": tuple[SavedSearch, ...],
+    }
+
+    add_method = repo_cls.__dict__["add"]
+    assert inspect.iscoroutinefunction(add_method)
+    assert list(inspect.signature(add_method).parameters) == ["self", "saved_search"]
+    assert get_type_hints(add_method, globalns=vars(saved_search_ports)) == {
+        "saved_search": SavedSearch,
+        "return": type(None),
+    }
+
+
+def test_saved_search_unit_of_work_and_factory_protocol_contract() -> None:
+    policy_cls = _require_protocol_class("SavedSearchAccessPolicy")
+    repo_cls = _require_protocol_class("SavedSearchRepository")
+    uow_cls = _require_protocol_class("SavedSearchUnitOfWork")
+    assert _public_protocol_members(uow_cls) == {
+        "identity_lookup",
+        "access_policy",
+        "city_catalog",
+        "saved_searches",
+        "commit",
+        "rollback",
+    }
+
+    globalns = vars(saved_search_ports)
+    expected_properties: dict[str, object] = {
+        "identity_lookup": IdentityLookup,
+        "access_policy": policy_cls,
+        "city_catalog": CityCatalogPort,
+        "saved_searches": repo_cls,
+    }
+    for prop_name, expected_return in expected_properties.items():
+        descriptor = inspect.getattr_static(uow_cls, prop_name)
+        assert isinstance(descriptor, property), (
+            f"SavedSearchUnitOfWork.{prop_name} must be a read-only property"
+        )
+        assert descriptor.fget is not None
+        assert descriptor.fset is None
+        assert get_type_hints(descriptor.fget, globalns=globalns) == {
+            "return": expected_return
+        }
+
+    aenter = uow_cls.__dict__.get("__aenter__")
+    assert aenter is not None
+    assert inspect.iscoroutinefunction(aenter)
+    assert list(inspect.signature(aenter).parameters) == ["self"]
+    assert get_type_hints(aenter, globalns=globalns) == {"return": uow_cls}
+
+    aexit = uow_cls.__dict__.get("__aexit__")
+    assert aexit is not None
+    assert inspect.iscoroutinefunction(aexit)
+    assert list(inspect.signature(aexit).parameters) == [
+        "self",
+        "exc_type",
+        "exc_value",
+        "traceback",
+    ]
+    assert get_type_hints(aexit, globalns=globalns) == {
+        "exc_type": type[BaseException] | None,
+        "exc_value": BaseException | None,
+        "traceback": TracebackType | None,
+        "return": type(None),
+    }
+
+    for lifecycle_name in ("commit", "rollback"):
+        lifecycle_method = uow_cls.__dict__[lifecycle_name]
+        assert inspect.iscoroutinefunction(lifecycle_method)
+        assert list(inspect.signature(lifecycle_method).parameters) == ["self"]
+        assert get_type_hints(lifecycle_method, globalns=globalns) == {
+            "return": type(None)
+        }
+
+    raw_factory = getattr(saved_search_ports, "SavedSearchUnitOfWorkFactory", None)
+    assert raw_factory is not None, (
+        "saved_search_ports must define SavedSearchUnitOfWorkFactory"
+    )
+    factory_type = (
+        raw_factory.__value__ if isinstance(raw_factory, TypeAliasType) else raw_factory
+    )
+    assert get_origin(factory_type) is Callable
+    assert get_args(factory_type) == ([], uow_cls)
 
 
 def test_exception_hierarchy_and_sanitization_strip_chains() -> None:

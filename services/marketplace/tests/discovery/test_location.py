@@ -286,7 +286,7 @@ def _core_import_guard_config() -> tuple[
         application / "saved_search_ports.py": {
             "marketplace.identity.domain.values": frozenset({"UserId"}),
             "marketplace.identity.application.ports": frozenset(
-                {"AuthorizationDeniedError"}
+                {"AuthorizationDeniedError", "IdentityLookup"}
             ),
         },
         application / "saved_search_boundary_checks.py": {
@@ -302,6 +302,16 @@ def _core_import_guard_config() -> tuple[
             ),
             "marketplace.identity.domain.user": frozenset(
                 {"RegisteredUser", "RegistrationState"}
+            ),
+        },
+        application / "saved_search_service.py": {
+            "marketplace.identity.application.ports": frozenset(
+                {"UnregisteredUserError"}
+            ),
+            "marketplace.identity.domain.legal": frozenset({"RequiredLegalVersions"}),
+            "marketplace.identity.domain.user": frozenset({"RegistrationState"}),
+            "marketplace.identity.domain.values": frozenset(
+                {"TrustedTelegramIdentity", "UserId"}
             ),
         },
     }
@@ -561,6 +571,45 @@ def test_saved_search_domain_import_exception_is_strictly_scoped(
             ")\n",
             None,
         ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.application.ports import IdentityLookup\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    AuthorizationDeniedError,\n"
+            "    IdentityLookup,\n"
+            ")\n",
+            None,
+        ),
+        # Positive exact-symbol probes (SAV-02a2b1 service exceptions).
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    UnregisteredUserError,\n"
+            ")\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.legal import RequiredLegalVersions\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.user import RegistrationState\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.values import (\n"
+            "    TrustedTelegramIdentity,\n"
+            "    UserId,\n"
+            ")\n",
+            None,
+        ),
         # Positive exact-symbol probes (SAV-02a2a2 boundary checks exceptions).
         (
             "marketplace/discovery/application/saved_search_boundary_checks.py",
@@ -737,6 +786,14 @@ def test_saved_search_domain_import_exception_is_strictly_scoped(
             "from marketplace.identity.application.ports import (\n"
             "    AuthorizationDeniedError,\n"
             "    UnregisteredUserError,\n"
+            ")\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    IdentityLookup,\n"
+            "    IdentityRepository,\n"
             ")\n",
             "marketplace.identity.application.ports",
         ),
@@ -996,6 +1053,147 @@ def test_saved_search_domain_import_exception_is_strictly_scoped(
             "from marketplace.discovery.application.saved_search_boundary_checks "
             "import validate_trusted_actor\n",
             "marketplace.discovery.application.saved_search_boundary_checks",
+        ),
+        # Negative probes for saved_search_service.py (wildcard, bare,
+        # extra/unrelated symbols, forbidden modules, relative, framework).
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.application.ports import *\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.legal import *\n",
+            "marketplace.identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.user import *\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.values import *\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "import marketplace.identity.application.ports\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "import marketplace.identity.domain.values\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "import uuid, marketplace.identity.domain.user\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.application.ports import IdentityUnitOfWork\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    UnregisteredUserError,\n"
+            "    AuthorizationDeniedError,\n"
+            ")\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.legal import (\n"
+            "    DirectContactDisclosureRecord,\n"
+            ")\n",
+            "marketplace.identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.user import RegisteredUser\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.values import (\n"
+            "    UserId,\n"
+            "    normalize_phone,\n"
+            ")\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.application.authorization import (\n"
+            "    require_current_actor,\n"
+            ")\n",
+            "marketplace.identity.application.authorization",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            "marketplace.identity.domain.permissions",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from marketplace.identity.domain.rate_limits import RateLimitAction\n",
+            "marketplace.identity.domain.rate_limits",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "from ...identity.application.ports import UnregisteredUserError\n",
+            "relative:...identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_service.py",
+            "import fastapi\n",
+            "fastapi",
+        ),
+        # Negative cross-file probes for SAV-02a2b1 port/service symbols.
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.application.ports import IdentityLookup\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    UnregisteredUserError,\n"
+            ")\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.application.ports import IdentityLookup\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_boundary_checks.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    UnregisteredUserError,\n"
+            ")\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/catalog.py",
+            "from marketplace.identity.application.ports import IdentityLookup\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/catalog.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    UnregisteredUserError,\n"
+            ")\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.discovery.application.saved_search_service import (\n"
+            "    SavedSearchService,\n"
+            ")\n",
+            "marketplace.discovery.application.saved_search_service",
         ),
     ],
 )
