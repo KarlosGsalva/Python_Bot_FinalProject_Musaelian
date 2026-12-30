@@ -72,7 +72,7 @@ def _utf16(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def _truncate_button(label: str) -> str:
+def truncate_button(label: str) -> str:
     if _utf16(label) <= _BUTTON_LIMIT:
         return label
     parts, units = [], 0
@@ -99,7 +99,7 @@ def _field_chunks(heading: str, text: str) -> list[str]:
     return [*chunks, "".join(parts)]
 
 
-def _pack_blocks(header: str, blocks: list[str]) -> list[str]:
+def pack_blocks(header: str, blocks: list[str]) -> list[str]:
     chunks, current, cur_len = [], header, _utf16(header)
     for block in blocks:
         block_len = _utf16(block)
@@ -111,7 +111,7 @@ def _pack_blocks(header: str, blocks: list[str]) -> list[str]:
     return [*chunks, current]
 
 
-async def _deliver(message: Message, chunks: list[str], buttons: list[Button]) -> None:
+async def deliver(message: Message, chunks: list[str], buttons: list[Button]) -> None:
     for chunk in chunks[:-1]:
         await ui.reply(message, chunk)
     await ui.reply(message, chunks[-1], *buttons)
@@ -202,7 +202,11 @@ def _detail_buttons(session: SearchSession | None) -> list[Button]:
 
 
 async def show_filter_hub(
-    message: Message, session: SearchSession, *, notice: str | None = None
+    message: Message,
+    session: SearchSession,
+    *,
+    notice: str | None = None,
+    city_enabled: bool = False,
 ) -> None:
     d, tok = session.draft, session.token
     kw = escape(d.keyword, quote=True) if d.keyword is not None else "не задано"
@@ -222,10 +226,12 @@ async def show_filter_hub(
         f"Сортировка: {_SORT_LABELS[d.sort]}",
         f"На странице: {d.limit}",
     ]
+    city_btn = [("Город", f"src:flt:city:{tok}")] if city_enabled else []
     await ui.reply(
         message,
         "\n".join(lines),
         ("Ключевые слова", f"src:flt:kw:{tok}"),
+        *city_btn,
         ("Цена", f"src:flt:price:{tok}"),
         ("Найти объявления", f"src:act:run:{tok}"),
         ("Сбросить фильтры", f"src:act:reset:{tok}"),
@@ -240,7 +246,7 @@ async def show_search_results(
     tok = session.token
     blocks = [_format_item(i, item) for i, item in enumerate(view.items, start=1)]
     buttons: list[Button] = [
-        (_truncate_button(f"{i}. {item.title}"), f"src:open:{item.listing_id.hex}")
+        (truncate_button(f"{i}. {item.title}"), f"src:open:{item.listing_id.hex}")
         for i, item in enumerate(view.items, start=1)
     ]
     if view.error is None:
@@ -258,8 +264,8 @@ async def show_search_results(
             ("В главное меню", f"src:act:menu:{tok}"),
         )
     )
-    await _deliver(
-        message, _pack_blocks(escape(view.message, quote=True), blocks), buttons
+    await deliver(
+        message, pack_blocks(escape(view.message, quote=True), blocks), buttons
     )
 
 
@@ -274,7 +280,7 @@ async def show_public_detail(
         *_field_chunks("Описание", detail.description),
         *_field_chunks("Условия аренды", detail.rental_terms),
     ]
-    await _deliver(message, chunks, _detail_buttons(session))
+    await deliver(message, chunks, _detail_buttons(session))
 
 
 async def show_detail_unavailable(

@@ -29,12 +29,17 @@ from telegram_gateway.listings.draft_values import (
     GatewayCurrency,
     GatewayRentalPeriodUnit,
 )
+from telegram_gateway.listings.lifecycle_contract import is_canonical_uuid
+
+MAX_CITY_CANDIDATES = 50
+MAX_CITY_QUERY_LENGTH = 100
+type CityCandidate = tuple[UUID, str]
 
 _DEC_RE = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?", re.ASCII)
 _KEYS = frozenset(
-    "telegram_user_id token keyword city_id city_label latitude longitude "
-    "radius_km currency period_unit min_price max_price sort limit offset "
-    "has_more".split()
+    "telegram_user_id token keyword city_id city_label city_candidates city_query "
+    "latitude longitude radius_km currency period_unit min_price max_price sort "
+    "limit offset has_more".split()
 )
 
 
@@ -51,6 +56,9 @@ class SearchStates(StatesGroup):
     price_menu = State()
     awaiting_min_price = State()
     awaiting_max_price = State()
+    awaiting_city_query = State()
+    choosing_city = State()
+    city_error = State()
 
 
 CURRENCY_PERIOD_STATE: dict[GatewayCurrency, State] = {
@@ -69,11 +77,14 @@ PASSIVE_STATES: tuple[State, ...] = (
     SearchStates.choosing_currency,
     *CURRENCY_PERIOD_STATE.values(),
     SearchStates.price_menu,
+    SearchStates.choosing_city,
+    SearchStates.city_error,
 )
 _INPUT_STATES = (
     SearchStates.awaiting_keyword,
     SearchStates.awaiting_min_price,
     SearchStates.awaiting_max_price,
+    SearchStates.awaiting_city_query,
 )
 SEARCH_STATES: frozenset[str] = frozenset(
     s.state for s in (*PASSIVE_STATES, *_INPUT_STATES) if s.state is not None
@@ -107,21 +118,60 @@ def _opt_enum[EnumT: Enum](raw: object, enum_cls: type[EnumT]) -> EnumT | None:
     return enum_cls(raw)
 
 
+def valid_city_label(raw: object) -> bool:
+    return (
+        type(raw) is str
+        and single_line(raw)
+        and raw == raw.strip()
+        and 1 <= len(raw) <= MAX_CITY_LABEL_LENGTH
+    )
+
+
 def _opt_city(raw_id: object, raw_label: object) -> tuple[UUID | None, str | None]:
     city_id = None if raw_id is None else read_id(raw_id)
     if raw_id is not None and city_id is None:
         raise ValueError
     if raw_label is None:
         return city_id, None
-    if (
-        city_id is None
-        or type(raw_label) is not str
-        or not single_line(raw_label)
-        or raw_label != raw_label.strip()
-        or not 1 <= len(raw_label) <= MAX_CITY_LABEL_LENGTH
-    ):
+    if city_id is None or type(raw_label) is not str or not valid_city_label(raw_label):
         raise ValueError
     return city_id, raw_label
+
+
+def _parse_city_query(raw: object) -> str | None:
+    if raw is None:
+        return None
+    if (
+        type(raw) is not str
+        or not single_line(raw)
+        or raw != raw.strip()
+        or not 1 <= len(raw) <= MAX_CITY_QUERY_LENGTH
+    ):
+        raise ValueError
+    return raw
+
+
+def _parse_city_candidates(raw: object) -> tuple[CityCandidate, ...]:
+    if type(raw) is not list or len(raw) > MAX_CITY_CANDIDATES:
+        raise ValueError
+    seen: set[UUID] = set()
+    parsed: list[CityCandidate] = []
+    for entry in raw:
+        if type(entry) is not list or len(entry) != 2:
+            raise ValueError
+        raw_id, raw_label = entry
+        cid = read_id(raw_id)
+        if (
+            cid is None
+            or not is_canonical_uuid(cid)
+            or cid in seen
+            or type(raw_label) is not str
+            or not valid_city_label(raw_label)
+        ):
+            raise ValueError
+        seen.add(cid)
+        parsed.append((cid, raw_label))
+    return tuple(parsed)
 
 
 def _opt_str(raw: object) -> str | None:
@@ -179,6 +229,8 @@ class SearchSession:
     city_label: str | None = None
     offset: int = 0
     has_more: bool = False
+    city_candidates: tuple[CityCandidate, ...] = ()
+    city_query: str | None = None
 
     @classmethod
     def fresh(cls, actor: Actor) -> Self:
@@ -186,7 +238,7 @@ class SearchSession:
         return cls(actor.telegram_user_id, token_hex(8), draft)
 
     def rotate(self) -> Self:
-        return replace(self, token=token_hex(8))
+        return replace(self, token=token_hex(8), city_candidates=(), city_query=None)
 
     def to_state(self) -> SearchState:
         return SearchState(self.draft, self.offset, self.has_more)
@@ -203,7 +255,48 @@ class SearchSession:
             city_label=label,
             offset=state.offset,
             has_more=state.has_more,
+            city_candidates=(),
+            city_query=None,
         )
+
+    def with_city(self, city_id: UUID, city_label: str) -> Self:
+        if self.draft.city_id == city_id:
+            return replace(
+                self,
+                token=token_hex(8),
+                city_label=city_label,
+                city_candidates=(),
+                city_query=None,
+            )
+        return replace(
+            self.with_draft(replace(self.draft, city_id=city_id)),
+            city_label=city_label,
+        )
+
+    def with_city_candidates(
+        self, candidates: tuple[CityCandidate, ...], query: str | None
+    ) -> Self:
+        return replace(
+            self,
+            token=token_hex(8),
+            city_candidates=candidates,
+            city_query=query,
+        )
+
+    def with_city_error(self, query: str | None) -> Self:
+        return replace(
+            self,
+            token=token_hex(8),
+            city_candidates=(),
+            city_query=query,
+        )
+
+    def is_consistent_with(self, raw_state: str | None) -> bool:
+        if raw_state == SearchStates.choosing_city.state:
+            return bool(self.city_candidates)
+        if raw_state == SearchStates.city_error.state:
+            return not self.city_candidates
+        return not self.city_candidates and self.city_query is None
 
     def to_storage(self) -> dict[str, object]:
         d = self.draft
@@ -213,6 +306,10 @@ class SearchSession:
             "keyword": d.keyword,
             "city_id": None if d.city_id is None else d.city_id.hex,
             "city_label": self.city_label,
+            "city_candidates": [
+                [cid.hex, label] for cid, label in self.city_candidates
+            ],
+            "city_query": self.city_query,
             "latitude": _fmt_dec(d.latitude),
             "longitude": _fmt_dec(d.longitude),
             "radius_km": d.radius_km,
@@ -255,6 +352,10 @@ class SearchSession:
             return None
         try:
             draft, city_label = _parse_draft(uid, data)
+            candidates = _parse_city_candidates(data["city_candidates"])
+            city_query = _parse_city_query(data["city_query"])
         except ValueError, InvalidOperation:
             return None
-        return cls(uid, tok, draft, city_label, offset, has_more)
+        return cls(
+            uid, tok, draft, city_label, offset, has_more, candidates, city_query
+        )

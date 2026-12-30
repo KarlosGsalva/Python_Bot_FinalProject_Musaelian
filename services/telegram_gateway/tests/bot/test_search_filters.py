@@ -128,6 +128,9 @@ ALL_SEARCH_STATE_NAMES: tuple[str, ...] = (
     "price_menu",
     "awaiting_min_price",
     "awaiting_max_price",
+    "awaiting_city_query",
+    "choosing_city",
+    "city_error",
 )
 
 PASSIVE_STATE_NAMES: tuple[str, ...] = (
@@ -140,7 +143,20 @@ PASSIVE_STATE_NAMES: tuple[str, ...] = (
     "choosing_period_usd",
     "choosing_period_eur",
     "price_menu",
+    "choosing_city",
+    "city_error",
 )
+
+
+def _session_for_state(state_name: str, session: SearchSession) -> SearchSession:
+    if state_name == "choosing_city":
+        return replace(
+            session.with_city_candidates(((CITY_ID, CITY_LABEL),), "Киров"),
+            token=session.token,
+        )
+    if state_name == "city_error":
+        return replace(session.with_city_error("Киров"), token=session.token)
+    return session
 
 
 @pytest.fixture
@@ -546,10 +562,12 @@ def test_parse_price_input_rejects_invalid_and_ambiguous_inputs(raw: str) -> Non
     [
         (f"src:flt:kw:{TOKEN}", ["flt", "kw", TOKEN]),
         (f"src:flt:price:{TOKEN}", ["flt", "price", TOKEN]),
+        (f"src:flt:city:{TOKEN}", ["flt", "city", TOKEN]),
         (f"src:clr:kw:{TOKEN}", ["clr", "kw", TOKEN]),
         (f"src:clr:price:{TOKEN}", ["clr", "price", TOKEN]),
         (f"src:clr:pmin:{TOKEN}", ["clr", "pmin", TOKEN]),
         (f"src:clr:pmax:{TOKEN}", ["clr", "pmax", TOKEN]),
+        (f"src:clr:city:{TOKEN}", ["clr", "city", TOKEN]),
         (f"src:pcur:RUB:{TOKEN}", ["pcur", "RUB", TOKEN]),
         (f"src:pcur:USD:{TOKEN}", ["pcur", "USD", TOKEN]),
         (f"src:pcur:EUR:{TOKEN}", ["pcur", "EUR", TOKEN]),
@@ -580,7 +598,6 @@ def test_parse_filter_callback_valid_and_within_36_bytes(
         f"src:nav:retry:{TOKEN}",
         f"src:open:{LISTING_ID.hex}",
         "src:exit",
-        f"src:flt:city:{TOKEN}",
         f"src:flt:radius:{TOKEN}",
         f"src:flt:kw:{TOKEN.upper()}",
         f"src:flt:kw:{TOKEN[:-1]}",
@@ -588,7 +605,6 @@ def test_parse_filter_callback_valid_and_within_36_bytes(
         f"src:punit:RUB:YEAR:{TOKEN}",
         f"src:punit:GBP:DAY:{TOKEN}",
         f"src:pbnd:step:{TOKEN}",
-        f"src:clr:city:{TOKEN}",
         f"src:flt:kw:{TOKEN}\n",
         f"src:flt:kw:{TOKEN}:extra",
         "src:flt:" + "a" * 60,
@@ -1125,11 +1141,13 @@ async def test_current_token_cross_screen_forgery_rejected_without_reads_or_muta
 
 
 @pytest.mark.parametrize("state_name", ALL_SEARCH_STATE_NAMES)
-async def test_stateless_exit_rejected_across_all_twelve_search_states(
+async def test_stateless_exit_rejected_across_all_fifteen_search_states(
     state_name: str,
 ) -> None:
     chat = FilterChat()
-    seeded = SearchSession(ACTOR.telegram_user_id, TOKEN, _priced_draft())
+    seeded = _session_for_state(
+        state_name, SearchSession(ACTOR.telegram_user_id, TOKEN, _priced_draft())
+    )
     await chat.seed(seeded, state_name)
 
     await chat.feed(callback="src:exit")
@@ -1252,7 +1270,9 @@ async def test_passive_search_states_consume_non_start_messages_without_leaking(
     state_name: str,
 ) -> None:
     chat = FilterChat()
-    seeded = SearchSession(ACTOR.telegram_user_id, TOKEN, _priced_draft())
+    seeded = _session_for_state(
+        state_name, SearchSession(ACTOR.telegram_user_id, TOKEN, _priced_draft())
+    )
     await chat.seed(seeded, state_name)
 
     await chat.feed(text="случайный текст")
@@ -1309,10 +1329,14 @@ async def test_awaiting_text_enforces_wrong_actor_expired_and_untrusted_guards(
     [
         f"src:flt:kw:{TOKEN}",
         f"src:flt:price:{TOKEN}",
+        f"src:flt:city:{TOKEN}",
         f"src:pcur:RUB:{TOKEN}",
         f"src:punit:RUB:DAY:{TOKEN}",
         f"src:pbnd:min:{TOKEN}",
         f"src:clr:kw:{TOKEN}",
+        f"src:clr:city:{TOKEN}",
+        f"src:city:all:{TOKEN}",
+        f"src:csel:{CITY_ID.hex}:{TOKEN}",
     ],
 )
 async def test_foreign_fsm_states_reject_filter_callbacks(
@@ -1333,7 +1357,15 @@ async def test_foreign_fsm_states_reject_filter_callbacks(
 
 @pytest.mark.parametrize(
     "state_name",
-    ["awaiting_keyword", "choosing_period_rub", "price_menu", "awaiting_min_price"],
+    [
+        "awaiting_keyword",
+        "choosing_period_rub",
+        "price_menu",
+        "awaiting_min_price",
+        "awaiting_city_query",
+        "choosing_city",
+        "city_error",
+    ],
 )
 async def test_intentional_escapes_start_nav_search_and_stateless_open(
     state_name: str,
@@ -1341,7 +1373,9 @@ async def test_intentional_escapes_start_nav_search_and_stateless_open(
     detail_port = FakeDetailPort(_detail(), Code.FORBIDDEN)
     identity = FakeIdentityPort(CURRENT_ENTRY)
     chat = FilterChat(detail_port=detail_port, identity_port=identity)
-    seeded = SearchSession(ACTOR.telegram_user_id, TOKEN, _priced_draft())
+    seeded = _session_for_state(
+        state_name, SearchSession(ACTOR.telegram_user_id, TOKEN, _priced_draft())
+    )
 
     # 1. /start escapes cleanly to entry router.
     await chat.seed(seeded, state_name)
@@ -1358,12 +1392,15 @@ async def test_intentional_escapes_start_nav_search_and_stateless_open(
     assert "nav:update_legal" in chat.buttons()
     identity.response = CURRENT_ENTRY
 
-    # 3. src:open:<id> runs fresh detail auth, rotates token, saves detail state;
-    #    auth failure clears FSM cleanly.
+    # 3. src:open:<id> runs fresh detail auth, rotates token, clears transient city
+    #    data, saves detail state; auth failure clears FSM cleanly.
     await chat.seed(seeded, state_name)
     await chat.feed(callback=f"src:open:{LISTING_ID.hex}")
     assert await chat.state.get_state() == _search_state("detail").state
-    assert (await chat.state.get_data())["token"] != TOKEN
+    detail_data = await chat.state.get_data()
+    assert detail_data["token"] != TOKEN
+    assert detail_data["city_candidates"] == []
+    assert detail_data["city_query"] is None
     assert f"<code>{LISTING_ID}</code>" in chat.messages[0].text
 
     await chat.feed(callback=f"src:open:{LISTING_ID.hex}")

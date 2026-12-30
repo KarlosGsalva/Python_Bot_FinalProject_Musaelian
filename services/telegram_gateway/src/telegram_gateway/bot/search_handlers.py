@@ -9,6 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from telegram_gateway.bot import rendering as ui
+from telegram_gateway.bot import search_city as city
 from telegram_gateway.bot import search_filter_rendering as filter_render
 from telegram_gateway.bot import search_filters as filters
 from telegram_gateway.bot import search_rendering as render
@@ -52,9 +53,11 @@ def create_search_router(
     search_service: SearchInteraction,
     detail_port: PublicListingDetailPort,
     entry_service: EntryInteractionService,
+    *,
+    city_catalog: city.CityCatalogPort | None = None,
 ) -> Router:
     router = Router(name="discovery_search")
-    handlers = _SearchHandlers(search_service, detail_port, entry_service)
+    handlers = _SearchHandlers(search_service, detail_port, entry_service, city_catalog)
     router.callback_query.register(
         handlers.callback, (F.data == _ENTRY) | F.data.startswith("src:")
     )
@@ -65,9 +68,10 @@ def create_search_router(
         _trusted_message,
     )
     for st, handler in (
-        (SearchStates.awaiting_keyword, filters.handle_keyword_message),
-        (SearchStates.awaiting_min_price, filters.handle_min_price_message),
-        (SearchStates.awaiting_max_price, filters.handle_max_price_message),
+        (SearchStates.awaiting_keyword, handlers.keyword_message),
+        (SearchStates.awaiting_min_price, handlers.min_price_message),
+        (SearchStates.awaiting_max_price, handlers.max_price_message),
+        (SearchStates.awaiting_city_query, handlers.city_query_message),
     ):
         router.message.register(
             handler, StateFilter(st), ~CommandStart(), _trusted_message
@@ -90,6 +94,29 @@ class _SearchHandlers:
     search: SearchInteraction
     detail: PublicListingDetailPort
     entry: EntryInteractionService
+    city_catalog: city.CityCatalogPort | None = None
+
+    @property
+    def _city_enabled(self) -> bool:
+        return self.city_catalog is not None
+
+    async def keyword_message(self, message: Message, state: FSMContext) -> None:
+        await filters.handle_keyword_message(
+            message, state, city_enabled=self._city_enabled
+        )
+
+    async def min_price_message(self, message: Message, state: FSMContext) -> None:
+        await filters.handle_min_price_message(
+            message, state, city_enabled=self._city_enabled
+        )
+
+    async def max_price_message(self, message: Message, state: FSMContext) -> None:
+        await filters.handle_max_price_message(
+            message, state, city_enabled=self._city_enabled
+        )
+
+    async def city_query_message(self, message: Message, state: FSMContext) -> None:
+        await city.handle_city_query_message(message, state, self.city_catalog)
 
     async def callback(
         self, query: CallbackQuery, state: FSMContext, raw_state: str | None
@@ -152,17 +179,20 @@ class _SearchHandlers:
             return
         session = SearchSession.fresh(step.actor)
         await session.save(step.state)
-        await render.show_filter_hub(step.message, session)
+        await render.show_filter_hub(
+            step.message, session, city_enabled=self._city_enabled
+        )
 
     async def _load_active(self, step: _Step) -> tuple[bool, SearchSession | None]:
-        """Return (wrong_actor, session); clears corrupted/wrong-actor data."""
+        """Return (wrong_actor, session); clears wrong-actor/corrupt/inconsistent."""
         data = await step.state.get_data()
         if SearchSession.has_wrong_actor(step.actor, data):
             await step.state.clear()
             return True, None
         session = SearchSession.load(step.actor, data)
-        if session is None:
+        if session is None or not session.is_consistent_with(step.raw_state):
             await step.state.clear()
+            return False, None
         return False, session
 
     async def _session_step(self, step: _Step, parts: list[str]) -> None:
@@ -180,16 +210,29 @@ class _SearchHandlers:
             await render.show_expired(step.message)
             return
         if session.token != parts[-1] or not filters.is_allowed_callback(
-            step.raw_state, session, parts
+            step.raw_state, session, parts, city_enabled=self._city_enabled
         ):
             await step.query.answer(_STALE)
             return
         await step.query.answer()
         if parts[0] in {"act", "nav"}:
             await self._dispatch_session(step, session, parts[0], parts[1])
+        elif city.is_city_callback(parts) and self.city_catalog is not None:
+            await city.handle_city_callback(
+                step.message,
+                step.state,
+                step.actor,
+                session,
+                parts,
+                self.city_catalog,
+            )
         else:
             await filters.handle_filter_callback(
-                step.message, step.state, session, parts
+                step.message,
+                step.state,
+                session,
+                parts,
+                city_enabled=self._city_enabled,
             )
 
     async def _dispatch_session(
@@ -210,7 +253,9 @@ class _SearchHandlers:
                 else session.rotate()
             )
             await nxt.save(step.state)
-            await render.show_filter_hub(step.message, nxt)
+            await render.show_filter_hub(
+                step.message, nxt, city_enabled=self._city_enabled
+            )
         elif action == "cancel":
             await step.state.clear()
             await render.show_cancelled(step.message, self.search.cancel().message)

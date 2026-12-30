@@ -6,8 +6,9 @@ from html import escape
 from aiogram.types import Message
 
 from telegram_gateway.bot import rendering as ui
+from telegram_gateway.bot import search_rendering as render
 from telegram_gateway.bot.draft_rendering import Button
-from telegram_gateway.bot.search_context import SearchSession
+from telegram_gateway.bot.search_context import MAX_CITY_CANDIDATES, SearchSession
 from telegram_gateway.discovery.domain.criteria import SearchDraft
 from telegram_gateway.listings import draft_labels as labels
 from telegram_gateway.listings.draft_values import (
@@ -15,10 +16,12 @@ from telegram_gateway.listings.draft_values import (
     GatewayRentalPeriodUnit,
 )
 
-_TOKEN = r"[0-9a-f]{16}"
+_TOKEN, _ID = r"[0-9a-f]{16}", r"[0-9a-f]{32}"
 _FILTER_CALLBACK = re.compile(
-    rf"src:(?:flt:(?:kw|price):{_TOKEN}"
-    rf"|clr:(?:kw|price|pmin|pmax):{_TOKEN}"
+    rf"src:(?:flt:(?:kw|price|city):{_TOKEN}"
+    rf"|clr:(?:kw|price|pmin|pmax|city):{_TOKEN}"
+    rf"|city:(?:all|retry|query):{_TOKEN}"
+    rf"|csel:{_ID}:{_TOKEN}"
     rf"|pcur:(?:RUB|USD|EUR):{_TOKEN}"
     rf"|punit:(?:RUB|USD|EUR):(?:HOUR|DAY|WEEK|MONTH):{_TOKEN}"
     rf"|pbnd:(?:min|max|unit|back):{_TOKEN})"
@@ -156,3 +159,95 @@ async def show_price_bound_prompt(
         ("К фильтру цены", f"src:pbnd:back:{tok}"),
         *_escape_controls(tok),
     )
+
+
+def _current_city_line(session: SearchSession) -> list[str]:
+    if session.draft.city_id is None:
+        return []
+    label = (
+        escape(session.city_label, quote=True)
+        if session.city_label is not None
+        else "выбран"
+    )
+    return [f"Текущий город: {label}"]
+
+
+async def show_city_query_prompt(
+    message: Message,
+    session: SearchSession,
+    *,
+    error: str | None = None,
+    notice: str | None = None,
+) -> None:
+    tok = session.token
+    lines = [
+        *([] if not error else [escape(error, quote=True)]),
+        *([] if not notice else [escape(notice, quote=True)]),
+        "<b>Фильтр города</b>",
+        *_current_city_line(session),
+        "Введите название города для поиска по каталогу или откройте список городов.",
+    ]
+    buttons: list[Button] = [
+        ("Показать список городов", f"src:city:all:{tok}"),
+        *(
+            []
+            if session.draft.city_id is None
+            else [("Сбросить город", f"src:clr:city:{tok}")]
+        ),
+        *_escape_controls(tok),
+    ]
+    await ui.reply(message, "\n".join(lines), *buttons)
+
+
+async def show_city_candidates(
+    message: Message,
+    session: SearchSession,
+    *,
+    notice: str | None = None,
+    truncated: bool = False,
+) -> None:
+    tok = session.token
+    header = [
+        *([] if not notice else [escape(notice, quote=True)]),
+        "<b>Выберите город</b>",
+        *_current_city_line(session),
+        *(
+            [
+                f"Показаны первые {MAX_CITY_CANDIDATES} городов. "
+                "Уточните запрос, чтобы сузить список."
+            ]
+            if truncated
+            else []
+        ),
+    ]
+    blocks = [
+        f"{idx}. {escape(label, quote=True)}"
+        for idx, (_, label) in enumerate(session.city_candidates, start=1)
+    ]
+    buttons: list[Button] = [
+        (render.truncate_button(f"{idx}. {label}"), f"src:csel:{cid.hex}:{tok}")
+        for idx, (cid, label) in enumerate(session.city_candidates, start=1)
+    ]
+    buttons.append(("Новый поиск города", f"src:city:query:{tok}"))
+    if session.draft.city_id is not None:
+        buttons.append(("Сбросить город", f"src:clr:city:{tok}"))
+    buttons.extend(_escape_controls(tok))
+    await render.deliver(
+        message, render.pack_blocks("\n".join(header), blocks), buttons
+    )
+
+
+async def show_city_error(message: Message, session: SearchSession, text: str) -> None:
+    tok = session.token
+    lines = [escape(text, quote=True), *_current_city_line(session)]
+    buttons: list[Button] = [
+        ("Повторить", f"src:city:retry:{tok}"),
+        ("Новый поиск города", f"src:city:query:{tok}"),
+        *(
+            []
+            if session.draft.city_id is None
+            else [("Сбросить город", f"src:clr:city:{tok}")]
+        ),
+        *_escape_controls(tok),
+    ]
+    await ui.reply(message, "\n".join(lines), *buttons)
