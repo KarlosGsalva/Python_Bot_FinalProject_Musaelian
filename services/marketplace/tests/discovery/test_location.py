@@ -252,11 +252,12 @@ _CORE_PACKAGES = (
     "marketplace.discovery.domain",
     "marketplace.discovery.application",
 )
-_SAVED_SEARCH_IDENTITY_MODULE = "marketplace.identity.domain.values"
-_SAVED_SEARCH_ALLOWED_SYMBOLS = frozenset({"UserId"})
+type _AllowedSymbolMap = Mapping[Path, Mapping[str, frozenset[str]]]
 
 
-def _core_import_guard_config() -> tuple[Path, Path, dict[Path, set[str]]]:
+def _core_import_guard_config() -> tuple[
+    Path, Path, dict[Path, set[str]], dict[Path, dict[str, frozenset[str]]]
+]:
     source = Path(__file__).resolve().parents[2] / "src"
     saved_search_path = source / "marketplace/discovery/domain/saved_search.py"
     application = source / "marketplace/discovery/application"
@@ -274,7 +275,22 @@ def _core_import_guard_config() -> tuple[Path, Path, dict[Path, set[str]]]:
         application / "detail.py": authorization | rate_limits,
         application / "search.py": authorization | rate_limits,
     }
-    return source, saved_search_path, identity_imports
+    allowed_symbols: dict[Path, dict[str, frozenset[str]]] = {
+        saved_search_path: {
+            "marketplace.identity.domain.values": frozenset({"UserId"}),
+        },
+        application / "saved_search_validation.py": {
+            "marketplace.identity.domain.values": frozenset({"UserId"}),
+            "marketplace.identity.domain.permissions": frozenset({"is_resource_owner"}),
+        },
+        application / "saved_search_ports.py": {
+            "marketplace.identity.domain.values": frozenset({"UserId"}),
+            "marketplace.identity.application.ports": frozenset(
+                {"AuthorizationDeniedError"}
+            ),
+        },
+    }
+    return source, saved_search_path, identity_imports, allowed_symbols
 
 
 def _is_allowed_core_module(
@@ -300,15 +316,17 @@ def _import_from_violation(
     *,
     saved_search_path: Path,
     identity_imports: Mapping[Path, set[str]],
+    allowed_symbols: _AllowedSymbolMap,
 ) -> str | None:
     module = node.module or ""
     if node.level != 0:
         return f"relative:{'.' * node.level}{module}"
+    path_symbols = allowed_symbols.get(path)
+    permitted_symbols = None if path_symbols is None else path_symbols.get(module)
     if (
-        path == saved_search_path
-        and module == _SAVED_SEARCH_IDENTITY_MODULE
+        permitted_symbols is not None
         and bool(node.names)
-        and all(alias.name in _SAVED_SEARCH_ALLOWED_SYMBOLS for alias in node.names)
+        and all(alias.name in permitted_symbols for alias in node.names)
     ):
         return None
     if _is_allowed_core_module(
@@ -327,6 +345,7 @@ def _disallowed_core_imports(
     *,
     saved_search_path: Path,
     identity_imports: Mapping[Path, set[str]],
+    allowed_symbols: _AllowedSymbolMap,
 ) -> list[str]:
     violations: list[str] = []
     for node in ast.walk(ast.parse(source_text, filename=str(path))):
@@ -347,6 +366,7 @@ def _disallowed_core_imports(
                 node,
                 saved_search_path=saved_search_path,
                 identity_imports=identity_imports,
+                allowed_symbols=allowed_symbols,
             )
             if violation is not None:
                 violations.append(violation)
@@ -354,7 +374,9 @@ def _disallowed_core_imports(
 
 
 def test_money_and_location_core_imports_only_stdlib_or_its_own_packages() -> None:
-    source, saved_search_path, identity_imports = _core_import_guard_config()
+    source, saved_search_path, identity_imports, allowed_symbols = (
+        _core_import_guard_config()
+    )
     for package in _CORE_PACKAGES:
         files = tuple(source.joinpath(*package.split(".")).rglob("*.py"))
         assert files, package
@@ -367,6 +389,7 @@ def test_money_and_location_core_imports_only_stdlib_or_its_own_packages() -> No
                 path.read_text(encoding="utf-8"),
                 saved_search_path=saved_search_path,
                 identity_imports=identity_imports,
+                allowed_symbols=allowed_symbols,
             )
             assert not violations, (path, violations)
 
@@ -484,11 +507,283 @@ def test_money_and_location_core_imports_only_stdlib_or_its_own_packages() -> No
 def test_saved_search_domain_import_exception_is_strictly_scoped(
     relative_path: str, snippet: str, expected_violation: str | None
 ) -> None:
-    source, saved_search_path, identity_imports = _core_import_guard_config()
+    source, saved_search_path, identity_imports, allowed_symbols = (
+        _core_import_guard_config()
+    )
     violations = _disallowed_core_imports(
         source / relative_path,
         snippet,
         saved_search_path=saved_search_path,
         identity_imports=identity_imports,
+        allowed_symbols=allowed_symbols,
+    )
+    assert violations == ([] if expected_violation is None else [expected_violation])
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "snippet", "expected_violation"),
+    [
+        # Positive exact-symbol probes (new SAV-02a2a1 application exceptions).
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    AuthorizationDeniedError,\n"
+            ")\n",
+            None,
+        ),
+        # Preserved detail.py and search.py regression probes.
+        (
+            "marketplace/discovery/application/detail.py",
+            "from marketplace.identity.application.authorization import (\n"
+            "    require_current_actor,\n"
+            ")\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/detail.py",
+            "from marketplace.identity.domain.rate_limits import RateLimitAction\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/detail.py",
+            "import fastapi\n",
+            "fastapi",
+        ),
+        (
+            "marketplace/discovery/application/search.py",
+            "from marketplace.identity.application.authorization import (\n"
+            "    require_current_actor,\n"
+            ")\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/search.py",
+            "from marketplace.identity.domain.rate_limits import RateLimitAction\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/search.py",
+            "import fastapi\n",
+            "fastapi",
+        ),
+        # Negative wildcard probes.
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.values import *\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.permissions import *\n",
+            "marketplace.identity.domain.permissions",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.domain.values import *\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.application.ports import *\n",
+            "marketplace.identity.application.ports",
+        ),
+        # Negative bare module-import probes.
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "import marketplace.identity.domain.values\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "import marketplace.identity.domain.permissions\n",
+            "marketplace.identity.domain.permissions",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "import uuid, marketplace.identity.domain.values\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "import marketplace.identity.domain.values\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "import marketplace.identity.application.ports\n",
+            "marketplace.identity.application.ports",
+        ),
+        # Negative extra, unrelated, and cross-file symbol probes.
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.values import TrustedTelegramIdentity\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.values import (\n"
+            "    UserId,\n"
+            "    TrustedTelegramIdentity,\n"
+            ")\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.permissions import AdminPermission\n",
+            "marketplace.identity.domain.permissions",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.permissions import (\n"
+            "    is_resource_owner,\n"
+            "    bootstrap_super_moderator,\n"
+            ")\n",
+            "marketplace.identity.domain.permissions",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    AuthorizationDeniedError,\n"
+            ")\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.legal import RequiredLegalVersions\n",
+            "marketplace.identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from marketplace.identity.domain.user import RegisteredUser\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.domain.values import TrustedTelegramIdentity\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.domain.values import (\n"
+            "    UserId,\n"
+            "    TrustedTelegramIdentity,\n"
+            ")\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.application.ports import IdentityUnitOfWork\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    AuthorizationDeniedError,\n"
+            "    UnregisteredUserError,\n"
+            ")\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            "marketplace.identity.domain.permissions",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.domain.legal import RequiredLegalVersions\n",
+            "marketplace.identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.domain.user import RegisteredUser\n",
+            "marketplace.identity.domain.user",
+        ),
+        # Negative other-module and domain-to-application probes.
+        (
+            "marketplace/discovery/application/catalog.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/catalog.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            "marketplace.identity.domain.permissions",
+        ),
+        (
+            "marketplace/discovery/application/catalog.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    AuthorizationDeniedError,\n"
+            ")\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.discovery.application.saved_search_validation import (\n"
+            "    validate_user_id,\n"
+            ")\n",
+            "marketplace.discovery.application.saved_search_validation",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.application.ports import (\n"
+            "    AuthorizationDeniedError,\n"
+            ")\n",
+            "marketplace.identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/domain/criteria.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            "marketplace.identity.domain.permissions",
+        ),
+        # Negative relative-import and framework probes.
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "from ...identity.domain.values import UserId\n",
+            "relative:...identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from ...identity.application.ports import AuthorizationDeniedError\n",
+            "relative:...identity.application.ports",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_validation.py",
+            "import fastapi\n",
+            "fastapi",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "import fastapi\n",
+            "fastapi",
+        ),
+    ],
+)
+def test_saved_search_application_import_exceptions_are_strictly_scoped(
+    relative_path: str, snippet: str, expected_violation: str | None
+) -> None:
+    source, saved_search_path, identity_imports, allowed_symbols = (
+        _core_import_guard_config()
+    )
+    violations = _disallowed_core_imports(
+        source / relative_path,
+        snippet,
+        saved_search_path=saved_search_path,
+        identity_imports=identity_imports,
+        allowed_symbols=allowed_symbols,
     )
     assert violations == ([] if expected_violation is None else [expected_violation])
