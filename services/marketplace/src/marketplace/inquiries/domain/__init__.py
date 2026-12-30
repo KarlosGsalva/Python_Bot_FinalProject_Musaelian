@@ -1,0 +1,1 @@
+"""Marketplace inquiries domain."""
