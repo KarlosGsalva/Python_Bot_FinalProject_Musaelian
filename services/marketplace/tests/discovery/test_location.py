@@ -1,4 +1,5 @@
 import ast
+from collections.abc import Mapping
 from dataclasses import replace
 from decimal import Decimal, localcontext
 from math import pi
@@ -246,13 +247,18 @@ def test_location_requires_validated_coordinates_and_active_city() -> None:
         validate_listing_location(replace(CITY, status=CityStatus.RETIRED), ORIGIN)
 
 
-def test_money_and_location_core_imports_only_stdlib_or_its_own_packages() -> None:
+_CORE_PACKAGES = (
+    "marketplace.listings.domain",
+    "marketplace.discovery.domain",
+    "marketplace.discovery.application",
+)
+_SAVED_SEARCH_IDENTITY_MODULE = "marketplace.identity.domain.values"
+_SAVED_SEARCH_ALLOWED_SYMBOLS = frozenset({"UserId"})
+
+
+def _core_import_guard_config() -> tuple[Path, Path, dict[Path, set[str]]]:
     source = Path(__file__).resolve().parents[2] / "src"
-    core_packages = (
-        "marketplace.listings.domain",
-        "marketplace.discovery.domain",
-        "marketplace.discovery.application",
-    )
+    saved_search_path = source / "marketplace/discovery/domain/saved_search.py"
     application = source / "marketplace/discovery/application"
     authorization = {
         "marketplace.identity.application.authorization",
@@ -268,25 +274,221 @@ def test_money_and_location_core_imports_only_stdlib_or_its_own_packages() -> No
         application / "detail.py": authorization | rate_limits,
         application / "search.py": authorization | rate_limits,
     }
-    for package in core_packages:
+    return source, saved_search_path, identity_imports
+
+
+def _is_allowed_core_module(
+    path: Path,
+    module: str,
+    *,
+    saved_search_path: Path,
+    identity_imports: Mapping[Path, set[str]],
+) -> bool:
+    if path == saved_search_path and ".application" in module:
+        return False
+    if module in identity_imports.get(path, set()):
+        return True
+    return module.split(".")[0] in stdlib_module_names or any(
+        module == allowed or module.startswith(f"{allowed}.")
+        for allowed in _CORE_PACKAGES
+    )
+
+
+def _import_from_violation(
+    path: Path,
+    node: ast.ImportFrom,
+    *,
+    saved_search_path: Path,
+    identity_imports: Mapping[Path, set[str]],
+) -> str | None:
+    module = node.module or ""
+    if node.level != 0:
+        return f"relative:{'.' * node.level}{module}"
+    if (
+        path == saved_search_path
+        and module == _SAVED_SEARCH_IDENTITY_MODULE
+        and bool(node.names)
+        and all(alias.name in _SAVED_SEARCH_ALLOWED_SYMBOLS for alias in node.names)
+    ):
+        return None
+    if _is_allowed_core_module(
+        path,
+        module,
+        saved_search_path=saved_search_path,
+        identity_imports=identity_imports,
+    ):
+        return None
+    return module
+
+
+def _disallowed_core_imports(
+    path: Path,
+    source_text: str,
+    *,
+    saved_search_path: Path,
+    identity_imports: Mapping[Path, set[str]],
+) -> list[str]:
+    violations: list[str] = []
+    for node in ast.walk(ast.parse(source_text, filename=str(path))):
+        if isinstance(node, ast.Import):
+            violations.extend(
+                alias.name
+                for alias in node.names
+                if not _is_allowed_core_module(
+                    path,
+                    alias.name,
+                    saved_search_path=saved_search_path,
+                    identity_imports=identity_imports,
+                )
+            )
+        elif isinstance(node, ast.ImportFrom):
+            violation = _import_from_violation(
+                path,
+                node,
+                saved_search_path=saved_search_path,
+                identity_imports=identity_imports,
+            )
+            if violation is not None:
+                violations.append(violation)
+    return violations
+
+
+def test_money_and_location_core_imports_only_stdlib_or_its_own_packages() -> None:
+    source, saved_search_path, identity_imports = _core_import_guard_config()
+    for package in _CORE_PACKAGES:
         files = tuple(source.joinpath(*package.split(".")).rglob("*.py"))
         assert files, package
         for path in files:
             # The Listings guard covers draft-specific dependencies.
             if package == "marketplace.listings.domain" and path.name != "money.py":
                 continue
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if isinstance(node, ast.Import):
-                    imports = [alias.name for alias in node.names]
-                elif isinstance(node, ast.ImportFrom):
-                    assert node.level == 0, path
-                    imports = [node.module or ""]
-                else:
-                    continue
-                for module in imports:
-                    if module in identity_imports.get(path, set()):
-                        continue
-                    assert module.split(".")[0] in stdlib_module_names or any(
-                        module == allowed or module.startswith(f"{allowed}.")
-                        for allowed in core_packages
-                    ), (path, module)
+            violations = _disallowed_core_imports(
+                path,
+                path.read_text(encoding="utf-8"),
+                saved_search_path=saved_search_path,
+                identity_imports=identity_imports,
+            )
+            assert not violations, (path, violations)
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "snippet", "expected_violation"),
+    [
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/domain/criteria.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/domain/location.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.domain.values import TrustedTelegramIdentity\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.domain.values import (\n"
+            "    UserId,\n"
+            "    TrustedTelegramIdentity,\n"
+            ")\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.domain.values import *\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "import marketplace.identity.domain.values\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.application.authorization import (\n"
+            "    require_current_actor,\n"
+            ")\n",
+            "marketplace.identity.application.authorization",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.domain.legal import RequiredLegalVersions\n",
+            "marketplace.identity.domain.legal",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            "marketplace.identity.domain.permissions",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.domain.rate_limits import RateLimitAction\n",
+            "marketplace.identity.domain.rate_limits",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.identity.domain.user import RegisteredUser\n",
+            "marketplace.identity.domain.user",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "import marketplace.discovery.application.search\n",
+            "marketplace.discovery.application.search",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.discovery.application import search\n",
+            "marketplace.discovery.application",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from marketplace.discovery.application.search import PublicSearch\n",
+            "marketplace.discovery.application.search",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "import fastapi\n",
+            "fastapi",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "import uuid, fastapi\n",
+            "fastapi",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "import uuid, marketplace.discovery.application.search\n",
+            "marketplace.discovery.application.search",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from ...identity.domain.values import UserId\n",
+            "relative:...identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/domain/saved_search.py",
+            "from .marketplace.identity.domain.values import UserId\n",
+            "relative:.marketplace.identity.domain.values",
+        ),
+    ],
+)
+def test_saved_search_domain_import_exception_is_strictly_scoped(
+    relative_path: str, snippet: str, expected_violation: str | None
+) -> None:
+    source, saved_search_path, identity_imports = _core_import_guard_config()
+    violations = _disallowed_core_imports(
+        source / relative_path,
+        snippet,
+        saved_search_path=saved_search_path,
+        identity_imports=identity_imports,
+    )
+    assert violations == ([] if expected_violation is None else [expected_violation])
