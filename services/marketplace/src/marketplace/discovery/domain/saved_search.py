@@ -71,11 +71,11 @@ def _normalize_utc(timestamp: datetime, name: str) -> datetime:
     return timestamp.astimezone(UTC)
 
 
-def _normalize_removal_time(value: datetime) -> datetime:
+def _normalize_transition_time(value: datetime, *, label: str) -> datetime:
     """Freeze a verified UTC wall time before reconstructing the aggregate."""
     if type(value) is not datetime:
         raise SavedSearchValidationError(
-            "Removal timestamp must be an exact UTC datetime"
+            f"{label} timestamp must be an exact UTC datetime"
         )
     try:
         expected = datetime(
@@ -90,7 +90,7 @@ def _normalize_removal_time(value: datetime) -> datetime:
         )
     except ValueError:
         raise SavedSearchValidationError(
-            "Removal timestamp has invalid calendar fields"
+            f"{label} timestamp has invalid calendar fields"
         ) from None
     # Observe the offset twice explicitly; astimezone could interpret a
     # later None as local time rather than exposing the inconsistency.
@@ -99,11 +99,11 @@ def _normalize_removal_time(value: datetime) -> datetime:
             offset = value.utcoffset()
         except Exception:
             raise SavedSearchValidationError(
-                "Removal timestamp has an invalid UTC timezone"
+                f"{label} timestamp has an invalid UTC timezone"
             ) from None
         if type(offset) is not timedelta or offset != timedelta(0):
             raise SavedSearchValidationError(
-                "Removal timestamp must be an exact UTC datetime"
+                f"{label} timestamp must be an exact UTC datetime"
             )
     return expected
 
@@ -344,6 +344,25 @@ class SavedSearch:
             removed_at,
         )
 
+    def rename(
+        self, *, owner_user_id: UserId, name: str | None, updated_at: datetime
+    ) -> SavedSearch:
+        """Return an immutable copy for a saved-search name edit."""
+        if _owner_uuid_int(self.owner_user_id) != _owner_uuid_int(owner_user_id):
+            raise SavedSearchValidationError(
+                "Saved search does not belong to the owner"
+            )
+        if self.is_removed:
+            raise SavedSearchValidationError("Saved search is already removed")
+        normalized_time = _normalize_transition_time(updated_at, label="Edit")
+        if normalized_time < self.updated_at:
+            raise SavedSearchValidationError(
+                "Edit timestamp cannot precede updated timestamp"
+            )
+        if name is not None and type(name) is not str:
+            raise SavedSearchValidationError("Saved search name must be a string")
+        return replace(self, name=name, updated_at=normalized_time)
+
     def remove(self, *, owner_user_id: UserId, removed_at: datetime) -> SavedSearch:
         """Return a logically removed copy of the saved search."""
         if _owner_uuid_int(self.owner_user_id) != _owner_uuid_int(owner_user_id):
@@ -352,7 +371,7 @@ class SavedSearch:
             )
         if self.is_removed:
             raise SavedSearchValidationError("Saved search is already removed")
-        normalized_time = _normalize_removal_time(removed_at)
+        normalized_time = _normalize_transition_time(removed_at, label="Removal")
         if normalized_time < self.updated_at:
             raise SavedSearchValidationError(
                 "Removal timestamp cannot precede updated timestamp"
