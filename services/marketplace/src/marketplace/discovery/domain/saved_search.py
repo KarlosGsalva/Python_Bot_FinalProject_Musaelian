@@ -1,7 +1,7 @@
 """Non-coordinate saved search domain model, invariants and fallback summaries."""
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from types import MappingProxyType
@@ -69,6 +69,56 @@ def _normalize_utc(timestamp: datetime, name: str) -> datetime:
     if not isinstance(timestamp, datetime) or timestamp.utcoffset() != timedelta(0):
         raise SavedSearchValidationError(f"{name} must be a UTC-aware timestamp")
     return timestamp.astimezone(UTC)
+
+
+def _normalize_removal_time(value: datetime) -> datetime:
+    """Freeze a verified UTC wall time before reconstructing the aggregate."""
+    if type(value) is not datetime:
+        raise SavedSearchValidationError(
+            "Removal timestamp must be an exact UTC datetime"
+        )
+    try:
+        expected = datetime(
+            value.year,
+            value.month,
+            value.day,
+            value.hour,
+            value.minute,
+            value.second,
+            value.microsecond,
+            tzinfo=UTC,
+        )
+    except ValueError:
+        raise SavedSearchValidationError(
+            "Removal timestamp has invalid calendar fields"
+        ) from None
+    # Observe the offset twice explicitly; astimezone could interpret a
+    # later None as local time rather than exposing the inconsistency.
+    for _ in range(2):
+        try:
+            offset = value.utcoffset()
+        except Exception:
+            raise SavedSearchValidationError(
+                "Removal timestamp has an invalid UTC timezone"
+            ) from None
+        if type(offset) is not timedelta or offset != timedelta(0):
+            raise SavedSearchValidationError(
+                "Removal timestamp must be an exact UTC datetime"
+            )
+    return expected
+
+
+def _owner_uuid_int(owner: UserId) -> int:
+    """Extract a validated owner identity without trusting wrapper equality."""
+    if type(owner) is not UserId:
+        raise SavedSearchValidationError("An exact validated owner user ID is required")
+    raw = getattr(owner, "value", None)
+    if type(raw) is not UUID:
+        raise SavedSearchValidationError("Owner user ID must contain an exact UUID")
+    raw_int = getattr(raw, "int", None)
+    if type(raw_int) is not int or not 0 <= raw_int < 1 << 128:
+        raise SavedSearchValidationError("Owner user ID must contain a valid UUID")
+    return raw_int
 
 
 def _has_forbidden_single_line_chars(text: str) -> bool:
@@ -292,6 +342,26 @@ class SavedSearch:
             created_at,
             updated_at,
             removed_at,
+        )
+
+    def remove(self, *, owner_user_id: UserId, removed_at: datetime) -> SavedSearch:
+        """Return a logically removed copy of the saved search."""
+        if _owner_uuid_int(self.owner_user_id) != _owner_uuid_int(owner_user_id):
+            raise SavedSearchValidationError(
+                "Saved search does not belong to the owner"
+            )
+        if self.is_removed:
+            raise SavedSearchValidationError("Saved search is already removed")
+        normalized_time = _normalize_removal_time(removed_at)
+        if normalized_time < self.updated_at:
+            raise SavedSearchValidationError(
+                "Removal timestamp cannot precede updated timestamp"
+            )
+        return replace(
+            self,
+            alerts_enabled=False,
+            updated_at=normalized_time,
+            removed_at=normalized_time,
         )
 
     @property
