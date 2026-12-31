@@ -4,6 +4,7 @@ from types import TracebackType
 from typing import Protocol
 
 from notification.delivery.domain.lifecycle import NotificationDeliveryJob
+from notification.delivery.domain.return_outcomes import ReturnOutcomeIntent
 from notification.delivery.domain.values import NotificationJobId, SourceEventId
 
 
@@ -78,3 +79,27 @@ class NotificationDeliveryUnitOfWork(Protocol):
         ...
 
     async def rollback(self) -> None: ...
+
+
+class DuplicateReturnOutcomeEventError(RuntimeError):
+    """The return-outcome event ID already exists, even if its payload matches."""
+
+
+class ReturnOutcomePortUnavailableError(RuntimeError):
+    """Required return feedback cannot be decided or staged safely."""
+
+
+class ReturnOutcomeIntentRepository(Protocol):
+    async def add(self, intent: ReturnOutcomeIntent) -> None:
+        """Stage a fact in the same transaction as the completed attempt.
+
+        Reject duplicate event IDs with DuplicateReturnOutcomeEventError; reject
+        repeated attempts or mismatched completion facts with ConcurrentNotificationUpdateError.
+        Recheck conflicts before publishing either the job or the fact.
+        """
+        ...
+
+
+class ReturnOutcomeDeliveryUnitOfWork(NotificationDeliveryUnitOfWork, Protocol):
+    @property
+    def return_outcomes(self) -> ReturnOutcomeIntentRepository: ...

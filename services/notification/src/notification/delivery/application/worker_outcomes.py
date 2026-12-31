@@ -9,6 +9,10 @@ from notification.delivery.domain import decisions
 from notification.delivery.domain import values as v
 from notification.delivery.domain.classification import Failure, RevalidationFailure
 from notification.delivery.domain.lifecycle import NotificationDeliveryJob as Job
+from notification.delivery.domain.return_outcomes import (
+    ReturnOutcomeIntent,
+    derive_attempt_return_outcome,
+)
 from notification.delivery.domain.values import DeliveryOutcome as Outcome
 
 _REVAL_CODES = frozenset(kind.classify().code for kind in RevalidationFailure)
@@ -49,6 +53,7 @@ class ProcessDeliveryResult:
     requires_operational_escalation: bool = False
     is_ambiguous_retry: bool = False
     duplicate_risk_accepted: bool = False
+    return_outcome: ReturnOutcomeIntent | None = None
 
     def __post_init__(self) -> None:
         v.require_type(self.kind, WorkerOutcomeKind)
@@ -62,6 +67,26 @@ class ProcessDeliveryResult:
             v.require_type(self.attempt, a.DeliveryAttemptRecord)
             v.require(bool(self.job.attempts) and self.attempt == self.job.attempts[-1])
         _validate_result(self)
+        _validate_return_outcome(self)
+
+
+def _validate_return_outcome(result: ProcessDeliveryResult) -> None:
+    fact = result.return_outcome
+    if fact is None:
+        return
+    v.require_type(fact, ReturnOutcomeIntent)
+    v.require(
+        result.kind in (_K.ACKNOWLEDGED, _R, _K.UNKNOWN_SCHEDULED, _K.TERMINAL_FAILURE)
+    )
+    attempt = result.attempt
+    if attempt is None:
+        raise v.NotificationValidationError(
+            "Return outcome requires a completed attempt"
+        )
+    v.require(
+        fact
+        == derive_attempt_return_outcome(result.job, attempt, fact.outcome_event_id)
+    )
 
 
 def _status_matches(r: ProcessDeliveryResult) -> bool:

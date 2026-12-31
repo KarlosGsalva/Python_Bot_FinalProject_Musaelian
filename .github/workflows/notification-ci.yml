@@ -96,6 +96,7 @@ jobs:
               "notification.delivery.application.worker_outcomes": "notification/delivery/application/worker_outcomes.py",
               "notification.delivery.application.worker_ports": "notification/delivery/application/worker_ports.py",
               "notification.delivery.domain": "notification/delivery/domain/__init__.py",
+              "notification.delivery.domain.return_outcomes": "notification/delivery/domain/return_outcomes.py",
               "notification.delivery.domain.values": "notification/delivery/domain/values.py",
               "notification.delivery.domain.attempt": "notification/delivery/domain/attempt.py",
               "notification.delivery.domain.lifecycle": "notification/delivery/domain/lifecycle.py",

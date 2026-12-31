@@ -82,6 +82,10 @@ class DeliveryAttemptId(_UUIDIdentity):
     __slots__ = ()
 
 
+class ReturnOutcomeEventId(_UUIDIdentity):
+    __slots__ = ()
+
+
 class RecipientUserId(_UUIDIdentity):
     __slots__ = ()
 
