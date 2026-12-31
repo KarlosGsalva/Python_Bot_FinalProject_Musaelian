@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from math import ceil
 from secrets import randbelow
 from socket import socket
+from time import monotonic_ns
 from typing import cast
 from unittest.mock import patch
 
@@ -218,5 +219,134 @@ def test_invalid_arguments_never_send_a_command(
                         window_seconds=cast(int, seconds),
                     )
                 command.assert_not_called()
+
+    run(exercise())
+
+
+def _assert_retained_ttl(
+    previous_ttl: int, current_ttl: int, started_ns: int, observed_ns: int
+) -> None:
+    # Bracket both Redis observations with local monotonic timestamps. The
+    # elapsed interval includes command latency and scheduling; allow 2 ms
+    # for integer-millisecond observations, not an arbitrary smaller window.
+    elapsed_ms = ceil((observed_ns - started_ns) / 1_000_000)
+    assert 0 < current_ttl <= previous_ttl
+    assert current_ttl >= previous_ttl - elapsed_ms - 2
+
+
+def _assert_inquiry_retry(
+    error: RateLimitExceededError, before_ttl: int, after_ttl: int
+) -> None:
+    assert error.action is RateLimitAction.INQUIRY_CREATE
+    assert error.limit == 10
+    # The script observes the remaining TTL between these two Redis reads.
+    assert (
+        ceil(after_ttl / 1000) <= error.retry_after_seconds <= ceil(before_ttl / 1000)
+    )
+
+
+def test_initial_inquiry_admission_real_fixed_window(
+    settings: RedisSettings, actor: TrustedTelegramIdentity
+) -> None:
+    """The actual admission service consumes the real, isolated Redis counter."""
+    from datetime import UTC, datetime
+    from uuid import UUID
+
+    from marketplace.identity.domain.legal import (
+        PrivacyNoticeAcknowledgment,
+        RequiredLegalVersions,
+        TermsOfServiceAcceptance,
+    )
+    from marketplace.identity.domain.user import RegisteredUser
+    from marketplace.identity.domain.values import UserId
+    from marketplace.inquiries.application.initial_inquiry_admission import (
+        InitialInquiryAdmission,
+    )
+    from marketplace.inquiries.application.initial_inquiry_inputs import (
+        InitialInquiryInput,
+    )
+    from marketplace.inquiries.domain.initial_inquiry import InquirySubmissionKey
+    from marketplace.listings.domain.values import ListingId
+
+    other_actor = TrustedTelegramIdentity(
+        TelegramUserId(actor.telegram_user_id.value + 1)
+    )
+    action = RateLimitAction.INQUIRY_CREATE
+
+    class Access:
+        async def may_initiate_inquiry(self, user_id: UserId) -> bool:
+            return True
+
+    class Identities:
+        async def get_by_telegram_user_id(
+            self, key: TelegramUserId, /
+        ) -> RegisteredUser:
+            stamp = datetime(2026, 1, 1, tzinfo=UTC)
+            return RegisteredUser(
+                user_id=UserId(UUID(int=key.value)),
+                telegram_identity=TrustedTelegramIdentity(key),
+                display_name="Example",
+                terms_acceptance=TermsOfServiceAcceptance("t1", stamp),
+                privacy_notice_acknowledgment=PrivacyNoticeAcknowledgment("p1", stamp),
+            )
+
+    def command(who: TrustedTelegramIdentity) -> InitialInquiryInput:
+        return InitialInquiryInput.from_raw(
+            actor=who,
+            listing_id=ListingId(UUID(int=3)),
+            text="Example",
+            submission_key=InquirySubmissionKey("example"),
+        )
+
+    async def exercise() -> None:
+        key = rate_limit_key(action, actor)
+        sibling = rate_limit_key(action, other_actor)
+        distinct = rate_limit_key(RateLimitAction.DIRECT_CONTACT_DISCLOSE, actor)
+        async with (
+            window(settings, key) as client,
+            window(settings, sibling),
+            window(settings, distinct),
+        ):
+            store = RedisRateLimitStore(client)
+            service = InitialInquiryAdmission(
+                identities=Identities(),
+                access=Access(),
+                store=store,
+                required_versions=RequiredLegalVersions("t1", "p1"),
+            )
+            cmd = command(actor)
+            internal = UserId(UUID(int=actor.telegram_user_id.value))
+            initial_start = monotonic_ns()
+            assert await service.admit(cmd) == internal
+            ttl = await client.execute_command("PTTL", key)
+            _assert_retained_ttl(3_600_000, ttl, initial_start, monotonic_ns())
+            # A shortened synthetic deadline distinguishes preserving expiry
+            # from resetting it. Verify the deadline itself before the burst.
+            shortened_start = monotonic_ns()
+            assert await client.execute_command("PEXPIRE", key, 120_000)
+            before_start = monotonic_ns()
+            before_ttl = await client.execute_command("PTTL", key)
+            _assert_retained_ttl(120_000, before_ttl, shortened_start, monotonic_ns())
+            results = await gather(
+                *(service.admit(cmd) for _ in range(19)), return_exceptions=True
+            )
+            after_ttl = await client.execute_command("PTTL", key)
+            _assert_retained_ttl(before_ttl, after_ttl, before_start, monotonic_ns())
+            assert results.count(internal) == 9
+            denials = [r for r in results if type(r) is RateLimitExceededError]
+            assert len(denials) == 10
+            for denial in denials:
+                _assert_inquiry_retry(denial, before_ttl, after_ttl)
+            assert await client.execute_command("GET", key) == "20"
+            assert await service.admit(command(other_actor)) == UserId(
+                UUID(int=other_actor.telegram_user_id.value)
+            )
+            assert (
+                await PreventiveRateLimitService(store).enforce(
+                    actor=actor, action=RateLimitAction.DIRECT_CONTACT_DISCLOSE
+                )
+            ).remaining == 9
+            assert await client.execute_command("GET", sibling) == "1"
+            assert await client.execute_command("GET", distinct) == "1"
 
     run(exercise())

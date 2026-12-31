@@ -101,6 +101,9 @@ def _direct_contact_action() -> RateLimitAction:
 def test_approved_rules() -> None:
     detail = _detail_action()
     direct_contact = _direct_contact_action()
+    inquiry = getattr(RateLimitAction, "INQUIRY_CREATE", None)
+    assert isinstance(inquiry, RateLimitAction)
+    assert inquiry.value == "inquiry_create"
     assert detail.value == "listing_detail"
     assert direct_contact.value == "direct_contact_disclose"
     assert set(IDENTITY_RATE_LIMIT_RULES) == set(RateLimitAction)
@@ -114,6 +117,7 @@ def test_approved_rules() -> None:
         RADIUS: RateLimitRule(RADIUS, 5, 60, CLOSED),
         detail: RateLimitRule(detail, 30, 60, CLOSED),
         direct_contact: RateLimitRule(direct_contact, 10, 60, CLOSED),
+        inquiry: RateLimitRule(inquiry, 10, 3600, CLOSED),
     }
     assert isinstance(IDENTITY_RATE_LIMIT_RULES, MappingProxyType)
     rule = rule_for_action(REGISTER)

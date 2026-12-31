@@ -21,6 +21,7 @@ class RateLimitAction(Enum):
     LISTING_RADIUS_SEARCH = "listing_radius_search"
     LISTING_DETAIL = "listing_detail"
     DIRECT_CONTACT_DISCLOSE = "direct_contact_disclose"
+    INQUIRY_CREATE = "inquiry_create"
 
 
 class RateLimitFailureMode(Enum):
@@ -101,6 +102,12 @@ IDENTITY_RATE_LIMIT_RULES: MappingProxyType[RateLimitAction, RateLimitRule] = (
                     RateLimitAction.DIRECT_CONTACT_DISCLOSE,
                     10,
                     60,
+                    RateLimitFailureMode.FAIL_CLOSED,
+                ),
+                RateLimitRule(
+                    RateLimitAction.INQUIRY_CREATE,
+                    10,
+                    3600,
                     RateLimitFailureMode.FAIL_CLOSED,
                 ),
                 RateLimitRule(
