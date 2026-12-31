@@ -16,6 +16,7 @@ from marketplace.discovery.application.saved_search_boundary_checks import (
 from marketplace.discovery.application.saved_search_ports import (
     ConcurrentSavedSearchUpdateError,
     SavedSearchAccessPolicy,
+    SavedSearchCityNames,
     SavedSearchRepository,
     SavedSearchUnitOfWork,
 )
@@ -66,6 +67,7 @@ class InMemorySavedSearchStore:
         *,
         users: dict[TelegramUserId, RegisteredUser] | None = None,
         access_by_user: dict[UserId, bool] | None = None,
+        read_access_by_user: dict[UserId, bool] | None = None,
         cities: dict[CityId, CityCatalogEntry] | None = None,
         saved_searches: dict[SavedSearchId, SavedSearch] | None = None,
         required_legal_versions: RequiredLegalVersions | None = None,
@@ -76,6 +78,7 @@ class InMemorySavedSearchStore:
         self.access_by_user: dict[UserId, bool] = (
             dict(access_by_user) if access_by_user is not None else {}
         )
+        self.read_access_by_user = dict(read_access_by_user or {})
         self.cities: dict[CityId, CityCatalogEntry] = (
             dict(cities) if cities is not None else {}
         )
@@ -108,8 +111,12 @@ class _TxAccessPolicy(SavedSearchAccessPolicy):
         self._uow._observed_access.setdefault(user_id, decision)
         return decision
 
+    async def can_read_saved_searches(self, user_id: UserId) -> bool:
+        self._uow._require_active()
+        return self._uow._read_access_snapshot.get(user_id, False)
 
-class _TxCityCatalog(CityCatalogPort):
+
+class _TxCityCatalog(CityCatalogPort, SavedSearchCityNames):
     def __init__(self, uow: InMemorySavedSearchUnitOfWork) -> None:
         self._uow = uow
 
@@ -131,6 +138,14 @@ class _TxCityCatalog(CityCatalogPort):
             and (query is None or query.casefold() in entry.name_ru.casefold())
         )
 
+    async def list_by_exact_name(self, name_ru: str) -> tuple[CityCatalogEntry, ...]:
+        self._uow._require_active()
+        return tuple(
+            entry
+            for entry in self._uow._cities_snapshot.values()
+            if entry.name_ru == name_ru
+        )
+
 
 class _TxSavedSearchRepository(SavedSearchRepository):
     def __init__(self, uow: InMemorySavedSearchUnitOfWork) -> None:
@@ -146,6 +161,10 @@ class _TxSavedSearchRepository(SavedSearchRepository):
             for record in merged.values()
             if record.owner_user_id == owner_user_id and not record.is_removed
         )
+
+    async def get_by_id(self, saved_search_id: SavedSearchId) -> SavedSearch | None:
+        self._uow._require_active()
+        return self._uow._saved_searches_snapshot.get(saved_search_id)
 
     async def add(self, saved_search: SavedSearch) -> None:
         self._uow._require_active()
@@ -192,6 +211,7 @@ class InMemorySavedSearchUnitOfWork(SavedSearchUnitOfWork):
         self.partial_init_cleaned = False
         self._state = _TxState.INACTIVE
         self._users_snapshot: dict[TelegramUserId, RegisteredUser] = {}
+        self._read_access_snapshot: dict[UserId, bool] = {}
         self._access_snapshot: dict[UserId, bool] = {}
         self._cities_snapshot: dict[CityId, CityCatalogEntry] = {}
         self._saved_searches_snapshot: dict[SavedSearchId, SavedSearch] = {}
@@ -218,6 +238,18 @@ class InMemorySavedSearchUnitOfWork(SavedSearchUnitOfWork):
         return self._city_catalog
 
     @property
+    def city_names(self) -> SavedSearchCityNames:
+        self._require_active()
+        return self._city_catalog
+
+    @property
+    def required_legal_versions(self) -> RequiredLegalVersions:
+        self._require_active()
+        if self._required_legal_versions_snapshot is None:
+            raise RuntimeError("Required legal versions are unavailable")
+        return self._required_legal_versions_snapshot
+
+    @property
     def saved_searches(self) -> SavedSearchRepository:
         return self._saved_searches
 
@@ -225,6 +257,7 @@ class InMemorySavedSearchUnitOfWork(SavedSearchUnitOfWork):
         if self.active:
             raise RuntimeError("Saved search unit of work is already active")
         self._users_snapshot = dict(self._store.users)
+        self._read_access_snapshot = dict(self._store.read_access_by_user)
         self._access_snapshot = dict(self._store.access_by_user)
         self._cities_snapshot = dict(self._store.cities)
         self._saved_searches_snapshot = dict(self._store.saved_searches)
@@ -297,6 +330,7 @@ class InMemorySavedSearchUnitOfWork(SavedSearchUnitOfWork):
 
     def _clear_snapshots(self) -> None:
         self._users_snapshot.clear()
+        self._read_access_snapshot.clear()
         self._access_snapshot.clear()
         self._cities_snapshot.clear()
         self._saved_searches_snapshot.clear()

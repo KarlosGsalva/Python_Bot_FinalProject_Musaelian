@@ -1819,6 +1819,8 @@ def test_city_errors_and_disambiguation_repr_never_leak_private_values() -> None
 _FORBIDDEN_BOUNDARY_PREFIXES = (
     "marketplace.discovery.application.saved_search_ports",
     "marketplace.discovery.application.saved_search_service",
+    "marketplace.discovery.application.saved_search_reads",
+    "marketplace.discovery.application.saved_search_read_catalog",
     "marketplace.discovery.application.catalog",
     "marketplace.discovery.application.detail",
     "marketplace.discovery.application.search",
@@ -1879,6 +1881,14 @@ def test_boundary_checks_module_never_imports_ports_or_orchestration_siblings() 
 @pytest.mark.parametrize(
     ("snippet", "expected_violations"),
     [
+        (
+            "from marketplace.discovery.application import saved_search_reads",
+            ["marketplace.discovery.application.saved_search_reads"],
+        ),
+        (
+            "from marketplace.discovery.application import saved_search_read_catalog",
+            ["marketplace.discovery.application.saved_search_read_catalog"],
+        ),
         (
             "from marketplace.discovery.application import saved_search_ports\n",
             ["marketplace.discovery.application.saved_search_ports"],

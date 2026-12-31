@@ -1,7 +1,8 @@
 """Application service for authorized non-coordinate saved-search creation."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
+from types import TracebackType
 from typing import NoReturn
 
 from marketplace.discovery.application.saved_search_boundary_checks import (
@@ -53,7 +54,10 @@ from marketplace.identity.domain.legal import RequiredLegalVersions
 from marketplace.identity.domain.user import RegistrationState
 from marketplace.identity.domain.values import TrustedTelegramIdentity, UserId
 
-_CONTEXT_MANAGER_ATTRS = ("__aenter__", "__aexit__")
+type SavedSearchExit = Callable[
+    [type[BaseException] | None, BaseException | None, TracebackType | None],
+    Awaitable[None],
+]
 _ACTIVE_UOW_ATTRS = (
     "identity_lookup",
     "access_policy",
@@ -82,12 +86,6 @@ def _validate_pre_uow_actor(actor: object) -> TrustedTelegramIdentity:
         return validate_trusted_actor(actor)
     except SavedSearchValidationError as exc:
         raise_sanitized(SavedSearchValidationError(str(exc)))
-
-
-def _has_async_context_interface(candidate: object) -> bool:
-    return all(
-        callable(getattr(candidate, attr, None)) for attr in _CONTEXT_MANAGER_ATTRS
-    )
 
 
 def _verify_active_uow(candidate: object) -> None:
@@ -169,6 +167,48 @@ def _raise_sanitized_write_error(error: Exception) -> NoReturn:
     raise_sanitized()
 
 
+async def enter_saved_search_uow(
+    factory: SavedSearchUnitOfWorkFactory,
+) -> tuple[SavedSearchExit, SavedSearchUnitOfWork]:
+    """Acquire the context and retain its validated exit callable before entry."""
+    try:
+        uow = factory()
+        enter = uow.__aenter__
+        exit_uow = uow.__aexit__
+        if not callable(enter) or not callable(exit_uow):
+            raise_sanitized()
+        entered = await enter()
+    except Exception:
+        raise_sanitized()
+    return exit_uow, entered
+
+
+async def registered_owner(
+    uow: SavedSearchUnitOfWork,
+    actor: TrustedTelegramIdentity,
+    required_versions: RequiredLegalVersions,
+) -> UserId:
+    try:
+        raw_user = await uow.identity_lookup.get_by_telegram_user_id(
+            actor.telegram_user_id
+        )
+        outcome = validate_identity_lookup_response(actor, raw_user, required_versions)
+    except Exception:
+        raise_sanitized()
+    if outcome.state is RegistrationState.UNREGISTERED:
+        raise_sanitized(UnregisteredUserError("Actor is not registered"))
+    if outcome.state is RegistrationState.REGISTERED_REQUIRES_LEGAL_RECORDS:
+        raise_sanitized(
+            SavedSearchLegalRecordsRequiredError(
+                "Current required legal records are required"
+            )
+        )
+    owner_user_id = outcome.user_id
+    if owner_user_id is None:
+        raise_sanitized()
+    return owner_user_id
+
+
 class SavedSearchService:
     """Coordinate authorized, atomic non-coordinate saved-search creation."""
 
@@ -199,7 +239,7 @@ class SavedSearchService:
         required_versions = _validate_pre_uow_legal_versions(
             self._required_legal_versions
         )
-        uow, active_uow = await self._enter_uow()
+        exit_uow, active_uow = await enter_saved_search_uow(self._uow_factory)
         try:
             _verify_active_uow(active_uow)
             owner_user_id = await self._authorize_actor(
@@ -222,7 +262,7 @@ class SavedSearchService:
             )
         except BaseException as primary:
             try:
-                await uow.__aexit__(type(primary), primary, primary.__traceback__)
+                await exit_uow(type(primary), primary, primary.__traceback__)
             except Exception:
                 # Preserve the original sanitized application error or cancellation
                 # without leaking raw cleanup exceptions.
@@ -234,25 +274,10 @@ class SavedSearchService:
                     raise
             raise
         try:
-            await uow.__aexit__(None, None, None)
+            await exit_uow(None, None, None)
         except Exception:
             raise_sanitized()
         return view
-
-    async def _enter_uow(
-        self,
-    ) -> tuple[SavedSearchUnitOfWork, SavedSearchUnitOfWork]:
-        try:
-            uow = self._uow_factory()
-            if not _has_async_context_interface(uow):
-                raise_sanitized()
-        except Exception:
-            raise_sanitized()
-        try:
-            entered = await uow.__aenter__()
-        except Exception:
-            raise_sanitized()
-        return uow, entered
 
     async def _authorize_actor(
         self,
@@ -260,26 +285,7 @@ class SavedSearchService:
         actor: TrustedTelegramIdentity,
         required_versions: RequiredLegalVersions,
     ) -> UserId:
-        try:
-            raw_user = await uow.identity_lookup.get_by_telegram_user_id(
-                actor.telegram_user_id
-            )
-            outcome = validate_identity_lookup_response(
-                actor, raw_user, required_versions
-            )
-        except Exception:
-            raise_sanitized()
-        if outcome.state is RegistrationState.UNREGISTERED:
-            raise_sanitized(UnregisteredUserError("Actor is not registered"))
-        if outcome.state is RegistrationState.REGISTERED_REQUIRES_LEGAL_RECORDS:
-            raise_sanitized(
-                SavedSearchLegalRecordsRequiredError(
-                    "Current required legal records are required"
-                )
-            )
-        owner_user_id = outcome.user_id
-        if owner_user_id is None:
-            raise_sanitized()
+        owner_user_id = await registered_owner(uow, actor, required_versions)
         try:
             raw_allowed = await uow.access_policy.can_create_saved_search(owner_user_id)
             allowed = validate_access_decision(raw_allowed)
