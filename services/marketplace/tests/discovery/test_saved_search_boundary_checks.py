@@ -1818,6 +1818,7 @@ def test_city_errors_and_disambiguation_repr_never_leak_private_values() -> None
 
 _FORBIDDEN_BOUNDARY_PREFIXES = (
     "marketplace.discovery.application.saved_search_ports",
+    "marketplace.discovery.application.saved_search_service",
     "marketplace.discovery.application.catalog",
     "marketplace.discovery.application.detail",
     "marketplace.discovery.application.search",
@@ -1887,6 +1888,30 @@ def test_boundary_checks_module_never_imports_ports_or_orchestration_siblings() 
             "    saved_search_ports as ports,\n"
             ")\n",
             ["marketplace.discovery.application.saved_search_ports"],
+        ),
+        (
+            "from marketplace.discovery.application import saved_search_service\n",
+            ["marketplace.discovery.application.saved_search_service"],
+        ),
+        (
+            "from marketplace.discovery.application import (\n"
+            "    saved_search_service as service,\n"
+            ")\n",
+            ["marketplace.discovery.application.saved_search_service"],
+        ),
+        (
+            "import marketplace.discovery.application.saved_search_service as service\n",
+            ["marketplace.discovery.application.saved_search_service"],
+        ),
+        (
+            "from marketplace.discovery.application.saved_search_service import (\n"
+            "    SavedSearchService,\n"
+            ")\n",
+            [
+                "marketplace.discovery.application.saved_search_service",
+                "marketplace.discovery.application.saved_search_service."
+                "SavedSearchService",
+            ],
         ),
         (
             "from marketplace.discovery.application import catalog\n",

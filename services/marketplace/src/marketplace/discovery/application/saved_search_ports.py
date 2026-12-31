@@ -1,9 +1,12 @@
 """Saved-search application errors, sanitization, and validated read model."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import NoReturn
+from types import TracebackType
+from typing import NoReturn, Protocol
 
+from marketplace.discovery.application.catalog import CityCatalogPort
 from marketplace.discovery.application.saved_search_validation import (
     require_declared_enum,
     validate_saved_criteria,
@@ -22,7 +25,10 @@ from marketplace.discovery.domain.saved_search import (
     format_saved_search_summary,
     normalize_saved_search_name,
 )
-from marketplace.identity.application.ports import AuthorizationDeniedError
+from marketplace.identity.application.ports import (
+    AuthorizationDeniedError,
+    IdentityLookup,
+)
 from marketplace.identity.domain.values import UserId
 
 
@@ -158,3 +164,60 @@ class SavedSearchView:
             created_at=valid_record.created_at,
             updated_at=valid_record.updated_at,
         )
+
+
+class SavedSearchAccessPolicy(Protocol):
+    """Check current saved-search creation permission for a registered user."""
+
+    async def can_create_saved_search(self, user_id: UserId) -> bool: ...
+
+
+class SavedSearchRepository(Protocol):
+    """Access owner saved searches within the active unit of work."""
+
+    async def list_active_by_owner(
+        self, owner_user_id: UserId
+    ) -> tuple[SavedSearch, ...]: ...
+
+    async def add(self, saved_search: SavedSearch) -> None: ...
+
+
+class SavedSearchUnitOfWork(Protocol):
+    """Coordinate authoritative authorization, catalog, and saved-search writes."""
+
+    @property
+    def identity_lookup(self) -> IdentityLookup: ...
+
+    @property
+    def access_policy(self) -> SavedSearchAccessPolicy: ...
+
+    @property
+    def city_catalog(self) -> CityCatalogPort: ...
+
+    @property
+    def saved_searches(self) -> SavedSearchRepository: ...
+
+    async def __aenter__(self) -> SavedSearchUnitOfWork: ...
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Roll back uncommitted work and propagate any exception."""
+        ...
+
+    async def commit(self) -> None:
+        """Commit staged writes atomically after authoritative rechecks.
+
+        Verifies matching actor-owner binding, current legal eligibility,
+        affirmative feature access, active city validity, and owner invariants
+        against current committed state before publishing.
+        """
+        ...
+
+    async def rollback(self) -> None: ...
+
+
+type SavedSearchUnitOfWorkFactory = Callable[[], SavedSearchUnitOfWork]
