@@ -26,6 +26,7 @@ from marketplace.discovery.application.saved_search_ports import (
     ConcurrentSavedSearchUpdateError,
     SavedSearchAccessDeniedError,
     SavedSearchAccessPolicy,
+    SavedSearchCityNames,
     SavedSearchLegalRecordsRequiredError,
     SavedSearchRepository,
     SavedSearchUnavailableError,
@@ -965,6 +966,9 @@ class _SpyIdentityLookup(IdentityLookup):
 
 
 class _SpyAccessPolicy(SavedSearchAccessPolicy):
+    async def can_read_saved_searches(self, user_id: UserId) -> bool:
+        raise AssertionError("Creation requested read permission")
+
     def __init__(
         self,
         inner: SavedSearchAccessPolicy,
@@ -1003,6 +1007,9 @@ class _SpyCityCatalog(CityCatalogPort):
 
 
 class _SpySavedSearchRepository(SavedSearchRepository):
+    async def get_by_id(self, saved_search_id: SavedSearchId) -> SavedSearch | None:
+        raise AssertionError("Creation requested saved-search get")
+
     def __init__(self, inner: SavedSearchRepository) -> None:
         self._inner = inner
         self.calls = 0
@@ -1019,6 +1026,14 @@ class _SpySavedSearchRepository(SavedSearchRepository):
 
 
 class _SpyUnitOfWork(SavedSearchUnitOfWork):
+    @property
+    def required_legal_versions(self) -> RequiredLegalVersions:
+        raise AssertionError("Creation requested read-side legal versions")
+
+    @property
+    def city_names(self) -> SavedSearchCityNames:
+        raise AssertionError("Creation requested historical catalog")
+
     def __init__(
         self,
         inner: _SavedSearchUowContract,
@@ -1654,6 +1669,9 @@ class _TraceIdentityLookup(IdentityLookup):
 
 
 class _TraceAccessPolicy(SavedSearchAccessPolicy):
+    async def can_read_saved_searches(self, user_id: UserId) -> bool:
+        raise AssertionError("Creation requested read permission")
+
     def __init__(self, inner: SavedSearchAccessPolicy, events: list[str]) -> None:
         self._inner = inner
         self._events = events
@@ -1704,6 +1722,9 @@ class _TraceCityCatalog(CityCatalogPort):
 
 
 class _TraceRepository(SavedSearchRepository):
+    async def get_by_id(self, saved_search_id: SavedSearchId) -> SavedSearch | None:
+        raise AssertionError("Creation requested saved-search get")
+
     def __init__(
         self,
         inner: SavedSearchRepository,
@@ -1737,6 +1758,14 @@ class _TraceRepository(SavedSearchRepository):
 
 
 class _TraceUnitOfWork(SavedSearchUnitOfWork):
+    @property
+    def required_legal_versions(self) -> RequiredLegalVersions:
+        raise AssertionError("Creation requested read-side legal versions")
+
+    @property
+    def city_names(self) -> SavedSearchCityNames:
+        raise AssertionError("Creation requested historical catalog")
+
     def __init__(
         self,
         inner: _SavedSearchUowContract,
@@ -3373,6 +3402,14 @@ class _ThrowingDescriptorEntered:
 
 
 class _LazyPortsUnitOfWork(SavedSearchUnitOfWork):
+    @property
+    def required_legal_versions(self) -> RequiredLegalVersions:
+        raise AssertionError("Creation requested read-side legal versions")
+
+    @property
+    def city_names(self) -> SavedSearchCityNames:
+        raise AssertionError("Creation requested historical catalog")
+
     def __init__(
         self,
         inner: _SavedSearchUowContract,
@@ -3437,6 +3474,9 @@ class _LazyPortsUnitOfWork(SavedSearchUnitOfWork):
 
 
 class _BadAckRepository(SavedSearchRepository):
+    async def get_by_id(self, saved_search_id: SavedSearchId) -> SavedSearch | None:
+        raise AssertionError("Creation requested saved-search get")
+
     def __init__(
         self,
         inner: SavedSearchRepository,
@@ -3458,6 +3498,14 @@ class _BadAckRepository(SavedSearchRepository):
 
 
 class _BadAckUnitOfWork(SavedSearchUnitOfWork):
+    @property
+    def required_legal_versions(self) -> RequiredLegalVersions:
+        raise AssertionError("Creation requested read-side legal versions")
+
+    @property
+    def city_names(self) -> SavedSearchCityNames:
+        raise AssertionError("Creation requested historical catalog")
+
     def __init__(
         self,
         inner: _SavedSearchUowContract,

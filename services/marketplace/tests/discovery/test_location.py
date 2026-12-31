@@ -284,6 +284,7 @@ def _core_import_guard_config() -> tuple[
             "marketplace.identity.domain.permissions": frozenset({"is_resource_owner"}),
         },
         application / "saved_search_ports.py": {
+            "marketplace.identity.domain.legal": frozenset({"RequiredLegalVersions"}),
             "marketplace.identity.domain.values": frozenset({"UserId"}),
             "marketplace.identity.application.ports": frozenset(
                 {"AuthorizationDeniedError", "IdentityLookup"}
@@ -303,6 +304,12 @@ def _core_import_guard_config() -> tuple[
             "marketplace.identity.domain.user": frozenset(
                 {"RegisteredUser", "RegistrationState"}
             ),
+        },
+        application / "saved_search_reads.py": {
+            "marketplace.identity.domain.values": frozenset(
+                {"TrustedTelegramIdentity", "UserId"}
+            ),
+            "marketplace.identity.domain.permissions": frozenset({"is_resource_owner"}),
         },
         application / "saved_search_service.py": {
             "marketplace.identity.application.ports": frozenset(
@@ -584,6 +591,21 @@ def test_saved_search_domain_import_exception_is_strictly_scoped(
             ")\n",
             None,
         ),
+        (
+            "marketplace/discovery/application/saved_search_reads.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_reads.py",
+            "from marketplace.identity.domain.values import UserId, TelegramUserId\n",
+            "marketplace.identity.domain.values",
+        ),
+        (
+            "marketplace/discovery/application/saved_search_read_catalog.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            "marketplace.identity.domain.values",
+        ),
         # Positive exact-symbol probes (SAV-02a2b1 service exceptions).
         (
             "marketplace/discovery/application/saved_search_service.py",
@@ -805,6 +827,11 @@ def test_saved_search_domain_import_exception_is_strictly_scoped(
         (
             "marketplace/discovery/application/saved_search_ports.py",
             "from marketplace.identity.domain.legal import RequiredLegalVersions\n",
+            None,
+        ),
+        (
+            "marketplace/discovery/application/saved_search_ports.py",
+            "from marketplace.identity.domain.legal import TermsOfServiceAcceptance\n",
             "marketplace.identity.domain.legal",
         ),
         (

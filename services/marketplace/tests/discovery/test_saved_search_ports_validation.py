@@ -45,7 +45,7 @@ from marketplace.discovery.domain.criteria import (
     PriceFilter,
     SearchCriteria,
 )
-from marketplace.discovery.domain.location import CityId, GeoPoint
+from marketplace.discovery.domain.location import CityCatalogEntry, CityId, GeoPoint
 from marketplace.discovery.domain.radius_matching import RadiusFilter
 from marketplace.discovery.domain.saved_search import (
     SavedSearch,
@@ -59,6 +59,7 @@ from marketplace.identity.application.ports import (
     AuthorizationDeniedError,
     IdentityLookup,
 )
+from marketplace.identity.domain.legal import RequiredLegalVersions
 from marketplace.identity.domain.values import UserId
 from marketplace.listings.domain.money import (
     MAX_REPRESENTABLE_AMOUNT,
@@ -464,6 +465,8 @@ def test_pure_validator_module_never_imports_ports_or_service() -> None:
         "saved_search_ports",
         "saved_searches",
         "saved_search_service",
+        "saved_search_reads",
+        "saved_search_read_catalog",
         "saved_search_boundary_checks",
     }
     targets = _imported_module_targets(APP_DIR / "saved_search_validation.py")
@@ -473,9 +476,24 @@ def test_pure_validator_module_never_imports_ports_or_service() -> None:
         )
 
 
+def test_read_catalog_never_imports_orchestration_or_adapters() -> None:
+    forbidden = (
+        "saved_search_service",
+        "saved_search_reads",
+        "infrastructure",
+        "marketplace.http",
+        "telegram_gateway",
+        "notification",
+    )
+    targets = _imported_module_targets(APP_DIR / "saved_search_read_catalog.py")
+    assert not any(part in target for target in targets for part in forbidden)
+
+
 def test_ports_module_never_imports_service_or_infrastructure() -> None:
     forbidden = {
         "saved_search_service",
+        "saved_search_reads",
+        "saved_search_read_catalog",
         "saved_searches",
         "saved_search_boundary_checks",
         "marketplace.discovery.infrastructure",
@@ -506,7 +524,14 @@ def _public_protocol_members(protocol_cls: type[object]) -> set[str]:
 
 def test_saved_search_access_policy_protocol_contract() -> None:
     policy_cls = _require_protocol_class("SavedSearchAccessPolicy")
-    assert _public_protocol_members(policy_cls) == {"can_create_saved_search"}
+    assert _public_protocol_members(policy_cls) == {
+        "can_create_saved_search",
+        "can_read_saved_searches",
+    }
+    method = policy_cls.__dict__["can_read_saved_searches"]
+    assert inspect.iscoroutinefunction(method)
+    assert list(inspect.signature(method).parameters) == ["self", "user_id"]
+    assert get_type_hints(method) == {"user_id": UserId, "return": bool}
 
     method = policy_cls.__dict__["can_create_saved_search"]
     assert inspect.iscoroutinefunction(method)
@@ -517,7 +542,18 @@ def test_saved_search_access_policy_protocol_contract() -> None:
 
 def test_saved_search_repository_protocol_contract() -> None:
     repo_cls = _require_protocol_class("SavedSearchRepository")
-    assert _public_protocol_members(repo_cls) == {"list_active_by_owner", "add"}
+    assert _public_protocol_members(repo_cls) == {
+        "list_active_by_owner",
+        "get_by_id",
+        "add",
+    }
+    method = repo_cls.__dict__["get_by_id"]
+    assert inspect.iscoroutinefunction(method)
+    assert list(inspect.signature(method).parameters) == ["self", "saved_search_id"]
+    assert get_type_hints(method) == {
+        "saved_search_id": SavedSearchId,
+        "return": SavedSearch | None,
+    }
 
     list_method = repo_cls.__dict__["list_active_by_owner"]
     assert inspect.iscoroutinefunction(list_method)
@@ -543,7 +579,18 @@ def test_saved_search_unit_of_work_and_factory_protocol_contract() -> None:
     policy_cls = _require_protocol_class("SavedSearchAccessPolicy")
     repo_cls = _require_protocol_class("SavedSearchRepository")
     uow_cls = _require_protocol_class("SavedSearchUnitOfWork")
+    names = _require_protocol_class("SavedSearchCityNames")
+    assert _public_protocol_members(names) == {"list_by_exact_name"}
+    method = names.__dict__["list_by_exact_name"]
+    assert inspect.iscoroutinefunction(method)
+    assert list(inspect.signature(method).parameters) == ["self", "name_ru"]
+    assert get_type_hints(method) == {
+        "name_ru": str,
+        "return": tuple[CityCatalogEntry, ...],
+    }
     assert _public_protocol_members(uow_cls) == {
+        "city_names",
+        "required_legal_versions",
         "identity_lookup",
         "access_policy",
         "city_catalog",
@@ -557,6 +604,8 @@ def test_saved_search_unit_of_work_and_factory_protocol_contract() -> None:
         "identity_lookup": IdentityLookup,
         "access_policy": policy_cls,
         "city_catalog": CityCatalogPort,
+        "city_names": names,
+        "required_legal_versions": RequiredLegalVersions,
         "saved_searches": repo_cls,
     }
     for prop_name, expected_return in expected_properties.items():

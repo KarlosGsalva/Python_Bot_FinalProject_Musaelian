@@ -16,6 +16,7 @@ from marketplace.discovery.application.saved_search_validation import (
     validate_user_id,
     validate_utc_timestamp,
 )
+from marketplace.discovery.domain.location import CityCatalogEntry
 from marketplace.discovery.domain.saved_search import (
     SavedSearch,
     SavedSearchCriteria,
@@ -29,6 +30,7 @@ from marketplace.identity.application.ports import (
     AuthorizationDeniedError,
     IdentityLookup,
 )
+from marketplace.identity.domain.legal import RequiredLegalVersions
 from marketplace.identity.domain.values import UserId
 
 
@@ -171,6 +173,16 @@ class SavedSearchAccessPolicy(Protocol):
 
     async def can_create_saved_search(self, user_id: UserId) -> bool: ...
 
+    async def can_read_saved_searches(self, user_id: UserId) -> bool: ...
+
+
+class SavedSearchCityNames(Protocol):
+    """Enumerate all exact current-name matches, including retired and merged cities."""
+
+    async def list_by_exact_name(
+        self, name_ru: str
+    ) -> tuple[CityCatalogEntry, ...]: ...
+
 
 class SavedSearchRepository(Protocol):
     """Access owner saved searches within the active unit of work."""
@@ -178,6 +190,8 @@ class SavedSearchRepository(Protocol):
     async def list_active_by_owner(
         self, owner_user_id: UserId
     ) -> tuple[SavedSearch, ...]: ...
+
+    async def get_by_id(self, saved_search_id: SavedSearchId) -> SavedSearch | None: ...
 
     async def add(self, saved_search: SavedSearch) -> None: ...
 
@@ -193,6 +207,12 @@ class SavedSearchUnitOfWork(Protocol):
 
     @property
     def city_catalog(self) -> CityCatalogPort: ...
+
+    @property
+    def required_legal_versions(self) -> RequiredLegalVersions: ...
+
+    @property
+    def city_names(self) -> SavedSearchCityNames: ...
 
     @property
     def saved_searches(self) -> SavedSearchRepository: ...
