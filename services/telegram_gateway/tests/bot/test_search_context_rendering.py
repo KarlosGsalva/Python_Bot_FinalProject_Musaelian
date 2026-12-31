@@ -437,6 +437,7 @@ async def test_filter_hub_escapes_html_and_hides_coordinates_city_id_and_token()
     assert btns == [
         ("Ключевые слова", f"src:flt:kw:{TOKEN}"),
         ("Цена", f"src:flt:price:{TOKEN}"),
+        ("Сортировка", f"src:flt:sort:{TOKEN}"),
         ("Найти объявления", f"src:act:run:{TOKEN}"),
         ("Сбросить фильтры", f"src:act:reset:{TOKEN}"),
         ("Отменить поиск", f"src:act:cancel:{TOKEN}"),
@@ -455,6 +456,7 @@ async def test_filter_hub_renders_city_button_only_when_city_enabled() -> None:
         ("Ключевые слова", f"src:flt:kw:{TOKEN}"),
         ("Город", f"src:flt:city:{TOKEN}"),
         ("Цена", f"src:flt:price:{TOKEN}"),
+        ("Сортировка", f"src:flt:sort:{TOKEN}"),
         ("Найти объявления", f"src:act:run:{TOKEN}"),
         ("Сбросить фильтры", f"src:act:reset:{TOKEN}"),
         ("Отменить поиск", f"src:act:cancel:{TOKEN}"),
@@ -868,13 +870,24 @@ def test_callback_byte_limits_session_36_stateless_41_and_telegram_64() -> None:
         "MONTH",
         TOKEN,
     ]
+    sort_callbacks = (
+        (f"src:flt:sort:{TOKEN}", ["flt", "sort", TOKEN], 29),
+        (f"src:sort:NEWEST:{TOKEN}", ["sort", "NEWEST", TOKEN], 32),
+        (f"src:sort:PRICE_ASC:{TOKEN}", ["sort", "PRICE_ASC", TOKEN], 35),
+        (f"src:sort:PRICE_DESC:{TOKEN}", ["sort", "PRICE_DESC", TOKEN], 36),
+        (f"src:sort:DISTANCE_ASC:{TOKEN}", ["sort", "DISTANCE_ASC", TOKEN], 38),
+    )
+    for raw, parsed, byte_len in sort_callbacks:
+        encoded = raw.encode("utf-8")
+        assert len(encoded) == byte_len <= 64
+        assert parse_filter_callback(raw) == parsed
     oversized = "src:flt:" + "a" * 57
     assert len(oversized.encode("utf-8")) == 65
     assert parse_callback(oversized) is None
     assert parse_filter_callback(oversized) is None
 
 
-async def test_fifteen_search_states_and_session_with_draft_resets_offset() -> None:
+async def test_sixteen_search_states_and_session_with_draft_resets_offset() -> None:
     from aiogram.fsm.state import State
 
     from telegram_gateway.bot.search_context import (
@@ -901,6 +914,7 @@ async def test_fifteen_search_states_and_session_with_draft_resets_offset() -> N
         "awaiting_city_query",
         "choosing_city",
         "city_error",
+        "choosing_sort",
     )
     resolved: dict[str, State] = {}
     for name in expected_names:
@@ -908,9 +922,9 @@ async def test_fifteen_search_states_and_session_with_draft_resets_offset() -> N
         assert isinstance(state_obj, State), f"Missing SearchStates.{name}"
         resolved[name] = state_obj
     all_states = set(resolved.values())
-    assert len(SEARCH_STATES) == 15
+    assert len(SEARCH_STATES) == 16
     assert SEARCH_STATES == frozenset(state.state for state in all_states)
-    assert len(PASSIVE_STATES) == 11
+    assert len(PASSIVE_STATES) == 12
     assert {
         resolved["awaiting_keyword"],
         resolved["awaiting_min_price"],
@@ -920,6 +934,7 @@ async def test_fifteen_search_states_and_session_with_draft_resets_offset() -> N
     assert {
         resolved["choosing_city"],
         resolved["city_error"],
+        resolved["choosing_sort"],
     } <= set(PASSIVE_STATES)
     assert set(CURRENCY_PERIOD_STATE) == {Currency.RUB, Currency.USD, Currency.EUR}
     assert {

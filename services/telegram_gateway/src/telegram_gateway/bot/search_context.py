@@ -59,6 +59,7 @@ class SearchStates(StatesGroup):
     awaiting_city_query = State()
     choosing_city = State()
     city_error = State()
+    choosing_sort = State()
 
 
 CURRENCY_PERIOD_STATE: dict[GatewayCurrency, State] = {
@@ -79,6 +80,7 @@ PASSIVE_STATES: tuple[State, ...] = (
     SearchStates.price_menu,
     SearchStates.choosing_city,
     SearchStates.city_error,
+    SearchStates.choosing_sort,
 )
 _INPUT_STATES = (
     SearchStates.awaiting_keyword,
@@ -93,6 +95,18 @@ SEARCH_STATES: frozenset[str] = frozenset(
 
 def is_search_state(raw_state: str | None) -> bool:
     return raw_state in SEARCH_STATES
+
+
+def has_price_unit(draft: SearchDraft) -> bool:
+    return draft.currency is not None and draft.period_unit is not None
+
+
+def has_radius(draft: SearchDraft) -> bool:
+    return (
+        draft.latitude is not None
+        and draft.longitude is not None
+        and draft.radius_km is not None
+    )
 
 
 def _fmt_dec(value: Decimal | None) -> str | None:

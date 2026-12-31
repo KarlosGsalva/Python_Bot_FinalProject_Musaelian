@@ -115,7 +115,7 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-_OTHER_THIRTEEN_STATE_NAMES: tuple[str, ...] = (
+_OTHER_FOURTEEN_STATE_NAMES: tuple[str, ...] = (
     "active",
     "results",
     "results_error",
@@ -129,6 +129,7 @@ _OTHER_THIRTEEN_STATE_NAMES: tuple[str, ...] = (
     "awaiting_min_price",
     "awaiting_max_price",
     "awaiting_city_query",
+    "choosing_sort",
 )
 
 
@@ -240,16 +241,16 @@ def test_parse_city_callbacks_rejects_malformed_and_oversized(raw: str) -> None:
     assert parse_filter_callback(raw) is None
 
 
-# --- Slice 1 Group 2: 15-state / 11-passive search inventory ---
+# --- Slice 1 Group 2: 16-state / 12-passive search inventory ---
 
 
-def test_city_states_registered_in_fifteen_total_and_eleven_passive() -> None:
+def test_city_states_registered_in_sixteen_total_and_twelve_passive() -> None:
     awaiting = _state_or_fail("awaiting_city_query")
     choosing = _state_or_fail("choosing_city")
     error = _state_or_fail("city_error")
 
-    assert len(SEARCH_STATES) == 15
-    assert len(PASSIVE_STATES) == 11
+    assert len(SEARCH_STATES) == 16
+    assert len(PASSIVE_STATES) == 12
     assert {awaiting.state, choosing.state, error.state} <= SEARCH_STATES
     assert awaiting not in PASSIVE_STATES
     assert choosing in PASSIVE_STATES
@@ -448,7 +449,7 @@ def _check_consistent(session: SearchSession, state_name: str | None) -> bool:
 def test_is_consistent_with_enforces_city_transient_screen_invariants() -> None:
     choosing_state = _state_or_fail("choosing_city").state
     error_state = _state_or_fail("city_error").state
-    other_states = [_state_or_fail(name).state for name in _OTHER_THIRTEEN_STATE_NAMES]
+    other_states = [_state_or_fail(name).state for name in _OTHER_FOURTEEN_STATE_NAMES]
 
     clean = _seeded_session()
     with_candidates = getattr(clean, "with_city_candidates", None)
@@ -476,7 +477,7 @@ def test_is_consistent_with_enforces_city_transient_screen_invariants() -> None:
     assert _check_consistent(with_cand_query, error_state) is False
     assert _check_consistent(with_cand_all, error_state) is False
 
-    # All other 13 search states require empty city_candidates and city_query is None.
+    # All other 14 search states require empty city_candidates and city_query is None.
     for state_name in other_states:
         assert _check_consistent(clean, state_name) is True
         assert _check_consistent(with_cand_query, state_name) is False

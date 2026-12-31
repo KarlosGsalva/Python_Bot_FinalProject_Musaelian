@@ -8,8 +8,13 @@ from aiogram.types import Message
 from telegram_gateway.bot import rendering as ui
 from telegram_gateway.bot import search_rendering as render
 from telegram_gateway.bot.draft_rendering import Button
-from telegram_gateway.bot.search_context import MAX_CITY_CANDIDATES, SearchSession
-from telegram_gateway.discovery.domain.criteria import SearchDraft
+from telegram_gateway.bot.search_context import (
+    MAX_CITY_CANDIDATES,
+    SearchSession,
+    has_price_unit,
+    has_radius,
+)
+from telegram_gateway.discovery.domain.criteria import SearchDraft, SearchSort
 from telegram_gateway.listings import draft_labels as labels
 from telegram_gateway.listings.draft_values import (
     GatewayCurrency,
@@ -18,10 +23,11 @@ from telegram_gateway.listings.draft_values import (
 
 _TOKEN, _ID = r"[0-9a-f]{16}", r"[0-9a-f]{32}"
 _FILTER_CALLBACK = re.compile(
-    rf"src:(?:flt:(?:kw|price|city):{_TOKEN}"
+    rf"src:(?:flt:(?:kw|price|city|sort):{_TOKEN}"
     rf"|clr:(?:kw|price|pmin|pmax|city):{_TOKEN}"
     rf"|city:(?:all|retry|query):{_TOKEN}"
     rf"|csel:{_ID}:{_TOKEN}"
+    rf"|sort:(?:NEWEST|PRICE_ASC|PRICE_DESC|DISTANCE_ASC):{_TOKEN}"
     rf"|pcur:(?:RUB|USD|EUR):{_TOKEN}"
     rf"|punit:(?:RUB|USD|EUR):(?:HOUR|DAY|WEEK|MONTH):{_TOKEN}"
     rf"|pbnd:(?:min|max|unit|back):{_TOKEN})"
@@ -251,3 +257,29 @@ async def show_city_error(message: Message, session: SearchSession, text: str) -
         *_escape_controls(tok),
     ]
     await ui.reply(message, "\n".join(lines), *buttons)
+
+
+async def show_sort_picker(message: Message, session: SearchSession) -> None:
+    d, tok = session.draft, session.token
+    unit_ok, radius_ok = has_price_unit(d), has_radius(d)
+    lines = [
+        "<b>Сортировка</b>",
+        f"Текущая сортировка: {render.SORT_LABELS[d.sort]}",
+        *(
+            []
+            if unit_ok
+            else [
+                "Сортировка по цене доступна после выбора валюты и периода "
+                "в фильтре «Цена»."
+            ]
+        ),
+    ]
+    options: list[SearchSort] = [SearchSort.NEWEST]
+    if unit_ok:
+        options.extend((SearchSort.PRICE_ASC, SearchSort.PRICE_DESC))
+    if radius_ok:
+        options.append(SearchSort.DISTANCE_ASC)
+    buttons: list[Button] = [
+        (render.SORT_LABELS[opt], f"src:sort:{opt.value}:{tok}") for opt in options
+    ]
+    await ui.reply(message, "\n".join(lines), *buttons, *_escape_controls(tok))
