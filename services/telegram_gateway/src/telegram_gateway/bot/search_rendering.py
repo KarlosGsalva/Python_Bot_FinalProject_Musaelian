@@ -29,7 +29,7 @@ _CALLBACK = re.compile(
     rf"src:(?:act:(?:run|reset|cancel|filters|menu):{_TOKEN}"
     rf"|nav:(?:next|back|retry):{_TOKEN}|open:{_ID}|exit)"
 )
-_SORT_LABELS = {
+SORT_LABELS = {
     SearchSort.NEWEST: "Сначала новые",
     SearchSort.PRICE_ASC: "Сначала дешевле",
     SearchSort.PRICE_DESC: "Сначала дороже",
@@ -223,7 +223,7 @@ async def show_filter_hub(
         f"Город: {city}",
         f"Радиус: {rad}",
         f"Цена: {_price_filter(d)}",
-        f"Сортировка: {_SORT_LABELS[d.sort]}",
+        f"Сортировка: {SORT_LABELS[d.sort]}",
         f"На странице: {d.limit}",
     ]
     city_btn = [("Город", f"src:flt:city:{tok}")] if city_enabled else []
@@ -233,6 +233,7 @@ async def show_filter_hub(
         ("Ключевые слова", f"src:flt:kw:{tok}"),
         *city_btn,
         ("Цена", f"src:flt:price:{tok}"),
+        ("Сортировка", f"src:flt:sort:{tok}"),
         ("Найти объявления", f"src:act:run:{tok}"),
         ("Сбросить фильтры", f"src:act:reset:{tok}"),
         ("Отменить поиск", f"src:act:cancel:{tok}"),

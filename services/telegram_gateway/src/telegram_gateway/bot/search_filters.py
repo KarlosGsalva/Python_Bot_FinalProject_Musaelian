@@ -17,6 +17,8 @@ from telegram_gateway.bot.search_context import (
     SEARCH_STATES,
     SearchSession,
     SearchStates,
+    has_price_unit,
+    has_radius,
 )
 from telegram_gateway.discovery.domain.criteria import (
     SearchDraft,
@@ -57,10 +59,6 @@ _ACT_ALLOWED: dict[str, frozenset[str | None]] = {
 }
 
 
-def _has_unit(draft: SearchDraft) -> bool:
-    return draft.currency is not None and draft.period_unit is not None
-
-
 def _allowed_nav(raw_state: str | None, session: SearchSession, action: str) -> bool:
     if action == "retry":
         return raw_state in (S.results.state, S.results_error.state, S.detail.state)
@@ -80,7 +78,7 @@ def _allowed_clear(
         return raw_state == S.awaiting_keyword.state and draft.keyword is not None
     if target == "city":
         return city_enabled and raw_state in _CITY_STATES and draft.city_id is not None
-    if not _has_unit(draft):
+    if not has_price_unit(draft):
         return False
     if target == "price":
         return raw_state in (S.choosing_currency.state, S.price_menu.state)
@@ -115,13 +113,25 @@ def _allowed_csel(raw_state: str | None, session: SearchSession, raw_id: str) ->
 def _allowed_flt(raw_state: str | None, action: str, *, city_enabled: bool) -> bool:
     if raw_state != S.active.state:
         return False
-    return action in {"kw", "price"} or (city_enabled and action == "city")
+    return action in {"kw", "price", "sort"} or (city_enabled and action == "city")
+
+
+def _allowed_sort(raw_state: str | None, draft: SearchDraft, action: str) -> bool:
+    if raw_state != S.choosing_sort.state:
+        return False
+    if action == SearchSort.NEWEST.value:
+        return True
+    if action in (SearchSort.PRICE_ASC.value, SearchSort.PRICE_DESC.value):
+        return has_price_unit(draft)
+    if action == SearchSort.DISTANCE_ASC.value:
+        return has_radius(draft)
+    return False
 
 
 def _allowed_pbnd(raw_state: str | None, draft: SearchDraft, target: str) -> bool:
     if target == "unit":
         return raw_state in _PERIOD_STATES or raw_state == S.price_menu.state
-    if not _has_unit(draft):
+    if not has_price_unit(draft):
         return False
     if target == "back":
         return raw_state in (S.awaiting_min_price.state, S.awaiting_max_price.state)
@@ -141,6 +151,23 @@ def _allowed_price(
     return False
 
 
+def _allowed_subscreen(
+    raw_state: str | None,
+    session: SearchSession,
+    kind: str,
+    action: str,
+    *,
+    city_enabled: bool,
+) -> bool:
+    if kind == "city":
+        return city_enabled and _allowed_city(raw_state, action)
+    if kind == "csel":
+        return city_enabled and _allowed_csel(raw_state, session, action)
+    if kind == "sort":
+        return _allowed_sort(raw_state, session.draft, action)
+    return _allowed_price(raw_state, session.draft, kind, action)
+
+
 def is_allowed_callback(
     raw_state: str | None,
     session: SearchSession,
@@ -148,7 +175,7 @@ def is_allowed_callback(
     *,
     city_enabled: bool = False,
 ) -> bool:
-    if raw_state == S.price_menu.state and not _has_unit(session.draft):
+    if raw_state == S.price_menu.state and not has_price_unit(session.draft):
         return False
     kind, action = parts[0], parts[1]
     if kind == "act":
@@ -161,11 +188,9 @@ def is_allowed_callback(
         return _allowed_clear(
             raw_state, session.draft, action, city_enabled=city_enabled
         )
-    if kind == "city":
-        return city_enabled and _allowed_city(raw_state, action)
-    if kind == "csel":
-        return city_enabled and _allowed_csel(raw_state, session, action)
-    return _allowed_price(raw_state, session.draft, kind, action)
+    return _allowed_subscreen(
+        raw_state, session, kind, action, city_enabled=city_enabled
+    )
 
 
 def parse_price_input(raw: str) -> Decimal | None:
@@ -263,6 +288,40 @@ async def _handle_pbnd(
         await filter_render.show_price_bound_prompt(message, rotated, is_max=is_max)
 
 
+async def _handle_flt(
+    message: Message, state: FSMContext, session: SearchSession, target: str
+) -> None:
+    if target == "kw":
+        rotated = session.rotate()
+        await rotated.save(state, S.awaiting_keyword)
+        await filter_render.show_keyword_prompt(message, rotated)
+    elif target == "price":
+        pbnd = "back" if has_price_unit(session.draft) else "unit"
+        await _handle_pbnd(message, state, session, pbnd)
+    elif target == "sort":
+        rotated = session.rotate()
+        await rotated.save(state, S.choosing_sort)
+        await filter_render.show_sort_picker(message, rotated)
+
+
+async def _handle_sort(
+    message: Message,
+    state: FSMContext,
+    session: SearchSession,
+    chosen: SearchSort,
+    *,
+    city_enabled: bool = False,
+) -> None:
+    if session.draft.sort is chosen:
+        updated = session.rotate()
+    else:
+        candidate = replace(session.draft, sort=chosen)
+        if candidate.correction_hint() is not None:
+            return
+        updated = session.with_draft(candidate)
+    await _show_hub(message, state, updated, city_enabled=city_enabled)
+
+
 async def handle_filter_callback(
     message: Message,
     state: FSMContext,
@@ -272,13 +331,12 @@ async def handle_filter_callback(
     city_enabled: bool = False,
 ) -> None:
     kind, action = parts[0], parts[1]
-    if kind == "flt" and action == "kw":
-        rotated = session.rotate()
-        await rotated.save(state, S.awaiting_keyword)
-        await filter_render.show_keyword_prompt(message, rotated)
-    elif kind == "flt" and action == "price":
-        target = "back" if _has_unit(session.draft) else "unit"
-        await _handle_pbnd(message, state, session, target)
+    if kind == "flt":
+        await _handle_flt(message, state, session, action)
+    elif kind == "sort":
+        await _handle_sort(
+            message, state, session, SearchSort(action), city_enabled=city_enabled
+        )
     elif kind == "clr":
         await _handle_clear(message, state, session, action, city_enabled=city_enabled)
     elif kind == "pcur":
@@ -356,7 +414,7 @@ async def _handle_price_message(
     session = await load_message_session(message, state, expected)
     if session is None:
         return
-    if not _has_unit(session.draft):
+    if not has_price_unit(session.draft):
         await _show_hub(
             message,
             state,
