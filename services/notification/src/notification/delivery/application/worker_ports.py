@@ -190,3 +190,12 @@ class DeliveryRevalidator(Protocol):
 
 class TelegramDeliveryTransport(Protocol):
     async def send(self, request: TelegramSendRequest) -> TelegramSendResult: ...
+
+
+class ReturnOutcomePolicy(Protocol):
+    def requires_return_outcome(self, intent: v.LogicalNotificationIntent) -> bool: ...
+
+
+class DefaultReturnOutcomePolicy:
+    def requires_return_outcome(self, intent: v.LogicalNotificationIntent) -> bool:
+        return intent.requires_return_outcome

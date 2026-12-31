@@ -12,6 +12,10 @@ from notification.delivery.application import ports
 from notification.delivery.domain import values as v
 from notification.delivery.domain.lifecycle import NotificationDeliveryJob as Job
 from notification.delivery.domain.policy import policy_for
+from notification.delivery.domain.return_outcomes import (
+    ReturnOutcomeIntent,
+    derive_attempt_return_outcome,
+)
 
 
 async def noop() -> None:
@@ -26,6 +30,13 @@ class Store:
     by_job_id: dict[v.NotificationJobId, Job] = field(default_factory=dict)
     by_source_event_id: dict[v.SourceEventId, Job] = field(default_factory=dict)
     attempt_ids: set[v.DeliveryAttemptId] = field(default_factory=set)
+    return_outcomes_by_event_id: dict[v.ReturnOutcomeEventId, ReturnOutcomeIntent] = (
+        field(default_factory=dict)
+    )
+    return_outcomes_by_attempt_id: dict[v.DeliveryAttemptId, ReturnOutcomeIntent] = (
+        field(default_factory=dict)
+    )
+    before_return_outcome_add: Hook = noop
     before_add: Hook = noop
     before_save: Hook = noop
     before_commit: Hook = noop
@@ -34,14 +45,18 @@ class Store:
     def session(self) -> InMemoryNotificationDeliveryUnitOfWork:
         return InMemoryNotificationDeliveryUnitOfWork(self)
 
+    def legacy_session(self) -> LegacyUnitOfWork:
+        return LegacyUnitOfWork(self)
 
-class InMemoryNotificationDeliveryUnitOfWork:
+
+class LegacyUnitOfWork:
     def __init__(self, store: Store) -> None:
         self.store = store
         self.pending: dict[v.NotificationJobId, Job] = {}
         self.steps: dict[v.NotificationJobId, list[Job]] = {}
         self.observed: dict[v.NotificationJobId, Job] = {}
         self.active = False
+        self.pending_return_outcomes: list[ReturnOutcomeIntent] = []
 
     @property
     def jobs(self) -> Self:
@@ -63,6 +78,7 @@ class InMemoryNotificationDeliveryUnitOfWork:
         self.active = False
 
     async def rollback(self) -> None:
+        self.pending_return_outcomes.clear()
         self.pending.clear()
         self.steps.clear()
         self.observed.clear()
@@ -148,10 +164,36 @@ class InMemoryNotificationDeliveryUnitOfWork:
                 for previous, current in pairwise((old, *self.steps[key])):
                     validate(previous, current)
             self.check_ids(job)
+        for i, intent in enumerate(self.pending_return_outcomes):
+            self.check_outcome(intent, self.pending_return_outcomes[:i])
+        for intent in self.pending_return_outcomes:
+            self.store.return_outcomes_by_event_id[intent.outcome_event_id] = intent
+            self.store.return_outcomes_by_attempt_id[intent.attempt_id] = intent
         for job in self.pending.values():
             self.store.by_job_id[job.job_id] = job
             self.store.by_source_event_id[job.intent.source_event_id] = job
             self.store.attempt_ids.update(a.attempt_id for a in job.attempts)
+
+    def check_outcome(
+        self, intent: ReturnOutcomeIntent, prior: list[ReturnOutcomeIntent]
+    ) -> None:
+        if intent.outcome_event_id in self.store.return_outcomes_by_event_id or any(
+            x.outcome_event_id == intent.outcome_event_id for x in prior
+        ):
+            raise ports.DuplicateReturnOutcomeEventError
+        ensure(intent.attempt_id not in self.store.return_outcomes_by_attempt_id)
+        ensure(all(x.attempt_id != intent.attempt_id for x in prior))
+        job = self.pending.get(
+            intent.delivery_job_id, self.store.by_job_id.get(intent.delivery_job_id)
+        )
+        if job is None or not job.attempts or job.attempts[-1].completed_at is None:
+            raise ports.ConcurrentNotificationUpdateError
+        ensure(
+            intent
+            == derive_attempt_return_outcome(
+                job, job.attempts[-1], intent.outcome_event_id
+            )
+        )
 
     def check_ids(self, job: Job) -> None:
         old = self.observed.get(job.job_id)
@@ -161,6 +203,25 @@ class InMemoryNotificationDeliveryUnitOfWork:
         for key, other in self.pending.items():
             if key != job.job_id:
                 ensure(added.isdisjoint(a.attempt_id for a in other.attempts))
+
+
+class OutcomeRepository:
+    def __init__(self, uow: LegacyUnitOfWork) -> None:
+        self.uow = uow
+
+    async def add(self, intent: ReturnOutcomeIntent) -> None:
+        async with self.uow.staging():
+            v.require_type(intent, ReturnOutcomeIntent)
+            await self.uow.store.before_return_outcome_add()
+            self.uow.check_outcome(intent, self.uow.pending_return_outcomes)
+            self.uow.pending_return_outcomes.append(intent)
+
+
+class InMemoryNotificationDeliveryUnitOfWork(LegacyUnitOfWork):
+    @property
+    def return_outcomes(self) -> OutcomeRepository:
+        assert self.active
+        return OutcomeRepository(self)
 
 
 def ensure(valid: bool) -> None:
