@@ -344,6 +344,25 @@ class SavedSearch:
             removed_at,
         )
 
+    def opt_out_of_alerts(
+        self, *, owner_user_id: UserId, updated_at: datetime
+    ) -> SavedSearch:
+        """Disable matching alerts without removing the owner’s saved search."""
+        if _owner_uuid_int(self.owner_user_id) != _owner_uuid_int(owner_user_id):
+            raise SavedSearchValidationError(
+                "Saved search does not belong to the owner"
+            )
+        if self.is_removed:
+            raise SavedSearchValidationError("Saved search is already removed")
+        normalized_time = _normalize_transition_time(updated_at, label="Opt-out")
+        if normalized_time < self.updated_at:
+            raise SavedSearchValidationError(
+                "Opt-out timestamp cannot precede updated timestamp"
+            )
+        if not self.alerts_enabled:
+            return self
+        return replace(self, alerts_enabled=False, updated_at=normalized_time)
+
     def rename(
         self, *, owner_user_id: UserId, name: str | None, updated_at: datetime
     ) -> SavedSearch:
