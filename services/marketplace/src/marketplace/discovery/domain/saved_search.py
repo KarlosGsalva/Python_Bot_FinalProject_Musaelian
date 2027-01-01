@@ -121,6 +121,23 @@ def _owner_uuid_int(owner: UserId) -> int:
     return raw_int
 
 
+def _reuse_eligible(
+    *,
+    stored_owner: int,
+    acting_owner: int,
+    removed: bool,
+    validity: object,
+    operation_authorized: object,
+) -> bool:
+    """Decide reuse eligibility using only detached, validated owner scalars."""
+    return (
+        stored_owner == acting_owner
+        and not removed
+        and validity is SavedSearchValidity.VALID
+        and operation_authorized is True
+    )
+
+
 def _has_forbidden_single_line_chars(text: str) -> bool:
     return any(category(char) in _FORBIDDEN_TEXT_CATEGORIES for char in text)
 
@@ -343,6 +360,24 @@ class SavedSearch:
             updated_at,
             removed_at,
         )
+
+    def criteria_for_reuse(
+        self,
+        *,
+        owner_user_id: UserId,
+        validity: SavedSearchValidity,
+        operation_authorized: bool,
+    ) -> SearchCriteria:
+        """Reuse only when current authoritative decisions and ownership permit."""
+        if not _reuse_eligible(
+            stored_owner=_owner_uuid_int(self.owner_user_id),
+            acting_owner=_owner_uuid_int(owner_user_id),
+            removed=self.is_removed,
+            validity=validity,
+            operation_authorized=operation_authorized,
+        ):
+            raise SavedSearchValidationError("Saved search reuse is not authorized")
+        return self.criteria.to_search_criteria()
 
     def opt_in_to_alerts(
         self,
