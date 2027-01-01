@@ -314,6 +314,16 @@ def _core_import_guard_config() -> tuple[
             ),
             "marketplace.identity.domain.permissions": frozenset({"is_resource_owner"}),
         },
+        application / "saved_search_removal.py": {
+            "marketplace.identity.application.ports": frozenset(
+                {"UnregisteredUserError"}
+            ),
+            "marketplace.identity.domain.permissions": frozenset({"is_resource_owner"}),
+            "marketplace.identity.domain.user": frozenset({"RegistrationState"}),
+            "marketplace.identity.domain.values": frozenset(
+                {"TrustedTelegramIdentity", "UserId"}
+            ),
+        },
         application / "saved_search_service.py": {
             "marketplace.identity.application.ports": frozenset(
                 {"UnregisteredUserError"}
@@ -1278,6 +1288,232 @@ def test_saved_search_domain_import_exception_is_strictly_scoped(
             "    SavedSearchService,\n"
             ")\n",
             "marketplace.discovery.application.saved_search_service",
+        ),
+        # Exact SAV-03e removal service dependency exceptions.
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.application.ports import UnregisteredUserError\n",
+            None,
+            id="removal-allow-ports-UnregisteredUserError",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.application.ports import IdentityLookup\n",
+            "marketplace.identity.application.ports",
+            id="removal-reject-ports-forbidden",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.application.ports import "
+            "UnregisteredUserError, IdentityLookup\n",
+            "marketplace.identity.application.ports",
+            id="removal-reject-ports-mixed",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "import marketplace.identity.application.ports\n",
+            "marketplace.identity.application.ports",
+            id="removal-reject-ports-bare",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.application.ports import *\n",
+            "marketplace.identity.application.ports",
+            id="removal-reject-ports-wildcard",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from ...identity.application.ports import UnregisteredUserError\n",
+            "relative:...identity.application.ports",
+            id="removal-reject-ports-relative",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_unlisted.py",
+            "from marketplace.identity.application.ports import UnregisteredUserError\n",
+            "marketplace.identity.application.ports",
+            id="removal-reject-ports-unlisted-sibling",
+        ),
+        pytest.param(
+            "marketplace/discovery/domain/saved_search_removal.py",
+            "from marketplace.identity.application.ports import UnregisteredUserError\n",
+            "marketplace.identity.application.ports",
+            id="removal-reject-ports-domain-same-name",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            None,
+            id="removal-allow-permissions-is_resource_owner",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.permissions import "
+            "is_resource_participant\n",
+            "marketplace.identity.domain.permissions",
+            id="removal-reject-permissions-forbidden",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.permissions import "
+            "is_resource_owner, is_resource_participant\n",
+            "marketplace.identity.domain.permissions",
+            id="removal-reject-permissions-mixed",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "import marketplace.identity.domain.permissions\n",
+            "marketplace.identity.domain.permissions",
+            id="removal-reject-permissions-bare",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.permissions import *\n",
+            "marketplace.identity.domain.permissions",
+            id="removal-reject-permissions-wildcard",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from ...identity.domain.permissions import is_resource_owner\n",
+            "relative:...identity.domain.permissions",
+            id="removal-reject-permissions-relative",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_unlisted.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            "marketplace.identity.domain.permissions",
+            id="removal-reject-permissions-unlisted-sibling",
+        ),
+        pytest.param(
+            "marketplace/discovery/domain/saved_search_removal.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            "marketplace.identity.domain.permissions",
+            id="removal-reject-permissions-domain-same-name",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.user import RegistrationState\n",
+            None,
+            id="removal-allow-user-RegistrationState",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.user import RegisteredUser\n",
+            "marketplace.identity.domain.user",
+            id="removal-reject-user-forbidden",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.user import "
+            "RegistrationState, RegisteredUser\n",
+            "marketplace.identity.domain.user",
+            id="removal-reject-user-mixed",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "import marketplace.identity.domain.user\n",
+            "marketplace.identity.domain.user",
+            id="removal-reject-user-bare",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.user import *\n",
+            "marketplace.identity.domain.user",
+            id="removal-reject-user-wildcard",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from ...identity.domain.user import RegistrationState\n",
+            "relative:...identity.domain.user",
+            id="removal-reject-user-relative",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_unlisted.py",
+            "from marketplace.identity.domain.user import RegistrationState\n",
+            "marketplace.identity.domain.user",
+            id="removal-reject-user-unlisted-sibling",
+        ),
+        pytest.param(
+            "marketplace/discovery/domain/saved_search_removal.py",
+            "from marketplace.identity.domain.user import RegistrationState\n",
+            "marketplace.identity.domain.user",
+            id="removal-reject-user-domain-same-name",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.values import TrustedTelegramIdentity\n",
+            None,
+            id="removal-allow-values-TrustedTelegramIdentity",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            None,
+            id="removal-allow-values-UserId",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.values import "
+            "TrustedTelegramIdentity, UserId\n",
+            None,
+            id="removal-allow-values-together",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.values import TelegramUserId\n",
+            "marketplace.identity.domain.values",
+            id="removal-reject-values-forbidden",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.values import "
+            "TrustedTelegramIdentity, UserId, TelegramUserId\n",
+            "marketplace.identity.domain.values",
+            id="removal-reject-values-mixed",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "import marketplace.identity.domain.values\n",
+            "marketplace.identity.domain.values",
+            id="removal-reject-values-bare",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.values import *\n",
+            "marketplace.identity.domain.values",
+            id="removal-reject-values-wildcard",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from ...identity.domain.values import TrustedTelegramIdentity\n",
+            "relative:...identity.domain.values",
+            id="removal-reject-values-relative",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_unlisted.py",
+            "from marketplace.identity.domain.values import "
+            "TrustedTelegramIdentity, UserId\n",
+            "marketplace.identity.domain.values",
+            id="removal-reject-values-unlisted-sibling",
+        ),
+        pytest.param(
+            "marketplace/discovery/domain/saved_search_removal.py",
+            "from marketplace.identity.domain.values import "
+            "TrustedTelegramIdentity, UserId\n",
+            "marketplace.identity.domain.values",
+            id="removal-reject-values-domain-same-name",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.domain.legal import RequiredLegalVersions\n",
+            "marketplace.identity.domain.legal",
+            id="removal-reject-legal",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_removal.py",
+            "from marketplace.identity.application.authorization import "
+            "require_current_actor\n",
+            "marketplace.identity.application.authorization",
+            id="removal-reject-authorization",
         ),
     ],
 )
