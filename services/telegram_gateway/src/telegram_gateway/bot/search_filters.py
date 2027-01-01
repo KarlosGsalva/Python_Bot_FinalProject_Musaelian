@@ -113,7 +113,9 @@ def _allowed_csel(raw_state: str | None, session: SearchSession, raw_id: str) ->
 def _allowed_flt(raw_state: str | None, action: str, *, city_enabled: bool) -> bool:
     if raw_state != S.active.state:
         return False
-    return action in {"kw", "price", "sort"} or (city_enabled and action == "city")
+    return action in {"kw", "price", "sort", "size"} or (
+        city_enabled and action == "city"
+    )
 
 
 def _allowed_sort(raw_state: str | None, draft: SearchDraft, action: str) -> bool:
@@ -165,6 +167,8 @@ def _allowed_subscreen(
         return city_enabled and _allowed_csel(raw_state, session, action)
     if kind == "sort":
         return _allowed_sort(raw_state, session.draft, action)
+    if kind == "size":
+        return raw_state == S.choosing_page_size.state
     return _allowed_price(raw_state, session.draft, kind, action)
 
 
@@ -302,6 +306,10 @@ async def _handle_flt(
         rotated = session.rotate()
         await rotated.save(state, S.choosing_sort)
         await filter_render.show_sort_picker(message, rotated)
+    elif target == "size":
+        rotated = session.rotate()
+        await rotated.save(state, S.choosing_page_size)
+        await filter_render.show_page_size_picker(message, rotated)
 
 
 async def _handle_sort(
@@ -322,6 +330,24 @@ async def _handle_sort(
     await _show_hub(message, state, updated, city_enabled=city_enabled)
 
 
+async def _handle_page_size(
+    message: Message,
+    state: FSMContext,
+    session: SearchSession,
+    chosen: int,
+    *,
+    city_enabled: bool = False,
+) -> None:
+    if chosen == session.draft.limit:
+        updated = session.rotate()
+    else:
+        candidate = replace(session.draft, limit=chosen)
+        if candidate.correction_hint() is not None:
+            return
+        updated = session.with_draft(candidate)
+    await _show_hub(message, state, updated, city_enabled=city_enabled)
+
+
 async def handle_filter_callback(
     message: Message,
     state: FSMContext,
@@ -336,6 +362,10 @@ async def handle_filter_callback(
     elif kind == "sort":
         await _handle_sort(
             message, state, session, SearchSort(action), city_enabled=city_enabled
+        )
+    elif kind == "size":
+        await _handle_page_size(
+            message, state, session, int(action), city_enabled=city_enabled
         )
     elif kind == "clr":
         await _handle_clear(message, state, session, action, city_enabled=city_enabled)

@@ -531,10 +531,12 @@ def test_parse_sort_callbacks_rejects_malformed_unknown_and_radius(raw: str) -> 
 # --- Group 2: State inventory, prerequisite helpers & storage consistency ---
 
 
-def test_choosing_sort_state_registered_in_sixteen_total_and_twelve_passive() -> None:
+def test_choosing_sort_state_registered_in_seventeen_total_and_thirteen_passive() -> (
+    None
+):
     choosing_sort = _choosing_sort_state()
-    assert len(SEARCH_STATES) == 16
-    assert len(PASSIVE_STATES) == 12
+    assert len(SEARCH_STATES) == 17
+    assert len(PASSIVE_STATES) == 13
     assert choosing_sort.state in SEARCH_STATES
     assert choosing_sort in PASSIVE_STATES
     assert is_search_state(choosing_sort.state) is True
@@ -997,7 +999,7 @@ async def test_stale_picker_token_rejected_on_choosing_sort_without_mutation() -
 @pytest.mark.parametrize(
     ("state_name", "callback"),
     [
-        # src:sort:* forbidden across all 15 other search states even with full draft.
+        # src:sort:* forbidden across all 16 other search states even with full draft.
         ("active", f"src:sort:NEWEST:{TOKEN}"),
         ("active", f"src:sort:PRICE_ASC:{TOKEN}"),
         ("active", f"src:sort:DISTANCE_ASC:{TOKEN}"),
@@ -1015,7 +1017,8 @@ async def test_stale_picker_token_rejected_on_choosing_sort_without_mutation() -
         ("awaiting_city_query", f"src:sort:NEWEST:{TOKEN}"),
         ("choosing_city", f"src:sort:NEWEST:{TOKEN}"),
         ("city_error", f"src:sort:NEWEST:{TOKEN}"),
-        # src:flt:sort forbidden across all 15 non-active search states.
+        ("choosing_page_size", f"src:sort:NEWEST:{TOKEN}"),
+        # src:flt:sort forbidden across all 16 non-active search states.
         ("results", f"src:flt:sort:{TOKEN}"),
         ("results_error", f"src:flt:sort:{TOKEN}"),
         ("detail", f"src:flt:sort:{TOKEN}"),
@@ -1031,6 +1034,9 @@ async def test_stale_picker_token_rejected_on_choosing_sort_without_mutation() -
         ("choosing_city", f"src:flt:sort:{TOKEN}"),
         ("city_error", f"src:flt:sort:{TOKEN}"),
         ("choosing_sort", f"src:flt:sort:{TOKEN}"),
+        ("choosing_page_size", f"src:flt:sort:{TOKEN}"),
+        ("choosing_sort", f"src:flt:size:{TOKEN}"),
+        ("choosing_sort", f"src:size:3:{TOKEN}"),
         # Unoffered hub/nav/price/city/exit callbacks forbidden on choosing_sort.
         ("choosing_sort", f"src:act:run:{TOKEN}"),
         ("choosing_sort", f"src:act:reset:{TOKEN}"),

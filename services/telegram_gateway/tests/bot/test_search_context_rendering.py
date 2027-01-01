@@ -438,6 +438,7 @@ async def test_filter_hub_escapes_html_and_hides_coordinates_city_id_and_token()
         ("Ключевые слова", f"src:flt:kw:{TOKEN}"),
         ("Цена", f"src:flt:price:{TOKEN}"),
         ("Сортировка", f"src:flt:sort:{TOKEN}"),
+        ("Размер страницы", f"src:flt:size:{TOKEN}"),
         ("Найти объявления", f"src:act:run:{TOKEN}"),
         ("Сбросить фильтры", f"src:act:reset:{TOKEN}"),
         ("Отменить поиск", f"src:act:cancel:{TOKEN}"),
@@ -457,6 +458,7 @@ async def test_filter_hub_renders_city_button_only_when_city_enabled() -> None:
         ("Город", f"src:flt:city:{TOKEN}"),
         ("Цена", f"src:flt:price:{TOKEN}"),
         ("Сортировка", f"src:flt:sort:{TOKEN}"),
+        ("Размер страницы", f"src:flt:size:{TOKEN}"),
         ("Найти объявления", f"src:act:run:{TOKEN}"),
         ("Сбросить фильтры", f"src:act:reset:{TOKEN}"),
         ("Отменить поиск", f"src:act:cancel:{TOKEN}"),
@@ -887,7 +889,7 @@ def test_callback_byte_limits_session_36_stateless_41_and_telegram_64() -> None:
     assert parse_filter_callback(oversized) is None
 
 
-async def test_sixteen_search_states_and_session_with_draft_resets_offset() -> None:
+async def test_seventeen_search_states_and_session_with_draft_resets_offset() -> None:
     from aiogram.fsm.state import State
 
     from telegram_gateway.bot.search_context import (
@@ -915,6 +917,7 @@ async def test_sixteen_search_states_and_session_with_draft_resets_offset() -> N
         "choosing_city",
         "city_error",
         "choosing_sort",
+        "choosing_page_size",
     )
     resolved: dict[str, State] = {}
     for name in expected_names:
@@ -922,9 +925,9 @@ async def test_sixteen_search_states_and_session_with_draft_resets_offset() -> N
         assert isinstance(state_obj, State), f"Missing SearchStates.{name}"
         resolved[name] = state_obj
     all_states = set(resolved.values())
-    assert len(SEARCH_STATES) == 16
+    assert len(SEARCH_STATES) == 17
     assert SEARCH_STATES == frozenset(state.state for state in all_states)
-    assert len(PASSIVE_STATES) == 12
+    assert len(PASSIVE_STATES) == 13
     assert {
         resolved["awaiting_keyword"],
         resolved["awaiting_min_price"],
@@ -935,6 +938,7 @@ async def test_sixteen_search_states_and_session_with_draft_resets_offset() -> N
         resolved["choosing_city"],
         resolved["city_error"],
         resolved["choosing_sort"],
+        resolved["choosing_page_size"],
     } <= set(PASSIVE_STATES)
     assert set(CURRENCY_PERIOD_STATE) == {Currency.RUB, Currency.USD, Currency.EUR}
     assert {

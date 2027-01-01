@@ -60,6 +60,7 @@ class SearchStates(StatesGroup):
     choosing_city = State()
     city_error = State()
     choosing_sort = State()
+    choosing_page_size = State()
 
 
 CURRENCY_PERIOD_STATE: dict[GatewayCurrency, State] = {
@@ -81,6 +82,7 @@ PASSIVE_STATES: tuple[State, ...] = (
     SearchStates.choosing_city,
     SearchStates.city_error,
     SearchStates.choosing_sort,
+    SearchStates.choosing_page_size,
 )
 _INPUT_STATES = (
     SearchStates.awaiting_keyword,

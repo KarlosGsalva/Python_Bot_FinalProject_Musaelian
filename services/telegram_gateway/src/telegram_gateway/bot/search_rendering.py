@@ -234,6 +234,7 @@ async def show_filter_hub(
         *city_btn,
         ("Цена", f"src:flt:price:{tok}"),
         ("Сортировка", f"src:flt:sort:{tok}"),
+        ("Размер страницы", f"src:flt:size:{tok}"),
         ("Найти объявления", f"src:act:run:{tok}"),
         ("Сбросить фильтры", f"src:act:reset:{tok}"),
         ("Отменить поиск", f"src:act:cancel:{tok}"),
