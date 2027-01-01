@@ -132,6 +132,7 @@ ALL_SEARCH_STATE_NAMES: tuple[str, ...] = (
     "choosing_city",
     "city_error",
     "choosing_sort",
+    "choosing_page_size",
 )
 
 PASSIVE_STATE_NAMES: tuple[str, ...] = (
@@ -147,6 +148,7 @@ PASSIVE_STATE_NAMES: tuple[str, ...] = (
     "choosing_city",
     "city_error",
     "choosing_sort",
+    "choosing_page_size",
 )
 
 
@@ -1143,7 +1145,7 @@ async def test_current_token_cross_screen_forgery_rejected_without_reads_or_muta
 
 
 @pytest.mark.parametrize("state_name", ALL_SEARCH_STATE_NAMES)
-async def test_stateless_exit_rejected_across_all_sixteen_search_states(
+async def test_stateless_exit_rejected_across_all_seventeen_search_states(
     state_name: str,
 ) -> None:
     chat = FilterChat()

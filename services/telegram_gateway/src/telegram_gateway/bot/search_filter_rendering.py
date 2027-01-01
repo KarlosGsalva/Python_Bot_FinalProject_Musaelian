@@ -23,11 +23,12 @@ from telegram_gateway.listings.draft_values import (
 
 _TOKEN, _ID = r"[0-9a-f]{16}", r"[0-9a-f]{32}"
 _FILTER_CALLBACK = re.compile(
-    rf"src:(?:flt:(?:kw|price|city|sort):{_TOKEN}"
+    rf"src:(?:flt:(?:kw|price|city|sort|size):{_TOKEN}"
     rf"|clr:(?:kw|price|pmin|pmax|city):{_TOKEN}"
     rf"|city:(?:all|retry|query):{_TOKEN}"
     rf"|csel:{_ID}:{_TOKEN}"
     rf"|sort:(?:NEWEST|PRICE_ASC|PRICE_DESC|DISTANCE_ASC):{_TOKEN}"
+    rf"|size:(?:[1-9]|1[0-9]|20):{_TOKEN}"
     rf"|pcur:(?:RUB|USD|EUR):{_TOKEN}"
     rf"|punit:(?:RUB|USD|EUR):(?:HOUR|DAY|WEEK|MONTH):{_TOKEN}"
     rf"|pbnd:(?:min|max|unit|back):{_TOKEN})"
@@ -283,3 +284,17 @@ async def show_sort_picker(message: Message, session: SearchSession) -> None:
         (render.SORT_LABELS[opt], f"src:sort:{opt.value}:{tok}") for opt in options
     ]
     await ui.reply(message, "\n".join(lines), *buttons, *_escape_controls(tok))
+
+
+async def show_page_size_picker(message: Message, session: SearchSession) -> None:
+    tok = session.token
+    buttons: list[Button] = [
+        (str(size), f"src:size:{size}:{tok}") for size in range(1, 21)
+    ]
+    await ui.reply(
+        message,
+        f"<b>Размер страницы</b>\nТекущее значение: {session.draft.limit}\n"
+        "Выберите количество объявлений на странице:",
+        *buttons,
+        *_escape_controls(tok),
+    )
