@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 from types import TracebackType
 from typing import NoReturn, Protocol
 
@@ -241,3 +242,66 @@ class SavedSearchUnitOfWork(Protocol):
 
 
 type SavedSearchUnitOfWorkFactory = Callable[[], SavedSearchUnitOfWork]
+
+
+class SavedSearchRemovalAccessPolicy(Protocol):
+    """Observe the independent current permission to remove saved searches."""
+
+    async def can_remove_saved_searches(self, user_id: UserId) -> bool: ...
+
+
+class SavedSearchRemovalLookup(Protocol):
+    """Observe the requested saved search without mutation."""
+
+    async def get_by_id(self, saved_search_id: SavedSearchId) -> SavedSearch | None: ...
+
+
+class SavedSearchRemovalStageAck(Enum):
+    """Identity token for one accepted private replacement, not a commit."""
+
+    STAGED = "STAGED"
+
+
+class SavedSearchRemovalCommitAck(Enum):
+    """Distinct acknowledgment value for a confirmed removal commit."""
+
+    COMMITTED = "COMMITTED"
+
+
+class SavedSearchRemovalSession(Protocol):
+    """Observe removal eligibility and requested target without mutation."""
+
+    @property
+    def required_legal_versions(self) -> RequiredLegalVersions: ...
+
+    @property
+    def identity_lookup(self) -> IdentityLookup: ...
+
+    @property
+    def removal_access_policy(self) -> SavedSearchRemovalAccessPolicy: ...
+
+    @property
+    def saved_searches(self) -> SavedSearchRemovalLookup: ...
+
+    async def stage_removal(
+        self, expected: SavedSearch, replacement: SavedSearch
+    ) -> SavedSearchRemovalStageAck: ...
+
+    async def commit(self) -> SavedSearchRemovalCommitAck:
+        """Request the transaction's guarded commit."""
+
+
+class SavedSearchRemovalManager(Protocol):
+    """Acquire and close a removal-specific session."""
+
+    async def __aenter__(self) -> SavedSearchRemovalSession: ...
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None: ...
+
+
+type SavedSearchRemovalFactory = Callable[[], SavedSearchRemovalManager]
