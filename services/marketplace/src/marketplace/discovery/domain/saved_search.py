@@ -344,6 +344,38 @@ class SavedSearch:
             removed_at,
         )
 
+    def opt_in_to_alerts(
+        self,
+        *,
+        owner_user_id: UserId,
+        validity: SavedSearchValidity,
+        operation_authorized: bool,
+        updated_at: datetime,
+    ) -> SavedSearch:
+        """Enable alerts using current authoritative validity and operation approval.
+
+        The application supplies both decisions; this transition does not
+        establish consent or delivery eligibility.
+        """
+        if _owner_uuid_int(self.owner_user_id) != _owner_uuid_int(owner_user_id):
+            raise SavedSearchValidationError(
+                "Saved search does not belong to the owner"
+            )
+        if self.is_removed:
+            raise SavedSearchValidationError("Saved search is already removed")
+        if validity is not SavedSearchValidity.VALID:
+            raise SavedSearchValidationError("Saved search must be valid")
+        if operation_authorized is not True:
+            raise SavedSearchValidationError("Alert opt-in must be authorized")
+        normalized_time = _normalize_transition_time(updated_at, label="Opt-in")
+        if normalized_time < self.updated_at:
+            raise SavedSearchValidationError(
+                "Opt-in timestamp cannot precede updated timestamp"
+            )
+        if self.alerts_enabled:
+            return self
+        return replace(self, alerts_enabled=True, updated_at=normalized_time)
+
     def opt_out_of_alerts(
         self, *, owner_user_id: UserId, updated_at: datetime
     ) -> SavedSearch:
