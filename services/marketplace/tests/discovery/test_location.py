@@ -279,6 +279,9 @@ def _core_import_guard_config() -> tuple[
         saved_search_path: {
             "marketplace.identity.domain.values": frozenset({"UserId"}),
         },
+        application / "saved_search_criteria_edit.py": {
+            "marketplace.identity.domain.values": frozenset({"UserId"}),
+        },
         application / "saved_search_validation.py": {
             "marketplace.identity.domain.values": frozenset({"UserId"}),
             "marketplace.identity.domain.permissions": frozenset({"is_resource_owner"}),
@@ -555,6 +558,60 @@ def test_saved_search_domain_import_exception_is_strictly_scoped(
 @pytest.mark.parametrize(
     ("relative_path", "snippet", "expected_violation"),
     [
+        pytest.param(
+            "marketplace/discovery/application/saved_search_criteria_edit.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            None,
+            id="criteria-edit-canonical-user-id",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_criteria_edit.py",
+            "from marketplace.identity.domain.values import TelegramUserId\n",
+            "marketplace.identity.domain.values",
+            id="criteria-edit-other-symbol",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_criteria_edit.py",
+            "from marketplace.identity.domain.values import UserId, TrustedTelegramIdentity\n",
+            "marketplace.identity.domain.values",
+            id="criteria-edit-mixed-symbols",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_criteria_edit.py",
+            "from marketplace.identity.domain.values import *\n",
+            "marketplace.identity.domain.values",
+            id="criteria-edit-wildcard",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_criteria_edit.py",
+            "import marketplace.identity.domain.values\n",
+            "marketplace.identity.domain.values",
+            id="criteria-edit-whole-module",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_criteria_edit.py",
+            "from marketplace.identity.domain.permissions import is_resource_owner\n",
+            "marketplace.identity.domain.permissions",
+            id="criteria-edit-different-module",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_criteria_edit.py",
+            "from ...identity.domain.values import UserId\n",
+            "relative:...identity.domain.values",
+            id="criteria-edit-relative",
+        ),
+        pytest.param(
+            "marketplace/discovery/application/saved_search_criteria_preview.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            "marketplace.identity.domain.values",
+            id="criteria-edit-sibling-path",
+        ),
+        pytest.param(
+            "marketplace/discovery/domain/saved_search_criteria_edit.py",
+            "from marketplace.identity.domain.values import UserId\n",
+            "marketplace.identity.domain.values",
+            id="criteria-edit-different-path",
+        ),
         # Positive exact-symbol probes (new SAV-02a2a1 application exceptions).
         (
             "marketplace/discovery/application/saved_search_validation.py",
