@@ -3,11 +3,13 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from uuid import UUID
 
 from telegram_gateway.discovery.domain.criteria import (
     RADII_KM,
     SearchDraft,
+    SearchSort,
     single_line,
     valid_amount,
 )
@@ -97,6 +99,42 @@ class SearchItem:
         )
 
 
+def _ordered_tie(first: SearchItem, second: SearchItem) -> bool:
+    return (first.created_at, first.listing_id) > (
+        second.created_at,
+        second.listing_id,
+    )
+
+
+def _ordered_price(first: SearchItem, second: SearchItem, *, descending: bool) -> bool:
+    if first.amount == second.amount:
+        return _ordered_tie(first, second)
+    if descending:
+        return first.amount > second.amount
+    return first.amount < second.amount
+
+
+def _ordered_distance(first: SearchItem, second: SearchItem) -> bool:
+    first_band, second_band = first.distance_bucket_km, second.distance_bucket_km
+    if first_band is None or second_band is None:
+        return False
+    if first_band != second_band:
+        return first_band < second_band
+    return _ordered_tie(first, second)
+
+
+def _ordered_pair(first: SearchItem, second: SearchItem, sort: SearchSort) -> bool:
+    if sort is SearchSort.NEWEST:
+        return _ordered_tie(first, second)
+    if sort is SearchSort.PRICE_ASC:
+        return _ordered_price(first, second, descending=False)
+    if sort is SearchSort.PRICE_DESC:
+        return _ordered_price(first, second, descending=True)
+    if sort is SearchSort.DISTANCE_ASC:
+        return _ordered_distance(first, second)
+    return False
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class SearchPage:
     items: tuple[SearchItem, ...]
@@ -121,6 +159,14 @@ class SearchPage:
             and self.next_offset == end < MAX_WINDOW
         )
 
+    def _valid_order(self, draft: SearchDraft) -> bool:
+        if type(draft.sort) is not SearchSort:
+            return False
+        return all(
+            _ordered_pair(first, second, draft.sort)
+            for first, second in pairwise(self.items)
+        )
+
     def valid_for(self, draft: SearchDraft, offset: int) -> bool:
         try:
             return (
@@ -130,6 +176,7 @@ class SearchPage:
                     for item in self.items
                 )
                 and len({item.listing_id for item in self.items}) == len(self.items)
+                and self._valid_order(draft)
             )
         except AttributeError, TypeError, ValueError, OverflowError:
             # Partial or malformed responses must not expose even a valid prefix.

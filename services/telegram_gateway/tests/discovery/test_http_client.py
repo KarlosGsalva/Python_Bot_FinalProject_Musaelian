@@ -1111,8 +1111,8 @@ async def test_search_200_rejects_malformed_media_type_and_raw_json(
             0,
             search_page_wire(
                 [
-                    search_item_wire(),
-                    search_item_wire(listing_id=str(OTHER_ID), title="x"),
+                    search_item_wire(listing_id=str(OTHER_ID)),
+                    search_item_wire(listing_id=str(LISTING_ID), title="x"),
                 ]
             ),
         ),
@@ -1785,3 +1785,66 @@ async def test_deep_link_continuation_through_concrete_client() -> None:
         )
         assert unavailable.screen is ChannelDeepLinkScreen.LISTING_UNAVAILABLE
         assert unavailable.message == "Объявление сейчас недоступно."
+
+
+async def test_search_http_accepts_ordered_tied_items_control() -> None:
+    ordered_body = search_page_wire(
+        [
+            search_item_wire(listing_id=str(OTHER_ID)),
+            search_item_wire(listing_id=str(LISTING_ID)),
+        ]
+    )
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        return json_response(200, ordered_body)
+
+    async with HttpDiscoveryGatewayClient(
+        SETTINGS, transport=httpx.MockTransport(respond)
+    ) as client:
+        page = await client.search(ACTOR, COMBINED, 0, correlation_id=TRACE)
+
+    assert [item.listing_id for item in page.items] == [OTHER_ID, LISTING_ID]
+    assert page.next_offset is None
+    assert not page.navigation_limit_reached
+
+
+async def test_a6_http_rejects_misordered_tied_items_and_recovers() -> None:
+    ordered_body = search_page_wire(
+        [
+            search_item_wire(listing_id=str(OTHER_ID)),
+            search_item_wire(listing_id=str(LISTING_ID)),
+        ]
+    )
+    misordered_body = search_page_wire(
+        [
+            search_item_wire(listing_id=str(LISTING_ID)),
+            search_item_wire(listing_id=str(OTHER_ID)),
+        ]
+    )
+    responses = iter(
+        [
+            json_response(200, ordered_body),
+            json_response(200, misordered_body),
+            json_response(200, ordered_body),
+        ]
+    )
+    seen: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return next(responses)
+
+    async with HttpDiscoveryGatewayClient(
+        SETTINGS, transport=httpx.MockTransport(respond)
+    ) as client:
+        control = await client.search(ACTOR, COMBINED, 0, correlation_id=TRACE)
+        assert [item.listing_id for item in control.items] == [OTHER_ID, LISTING_ID]
+
+        with pytest.raises(GatewayContractError) as caught:
+            await client.search(ACTOR, COMBINED, 0, correlation_id=TRACE)
+        assert_contract_error(caught.value, Code.INVALID_RESPONSE)
+
+        recovered = await client.search(ACTOR, COMBINED, 0, correlation_id=TRACE)
+        assert [item.listing_id for item in recovered.items] == [OTHER_ID, LISTING_ID]
+
+    assert len(seen) == 3

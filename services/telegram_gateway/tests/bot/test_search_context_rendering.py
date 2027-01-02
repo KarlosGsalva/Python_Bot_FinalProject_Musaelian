@@ -555,7 +555,7 @@ async def test_non_radius_summary_omits_distance_and_cap_omits_next() -> None:
         offset=995,
         has_more=False,
     )
-    items = tuple(_sample_item(i, distance_bucket_km=None) for i in range(1, 6))
+    items = tuple(_sample_item(i, distance_bucket_km=None) for i in range(5, 0, -1))
     page = SearchPage(items, next_offset=None, navigation_limit_reached=True)
     assert page.valid_for(draft, session.offset)
     view = SearchView(
@@ -602,8 +602,8 @@ async def test_search_results_error_view_and_emoji_button_truncation() -> None:
     msg2, ans2 = _make_message()
     draft = SearchDraft(telegram_user_id=ACTOR.telegram_user_id, limit=2)
     sess2 = SearchSession(ACTOR.telegram_user_id, TOKEN, draft)
-    item1 = _sample_item(1, title="A" * 59 + "😀😀", distance_bucket_km=None)
-    item2 = _sample_item(2, title="A" * 58 + "😀😀", distance_bucket_km=None)
+    item1 = _sample_item(2, title="A" * 59 + "😀😀", distance_bucket_km=None)
+    item2 = _sample_item(1, title="A" * 58 + "😀😀", distance_bucket_km=None)
     page = SearchPage((item1, item2), next_offset=None)
     assert page.valid_for(draft, 0)
     ok_view = SearchView("Найденные объявления", sess2.to_state(), items=page.items)
@@ -631,7 +631,7 @@ async def test_twenty_max_length_summaries_split_losslessly_with_order_and_contr
     )
     items = tuple(
         _sample_item(
-            idx,
+            21 - idx,
             title=f"M{idx:02d} " + '<&"😀' * 29,
             city_label=f"C{idx:02d} " + ('<&"😀' * 55)[:218],
             distance_bucket_km=None,
