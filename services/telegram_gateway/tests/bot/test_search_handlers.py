@@ -650,7 +650,7 @@ async def test_token_rotation_back_detail_roundtrip_reset_and_exit_isolation() -
     page1 = SearchPage(
         (
             _item(LISTING_ID, distance_bucket_km=3),
-            *(_item(UUID(int=300 + i), distance_bucket_km=3) for i in range(4)),
+            *(_item(UUID(int=303 - i), distance_bucket_km=3) for i in range(4)),
         ),
         next_offset=5,
     )
@@ -902,7 +902,7 @@ async def test_repeated_stateless_opens_uniform_not_found_and_non_auth_errors() 
 async def test_failed_page_retry_targets_intended_offset_and_keeps_filters() -> None:
     combined = _combined_draft()
     page1 = SearchPage(
-        tuple(_item(UUID(int=100 + i), distance_bucket_km=3) for i in range(5)),
+        tuple(_item(UUID(int=104 - i), distance_bucket_km=3) for i in range(5)),
         next_offset=5,
     )
     page2 = SearchPage((_item(UUID(int=200), distance_bucket_km=5),), next_offset=None)
@@ -966,7 +966,7 @@ async def test_empty_page_cap_and_invalid_transitions_preserve_filters() -> None
         limit=5,
     )
     cap_page = SearchPage(
-        tuple(_item(UUID(int=500 + i), distance_bucket_km=3) for i in range(5)),
+        tuple(_item(UUID(int=504 - i), distance_bucket_km=3) for i in range(5)),
         next_offset=None,
         navigation_limit_reached=True,
     )
@@ -1057,7 +1057,7 @@ async def test_mid_session_authorization_revocation_submit_and_next(
     code: Code, mode: str
 ) -> None:
     page1 = SearchPage(
-        tuple(_item(UUID(int=600 + i), title=f"Лот #{i + 1}") for i in range(5)),
+        tuple(_item(UUID(int=604 - i), title=f"Лот #{i + 1}") for i in range(5)),
         next_offset=5,
     )
     search_port = (

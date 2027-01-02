@@ -359,7 +359,7 @@ def test_untrustworthy_pages_fail_closed(page: SearchPage) -> None:
 def test_browsing_allows_mixed_units_but_no_distance_or_duplicates() -> None:
     item = replace(ITEM, distance_bucket_km=None)
     other = replace(
-        item, listing_id=UUID(int=101), currency=Currency.USD, period_unit=Unit.HOUR
+        item, listing_id=UUID(int=99), currency=Currency.USD, period_unit=Unit.HOUR
     )
     market = FakeMarketplace(
         SearchPage((item, other)), SearchPage((ITEM,)), SearchPage((item, item))
@@ -413,3 +413,540 @@ def test_exact_price_normalization_and_raw_keyword_at_port() -> None:
     assert str(sent.min_price) == "0.00"
     assert str(sent.max_price) == "9999999999999999.99"
     assert sent.keyword == draft.keyword
+
+
+_OLDER = ITEM.created_at
+_NEWER = datetime(2026, 1, 1, 0, 1, tzinfo=UTC)
+_HIGH_LO = Decimal("9999999999999999.98")
+_HIGH_HI = Decimal("9999999999999999.99")
+_NEWEST_DRAFT = replace(BROWSE, sort=SearchSort.NEWEST, limit=5)
+_PRICE_ASC_DRAFT = replace(
+    BROWSE,
+    currency=Currency.RUB,
+    period_unit=Unit.DAY,
+    sort=SearchSort.PRICE_ASC,
+    limit=5,
+)
+_PRICE_DESC_DRAFT = replace(_PRICE_ASC_DRAFT, sort=SearchSort.PRICE_DESC)
+_DISTANCE_DRAFT = replace(COMBINED, limit=5)
+
+
+def _order_item(
+    uid: int,
+    *,
+    created_at: datetime = _OLDER,
+    amount: Decimal = Decimal("0.00"),
+    currency: Currency = Currency.RUB,
+    period_unit: Unit = Unit.DAY,
+    distance_bucket_km: int | None = None,
+) -> SearchItem:
+    return replace(
+        ITEM,
+        listing_id=UUID(int=uid),
+        created_at=created_at,
+        amount=amount,
+        currency=currency,
+        period_unit=period_unit,
+        distance_bucket_km=distance_bucket_km,
+    )
+
+
+def _assert_valid_page_prerequisites(
+    draft: SearchDraft,
+    bad_items: tuple[SearchItem, ...],
+    control_items: tuple[SearchItem, ...],
+    *,
+    offset: int = 0,
+    next_offset: int | None = None,
+    navigation_limit_reached: bool = False,
+) -> None:
+    assert draft.correction_hint() is None
+    assert all(item.valid_for(draft) for item in bad_items)
+    assert len({item.listing_id for item in bad_items}) == len(bad_items)
+    assert SearchPage(
+        control_items,
+        next_offset=next_offset,
+        navigation_limit_reached=navigation_limit_reached,
+    ).valid_for(draft, offset)
+
+
+@pytest.mark.parametrize(
+    ("bad_items", "control_items"),
+    [
+        pytest.param(
+            (_order_item(200, created_at=_OLDER), _order_item(100, created_at=_NEWER)),
+            (_order_item(100, created_at=_NEWER), _order_item(200, created_at=_OLDER)),
+            id="a1_older_before_newer",
+        ),
+        pytest.param(
+            (_order_item(100, created_at=_OLDER), _order_item(101, created_at=_OLDER)),
+            (_order_item(101, created_at=_OLDER), _order_item(100, created_at=_OLDER)),
+            id="a1_equal_time_ascending_uuid",
+        ),
+        pytest.param(
+            (
+                _order_item(103, created_at=_OLDER),
+                _order_item(101, created_at=_OLDER),
+                _order_item(102, created_at=_OLDER),
+            ),
+            (
+                _order_item(103, created_at=_OLDER),
+                _order_item(102, created_at=_OLDER),
+                _order_item(101, created_at=_OLDER),
+            ),
+            id="a1_late_inversion_after_valid_prefix",
+        ),
+    ],
+)
+def test_a1_newest_rejects_misordered_pages(
+    bad_items: tuple[SearchItem, ...],
+    control_items: tuple[SearchItem, ...],
+) -> None:
+    _assert_valid_page_prerequisites(_NEWEST_DRAFT, bad_items, control_items)
+    assert SearchPage(bad_items).valid_for(_NEWEST_DRAFT, 0) is False
+
+
+@pytest.mark.parametrize(
+    ("bad_items", "control_items"),
+    [
+        pytest.param(
+            (
+                _order_item(200, amount=Decimal("1.00"), created_at=_NEWER),
+                _order_item(100, amount=Decimal("0.00"), created_at=_OLDER),
+            ),
+            (
+                _order_item(100, amount=Decimal("0.00"), created_at=_OLDER),
+                _order_item(200, amount=Decimal("1.00"), created_at=_NEWER),
+            ),
+            id="a2_paid_before_free",
+        ),
+        pytest.param(
+            (
+                _order_item(200, amount=Decimal("10.02"), created_at=_NEWER),
+                _order_item(100, amount=Decimal("10.01"), created_at=_OLDER),
+            ),
+            (
+                _order_item(100, amount=Decimal("10.01"), created_at=_OLDER),
+                _order_item(200, amount=Decimal("10.02"), created_at=_NEWER),
+            ),
+            id="a2_reversed_positive_cents",
+        ),
+        pytest.param(
+            (
+                _order_item(200, amount=_HIGH_HI, created_at=_NEWER),
+                _order_item(100, amount=_HIGH_LO, created_at=_OLDER),
+            ),
+            (
+                _order_item(100, amount=_HIGH_LO, created_at=_OLDER),
+                _order_item(200, amount=_HIGH_HI, created_at=_NEWER),
+            ),
+            id="a2_high_magnitude_adjacent_cents",
+        ),
+        pytest.param(
+            (
+                _order_item(200, amount=Decimal("5.00"), created_at=_OLDER),
+                _order_item(100, amount=Decimal("5.00"), created_at=_NEWER),
+            ),
+            (
+                _order_item(100, amount=Decimal("5.00"), created_at=_NEWER),
+                _order_item(200, amount=Decimal("5.00"), created_at=_OLDER),
+            ),
+            id="a2_equal_amount_older_before_newer",
+        ),
+        pytest.param(
+            (
+                _order_item(100, amount=Decimal("5.00"), created_at=_OLDER),
+                _order_item(101, amount=Decimal("5.00"), created_at=_OLDER),
+            ),
+            (
+                _order_item(101, amount=Decimal("5.00"), created_at=_OLDER),
+                _order_item(100, amount=Decimal("5.00"), created_at=_OLDER),
+            ),
+            id="a2_equal_amount_equal_time_ascending_uuid",
+        ),
+    ],
+)
+def test_a2_price_asc_rejects_misordered_pages(
+    bad_items: tuple[SearchItem, ...],
+    control_items: tuple[SearchItem, ...],
+) -> None:
+    _assert_valid_page_prerequisites(_PRICE_ASC_DRAFT, bad_items, control_items)
+    assert SearchPage(bad_items).valid_for(_PRICE_ASC_DRAFT, 0) is False
+
+
+@pytest.mark.parametrize(
+    ("bad_items", "control_items"),
+    [
+        pytest.param(
+            (
+                _order_item(200, amount=Decimal("0.00"), created_at=_NEWER),
+                _order_item(100, amount=Decimal("1.00"), created_at=_OLDER),
+            ),
+            (
+                _order_item(100, amount=Decimal("1.00"), created_at=_OLDER),
+                _order_item(200, amount=Decimal("0.00"), created_at=_NEWER),
+            ),
+            id="a3_free_before_paid",
+        ),
+        pytest.param(
+            (
+                _order_item(200, amount=Decimal("10.01"), created_at=_NEWER),
+                _order_item(100, amount=Decimal("10.02"), created_at=_OLDER),
+            ),
+            (
+                _order_item(100, amount=Decimal("10.02"), created_at=_OLDER),
+                _order_item(200, amount=Decimal("10.01"), created_at=_NEWER),
+            ),
+            id="a3_reversed_positive_cents",
+        ),
+        pytest.param(
+            (
+                _order_item(200, amount=_HIGH_LO, created_at=_NEWER),
+                _order_item(100, amount=_HIGH_HI, created_at=_OLDER),
+            ),
+            (
+                _order_item(100, amount=_HIGH_HI, created_at=_OLDER),
+                _order_item(200, amount=_HIGH_LO, created_at=_NEWER),
+            ),
+            id="a3_high_magnitude_adjacent_cents",
+        ),
+        pytest.param(
+            (
+                _order_item(200, amount=Decimal("5.00"), created_at=_OLDER),
+                _order_item(100, amount=Decimal("5.00"), created_at=_NEWER),
+            ),
+            (
+                _order_item(100, amount=Decimal("5.00"), created_at=_NEWER),
+                _order_item(200, amount=Decimal("5.00"), created_at=_OLDER),
+            ),
+            id="a3_equal_amount_older_before_newer",
+        ),
+        pytest.param(
+            (
+                _order_item(100, amount=Decimal("5.00"), created_at=_OLDER),
+                _order_item(101, amount=Decimal("5.00"), created_at=_OLDER),
+            ),
+            (
+                _order_item(101, amount=Decimal("5.00"), created_at=_OLDER),
+                _order_item(100, amount=Decimal("5.00"), created_at=_OLDER),
+            ),
+            id="a3_equal_amount_equal_time_ascending_uuid",
+        ),
+    ],
+)
+def test_a3_price_desc_rejects_misordered_pages(
+    bad_items: tuple[SearchItem, ...],
+    control_items: tuple[SearchItem, ...],
+) -> None:
+    _assert_valid_page_prerequisites(_PRICE_DESC_DRAFT, bad_items, control_items)
+    assert SearchPage(bad_items).valid_for(_PRICE_DESC_DRAFT, 0) is False
+
+
+@pytest.mark.parametrize(
+    ("bad_items", "control_items"),
+    [
+        pytest.param(
+            (
+                _order_item(200, distance_bucket_km=5, created_at=_NEWER),
+                _order_item(100, distance_bucket_km=3, created_at=_OLDER),
+            ),
+            (
+                _order_item(100, distance_bucket_km=3, created_at=_OLDER),
+                _order_item(200, distance_bucket_km=5, created_at=_NEWER),
+            ),
+            id="a4_farther_bucket_before_closer",
+        ),
+        pytest.param(
+            (
+                _order_item(200, distance_bucket_km=3, created_at=_OLDER),
+                _order_item(100, distance_bucket_km=3, created_at=_NEWER),
+            ),
+            (
+                _order_item(100, distance_bucket_km=3, created_at=_NEWER),
+                _order_item(200, distance_bucket_km=3, created_at=_OLDER),
+            ),
+            id="a4_same_bucket_older_before_newer",
+        ),
+        pytest.param(
+            (
+                _order_item(100, distance_bucket_km=3, created_at=_OLDER),
+                _order_item(101, distance_bucket_km=3, created_at=_OLDER),
+            ),
+            (
+                _order_item(101, distance_bucket_km=3, created_at=_OLDER),
+                _order_item(100, distance_bucket_km=3, created_at=_OLDER),
+            ),
+            id="a4_same_bucket_equal_time_ascending_uuid",
+        ),
+    ],
+)
+def test_a4_distance_asc_rejects_misordered_pages(
+    bad_items: tuple[SearchItem, ...],
+    control_items: tuple[SearchItem, ...],
+) -> None:
+    _assert_valid_page_prerequisites(_DISTANCE_DRAFT, bad_items, control_items)
+    assert SearchPage(bad_items).valid_for(_DISTANCE_DRAFT, 0) is False
+
+
+@pytest.mark.parametrize(
+    ("draft", "offset", "page"),
+    [
+        pytest.param(
+            _NEWEST_DRAFT,
+            0,
+            SearchPage(
+                (
+                    _order_item(100, created_at=_NEWER),
+                    _order_item(200, created_at=_OLDER),
+                )
+            ),
+            id="newest_primary_overrides_uuid",
+        ),
+        pytest.param(
+            _NEWEST_DRAFT,
+            0,
+            SearchPage(
+                (
+                    _order_item(
+                        102,
+                        amount=Decimal("999.99"),
+                        currency=Currency.USD,
+                        period_unit=Unit.MONTH,
+                    ),
+                    _order_item(
+                        101,
+                        amount=Decimal("0.00"),
+                        currency=Currency.EUR,
+                        period_unit=Unit.HOUR,
+                    ),
+                )
+            ),
+            id="newest_mixed_units_ignores_amount",
+        ),
+        pytest.param(
+            _PRICE_ASC_DRAFT,
+            0,
+            SearchPage(
+                (
+                    _order_item(100, amount=Decimal("0.00"), created_at=_OLDER),
+                    _order_item(200, amount=Decimal("1.00"), created_at=_NEWER),
+                )
+            ),
+            id="price_asc_primary_overrides_secondary",
+        ),
+        pytest.param(
+            _PRICE_ASC_DRAFT,
+            0,
+            SearchPage(
+                (
+                    _order_item(100, amount=_HIGH_LO, created_at=_OLDER),
+                    _order_item(200, amount=_HIGH_HI, created_at=_NEWER),
+                )
+            ),
+            id="price_asc_high_magnitude_adjacent",
+        ),
+        pytest.param(
+            _PRICE_ASC_DRAFT,
+            0,
+            SearchPage(
+                (
+                    _order_item(101, amount=Decimal("5.00"), created_at=_NEWER),
+                    _order_item(200, amount=Decimal("5.00"), created_at=_OLDER),
+                    _order_item(199, amount=Decimal("5.00"), created_at=_OLDER),
+                )
+            ),
+            id="price_asc_equal_amount_ties",
+        ),
+        pytest.param(
+            _PRICE_DESC_DRAFT,
+            0,
+            SearchPage(
+                (
+                    _order_item(100, amount=Decimal("1.00"), created_at=_OLDER),
+                    _order_item(200, amount=Decimal("0.00"), created_at=_NEWER),
+                )
+            ),
+            id="price_desc_primary_overrides_secondary",
+        ),
+        pytest.param(
+            _PRICE_DESC_DRAFT,
+            0,
+            SearchPage(
+                (
+                    _order_item(100, amount=_HIGH_HI, created_at=_OLDER),
+                    _order_item(200, amount=_HIGH_LO, created_at=_NEWER),
+                )
+            ),
+            id="price_desc_high_magnitude_adjacent",
+        ),
+        pytest.param(
+            _DISTANCE_DRAFT,
+            0,
+            SearchPage(
+                (
+                    _order_item(100, distance_bucket_km=3, created_at=_OLDER),
+                    _order_item(200, distance_bucket_km=5, created_at=_NEWER),
+                )
+            ),
+            id="distance_asc_primary_overrides_secondary",
+        ),
+        pytest.param(
+            _DISTANCE_DRAFT,
+            0,
+            SearchPage(
+                (
+                    _order_item(101, distance_bucket_km=3, created_at=_NEWER),
+                    _order_item(200, distance_bucket_km=3, created_at=_OLDER),
+                    _order_item(199, distance_bucket_km=3, created_at=_OLDER),
+                )
+            ),
+            id="distance_asc_equal_bucket_ties",
+        ),
+        pytest.param(
+            replace(BROWSE, limit=1),
+            0,
+            SearchPage(()),
+            id="empty_page_limit_1",
+        ),
+        pytest.param(
+            replace(BROWSE, limit=1),
+            0,
+            SearchPage((_order_item(100),), next_offset=1),
+            id="singleton_page_limit_1",
+        ),
+        pytest.param(
+            replace(BROWSE, limit=3),
+            0,
+            SearchPage(
+                (_order_item(103), _order_item(102), _order_item(101)),
+                next_offset=3,
+            ),
+            id="full_page_limit_3",
+        ),
+        pytest.param(
+            replace(BROWSE, limit=20),
+            0,
+            SearchPage(
+                tuple(_order_item(200 - i) for i in range(20)),
+                next_offset=20,
+            ),
+            id="full_page_limit_20",
+        ),
+        pytest.param(
+            replace(BROWSE, limit=5),
+            995,
+            SearchPage(
+                tuple(_order_item(505 - i) for i in range(5)),
+                next_offset=None,
+                navigation_limit_reached=True,
+            ),
+            id="capped_page_offset_995_limit_5",
+        ),
+    ],
+)
+def test_ordered_page_controls_pass(
+    draft: SearchDraft, offset: int, page: SearchPage
+) -> None:
+    assert draft.correction_hint() is None
+    assert page.valid_for(draft, offset) is True
+
+
+def test_a5_interaction_rejects_misordered_submission() -> None:
+    draft = replace(BROWSE, limit=3)
+    bad_items = (_order_item(103), _order_item(101), _order_item(102))
+    good_items = (_order_item(103), _order_item(102), _order_item(101))
+    _assert_valid_page_prerequisites(draft, bad_items, good_items, next_offset=3)
+    market = FakeMarketplace(
+        SearchPage(bad_items, next_offset=3),
+        SearchPage(good_items, next_offset=3),
+    )
+    service = SearchInteraction(market)
+
+    failed = asyncio.run(service.submit(ACTOR, draft))
+
+    assert failed.error is Error.INVALID_RESPONSE
+    assert failed.items == ()
+    assert not failed.navigation_limit_reached
+    assert failed.state == SearchState(draft, 0, False)
+    assert "позже" in failed.message.lower()
+    assert failed.state is not None
+
+    recovered = asyncio.run(service.navigate(ACTOR, failed.state, Navigation.RETRY))
+    assert recovered.error is None and recovered.items == good_items
+    assert recovered.state == SearchState(draft, 0, True)
+    assert [offset for _, _, offset in market.calls] == [0, 0]
+
+
+def test_a5_interaction_rejects_misordered_next_page() -> None:
+    draft = replace(BROWSE, limit=3)
+    page1 = SearchPage(
+        (_order_item(303), _order_item(302), _order_item(301)), next_offset=3
+    )
+    bad_items = (_order_item(201), _order_item(202), _order_item(200))
+    good_items = (_order_item(202), _order_item(201), _order_item(200))
+    assert page1.valid_for(draft, 0)
+    _assert_valid_page_prerequisites(
+        draft, bad_items, good_items, offset=3, next_offset=6
+    )
+    market = FakeMarketplace(
+        page1,
+        SearchPage(bad_items, next_offset=6),
+        SearchPage(good_items, next_offset=6),
+    )
+    service = SearchInteraction(market)
+
+    first = asyncio.run(service.submit(ACTOR, draft))
+    assert first.error is None and first.items == page1.items
+    assert first.state == SearchState(draft, 0, True)
+    assert first.state is not None
+
+    failed = asyncio.run(service.navigate(ACTOR, first.state, Navigation.NEXT))
+
+    assert failed.error is Error.INVALID_RESPONSE
+    assert failed.items == ()
+    assert not failed.navigation_limit_reached
+    assert failed.state == SearchState(draft, 3, False)
+    assert "позже" in failed.message.lower()
+    assert failed.state is not None
+
+    recovered = asyncio.run(service.navigate(ACTOR, failed.state, Navigation.RETRY))
+    assert recovered.error is None and recovered.items == good_items
+    assert recovered.state == SearchState(draft, 3, True)
+    assert [offset for _, _, offset in market.calls] == [0, 3, 3]
+
+
+def test_a5_interaction_rejects_misordered_capped_page() -> None:
+    draft = replace(BROWSE, limit=5)
+    prior_state = SearchState(draft, 990, True)
+    bad_items = tuple(_order_item(uid) for uid in (505, 504, 503, 501, 502))
+    good_items = tuple(_order_item(uid) for uid in (505, 504, 503, 502, 501))
+    assert prior_state.destination(Navigation.NEXT) == 995
+    _assert_valid_page_prerequisites(
+        draft,
+        bad_items,
+        good_items,
+        offset=995,
+        next_offset=None,
+        navigation_limit_reached=True,
+    )
+    market = FakeMarketplace(
+        SearchPage(bad_items, next_offset=None, navigation_limit_reached=True),
+        SearchPage(good_items, next_offset=None, navigation_limit_reached=True),
+    )
+    service = SearchInteraction(market)
+
+    failed = asyncio.run(service.navigate(ACTOR, prior_state, Navigation.NEXT))
+
+    assert failed.error is Error.INVALID_RESPONSE
+    assert failed.items == ()
+    assert not failed.navigation_limit_reached
+    assert failed.state == SearchState(draft, 995, False)
+    assert "1000" not in failed.message
+    assert "позже" in failed.message.lower()
+    assert failed.state is not None
+
+    recovered = asyncio.run(service.navigate(ACTOR, failed.state, Navigation.RETRY))
+    assert recovered.error is None and recovered.items == good_items
+    assert recovered.navigation_limit_reached
+    assert recovered.state == SearchState(draft, 995, False)
+    assert [offset for _, _, offset in market.calls] == [995, 995]
